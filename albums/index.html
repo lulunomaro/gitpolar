@@ -215,9 +215,17 @@
             </div>
             <label class="drop" id="drop"
               ><i data-icon="upload"></i><strong>拖入照片，或点击选择</strong
-              ><small>JPEG、PNG、WebP、GIF · 每张最多 64 MiB</small
+              ><small>JPEG、PNG、WebP、GIF · 每次最多 200 张，每张 64 MiB</small
               ><input id="file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.gif" multiple
             /></label>
+            <div class="queue-tools" id="queue-tools" hidden>
+              <div class="queue-summary">
+                <strong id="queue-count" role="status"></strong><small id="queue-bytes"></small>
+                <button class="secondary" type="button" id="pause-upload" hidden>暂停上传</button>
+                <button class="tool" type="button" id="clear-queue">清空</button>
+              </div>
+              <progress id="upload-progress" aria-label="照片传输进度" max="1" value="0" hidden></progress>
+            </div>
             <div class="queue" id="queue"></div>
           </div>
           <div id="edit-summary" class="callout" hidden></div>

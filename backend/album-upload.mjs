@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { link, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -32,6 +32,31 @@ export function safeName(value, limit = 150) {
   return value.trim().normalize('NFC');
 }
 
+async function storedSize(path) {
+  try {
+    const info = await stat(path);
+    return info.isFile() ? info.size : 0;
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+}
+
+async function inspect(file, previews, sha, name) {
+  const python = process.env.GITPOLAR_ALBUM_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  try {
+    const { stdout } = await runFile(python, [inspector, file, previews, sha, name], {
+      timeout: 90000,
+      windowsHide: true,
+    });
+    return JSON.parse(stdout);
+  } catch (error) {
+    if (error.code === 'ENOENT' || /No module named ['"]PIL/.test(error.stderr || ''))
+      fail(503, '服务端缺少照片解码环境。');
+    fail(422, '无法解码照片，请检查格式、扩展名和尺寸。');
+  }
+}
+
 export async function uploadPhoto(req, repo, user, name) {
   name = safeName(name);
   if (!/^(\.jpe?g|\.png|\.webp|\.gif)$/i.test(extname(name))) fail(415, '支持 JPEG、PNG、WebP 和 GIF 照片。');
@@ -59,42 +84,32 @@ export async function uploadPhoto(req, repo, user, name) {
     await pipeline(req, meter, createWriteStream(file, { flags: 'wx' }));
     if (!size) fail(400, '照片为空。');
     const lfsOid = digest.digest('hex');
-    let metadata;
-    try {
-      const python = process.env.GITPOLAR_ALBUM_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-      const { stdout } = await runFile(python, [inspector, file, previews, lfsOid, name], {
-        timeout: 90000,
-        windowsHide: true,
-      });
-      metadata = JSON.parse(stdout);
-    } catch (error) {
-      if (error.code === 'ENOENT' || /No module named ['"]PIL/.test(error.stderr || ''))
-        fail(503, '服务端缺少照片解码环境。');
-      fail(422, '无法解码照片，请检查格式、扩展名和尺寸。');
-    }
+    // A retry may have lost the reply after the previous upload already finished.
+    // Keep the filename in the lookup because it contributes to the photo date and MIME validation.
+    const lookup = db.prepare('SELECT id,info FROM album_uploads WHERE repo_id=? AND user_id=? AND name=? AND sha=?');
+    const previous = lookup.get(repo.id, user.id, name, lfsOid);
+    const cached = previous && (await Promise.all(['thumb', 'preview'].map(view =>
+      storedSize(join(previews, `${lfsOid}.${view}.jpg`))
+    ))).every(bytes => bytes > 0);
+    const info = cached ? JSON.parse(previous.info) : { name, size, lfsOid, ...await inspect(file, previews, lfsOid, name) };
     const target = objectPath(repo, lfsOid);
     await mkdir(dirname(target), { recursive: true });
     try {
       await link(file, target);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
+      if (await storedSize(target) !== size) await rename(file, target);
     }
-    const info = { name, size, lfsOid, ...metadata };
     db.prepare(
       'INSERT INTO lfs_objects(repo_id,oid,size,complete) VALUES(?,?,?,1) ON CONFLICT(repo_id,oid) DO UPDATE SET size=excluded.size,complete=1'
     ).run(repo.id, lfsOid, size);
-    db.prepare('INSERT OR IGNORE INTO album_uploads(id,repo_id,user_id,name,sha,info) VALUES(?,?,?,?,?,?)').run(
-      randomUUID(),
-      repo.id,
-      user.id,
-      name,
-      lfsOid,
-      JSON.stringify(info)
-    );
-    const row = db
-      .prepare('SELECT id FROM album_uploads WHERE repo_id=? AND user_id=? AND name=? AND sha=?')
-      .get(repo.id, user.id, name, lfsOid);
-    return { id: row.id, name, size, width: metadata.width, height: metadata.height };
+    let id = previous?.id;
+    if (!id) {
+      db.prepare('INSERT OR IGNORE INTO album_uploads(id,repo_id,user_id,name,sha,info) VALUES(?,?,?,?,?,?)')
+        .run(randomUUID(), repo.id, user.id, name, lfsOid, JSON.stringify(info));
+      id = lookup.get(repo.id, user.id, name, lfsOid).id;
+    }
+    return { id, name, size, width: info.width, height: info.height };
   } finally {
     active--;
     if (staging) await rm(staging, { recursive: true, force: true });

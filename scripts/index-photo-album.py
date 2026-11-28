@@ -140,6 +140,14 @@ def neutral_rgb(image):
     return image.convert("RGB")
 
 
+def usable_view(path):
+    try:
+        saved = path.stat()
+        return stat.S_ISREG(saved.st_mode) and saved.st_size > 0
+    except FileNotFoundError:
+        return False
+
+
 def image_metadata_and_views(staged, previews, oid, folder_date, filename):
     with Image.open(staged, formats=("JPEG", "PNG", "GIF", "WEBP")) as image:
         mime = MIME[image.format]
@@ -156,7 +164,7 @@ def image_metadata_and_views(staged, previews, oid, folder_date, filename):
 
         preview = previews / (oid + ".preview.jpg")
         thumb = previews / (oid + ".thumb.jpg")
-        if not (preview.is_file() and thumb.is_file()):
+        if not (usable_view(preview) and usable_view(thumb)):
             # Let the JPEG decoder reduce large originals before allocating RGB buffers.
             # Capture native dimensions above and always build the same two resize stages.
             image.draft(None, (1920, 1920))
@@ -164,7 +172,7 @@ def image_metadata_and_views(staged, previews, oid, folder_date, filename):
             with ImageOps.exif_transpose(image) as oriented, neutral_rgb(oriented) as rgb:
                 for limit, target in ((1920, preview), (640, thumb)):
                     rgb.thumbnail((limit, limit), LANCZOS)
-                    if not target.is_file():
+                    if not usable_view(target):
                         with temporary_path(previews) as temp:
                             rgb.save(temp, format="JPEG", quality=88, icc_profile=profile)
                             temp.replace(target)

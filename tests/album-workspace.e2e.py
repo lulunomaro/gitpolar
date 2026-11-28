@@ -4,6 +4,7 @@ Requires Python with Pillow, Playwright with Chromium, Node 24, and Git on PATH.
 """
 import io
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import build_opener, ProxyHandler
 
+from album_upload_batch import exercise_upload_batch
 from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 
@@ -51,7 +53,9 @@ def exercise(origin, browser):
     editor.locator('#activity-name').fill('训练日')
     editor.locator('#file-input').set_input_files([image(i) for i in range(5)])
     expect(editor.locator('.queue-row')).to_have_count(5)
-    editor.wait_for_function("document.querySelector('.queue-row img')?.naturalWidth > 0")
+    thumbnail = editor.locator('.queue-row img').first
+    expect(thumbnail).to_have_attribute('src', re.compile(r'^blob:'))
+    thumbnail.evaluate('img => img.decode()')
     editor.locator('#pr-title').fill('训练照片')
     editor.get_by_role('button', name='提交 PR', exact=True).click()
     expect(editor.locator('#review .pr-state')).to_have_text('待审核', timeout=30000)
@@ -63,7 +67,7 @@ def exercise(origin, browser):
         reviewer.get_by_role('button', name='刷新投稿').click()
         reviewer.get_by_role('button', name=title, exact=False).click()
         expect(reviewer.locator('.review-image')).to_be_visible()
-        reviewer.wait_for_function("document.querySelector('.review-image')?.naturalWidth > 0")
+        reviewer.locator('.review-image').evaluate('img => img.decode()')
 
     def merge():
         reviewer.get_by_role('button', name='合并到 main').click()
@@ -124,6 +128,7 @@ def exercise(origin, browser):
     expect(editor.get_by_role('button',name='打开大图')).to_be_visible()
     editor.locator('#hide-info').click()
     assert editor.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    exercise_upload_batch(editor, owner, member, origin, image)
     assert not errors, errors
     owner.close();member.close()
 

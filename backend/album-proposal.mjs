@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dataRoot } from './config.mjs';
 import { db } from './store.mjs';
@@ -157,11 +157,20 @@ export async function proposalCommit(repo, user, snap, delta, parents, message) 
   env.GIT_INDEX_FILE = join(dir, 'index');
   try {
     await git(repo.name, ['read-tree', snap.oid], { env });
-    const records = [];
-    for (const [path, text] of files) {
-      const blob = (await git(repo.name, ['hash-object', '-w', '--stdin'], { input: text })).trim();
-      records.push(`100644 ${blob}\t${path}\0`);
+    // Stage only pointer text and JSON. Numeric scratch names let Git hash the entire batch
+    // in one process, independent of user filenames or the Windows command-line limit.
+    const entries = [...files];
+    const scratchNames = entries.map((_, index) => `blob-${index}`);
+    for (let start = 0; start < entries.length; start += 16) {
+      await Promise.all(entries.slice(start, start + 16).map(([, text], i) =>
+        writeFile(join(dir, scratchNames[start + i]), text)
+      ));
     }
+    const hashes = (await git(repo.name, ['-C', dir, 'hash-object', '-w', '--no-filters', '--stdin-paths'], {
+      input: scratchNames.join('\n') + '\n',
+    })).trim().split('\n');
+    if (hashes.length !== entries.length) throw new Error('Incomplete album file batch.');
+    const records = entries.map(([path], i) => `100644 ${hashes[i]}\t${path}\0`);
     await git(repo.name, ['update-index', '-z', '--index-info'], { env, input: records.join('') });
     const tree = (await git(repo.name, ['write-tree'], { env })).trim();
     return (

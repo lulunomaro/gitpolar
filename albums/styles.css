@@ -962,6 +962,48 @@ dialog::backdrop {
   outline-offset: -3px;
   background: var(--tint);
 }
+.queue-tools {
+  margin-top: 10px;
+}
+.queue-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.queue-summary small {
+  flex: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.queue-summary .tool, .queue-summary .secondary {
+  width: auto;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+#upload-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 3px 0 7px;
+  accent-color: var(--accent);
+}
+#upload-progress[hidden] {
+  display: none;
+}
+.queue-row img {
+  flex-shrink: 0;
+  background: var(--hover);
+}
+.queue-row[data-state='ready'] small {
+  color: var(--accent);
+}
+.queue-row[data-state='failed'] small {
+  max-width: 50%;
+  color: light-dark(#a43624, #ffac9e);
+  overflow-wrap: anywhere;
+}
 .queue {
   max-height: 170px;
   overflow-y: auto;
