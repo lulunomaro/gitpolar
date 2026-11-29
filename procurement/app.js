@@ -1,3 +1,5 @@
+import { machiningCategories, category } from './categories.js';
+import { createQuoteView, quoteLabel } from './quotes.js';
 import { createWorkbench } from './workbench.js';
 const base = '/api/procurement';
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -108,13 +110,13 @@ function upsertLine(item, key) {
   if (key) {
     const i = items.findIndex(it => it._key === key);
     if (i < 0) throw new Error('购物车中的原条目已移除。');
-    items[i] = { ...item, _key: key };
+    items[i] = { ...items[i], ...item, _key: key };
   } else items.push({ ...item, _key: toKey() });
   remember();
 }
 function sendLine(it) {
   const output = {};
-  for (const key of ['kind', 'name', 'spec', 'quantity', 'unit', 'unitPriceCents', 'url', 'material', 'process', 'fileId', 'drawingFileId', 'threads']) {
+  for (const key of ['id', 'kind', 'name', 'spec', 'quantity', 'unit', 'unitPriceCents', 'url', 'material', 'process', 'fileId', 'drawingFileId', 'threads']) {
     if (it[key] != null && it[key] !== '') output[key] = it[key];
   }
   return output;
@@ -195,7 +197,7 @@ async function render() {
   controller = new AbortController();
   const signal = controller.signal;
   const { name, key } = route();
-  const tab = name === 'request' ? 'requests' : name;
+  const tab = ['request','quote'].includes(name) ? 'requests' : name === 'batch-part' ? 'import' : name;
   const tabEl = [...document.querySelectorAll('[data-tab]')].find(el => el.dataset.tab === tab);
   for (const el of document.querySelectorAll('[data-tab]')) {
     if (el === tabEl) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
@@ -210,6 +212,12 @@ async function render() {
     else if (name === 'permissions') await permissionsPage(signal);
     else if (name === 'cart') cartPage();
     else if (name === 'import') workbenchUI.importPage();
+    else if (name === 'quote' && key) await quoteUI.page(key,signal);
+    else if (name === 'batch-part' && key) {
+      const item=workbenchUI.stageItem(key);
+      if (!item) throw new Error('待提交清单中找不到此零件。');
+      await machiningPage(item,signal);
+    }
     else if (name === 'standard' || name === 'machining') {
       const item = key ? cart().items.find(it => it._key === key && it.kind === name) : null;
       if (key && !item) throw new Error('购物车中找不到此条目，请返回购物车。');
@@ -247,7 +255,6 @@ function saveStandard(form) {
   go('#cart');
 }
 
-const processes = ['CNC 机加工', '碳板切割', '铝方管加工', '钣金加工', '3D 打印', '金属 3D 打印', '钢件加工', '玻纤板加工'];
 const materials = ['铝合金 6061', '铝合金 7075', '碳纤维板', '玻纤板', '不锈钢 304', '45 号钢', 'POM', 'PLA', 'PETG', '尼龙'];
 const surfaces = ['按图纸', '本色', '去毛刺', '阳极氧化', '喷砂', '发黑', '镀锌', '喷粉'];
 const threadTypes = ['M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14', 'M15', 'M16'];
@@ -271,7 +278,7 @@ function startMachine(item) {
   return { key: it._key || '', basket: baskets.active, step: null, drawing: null, fileId: it.fileId, drawingFileId: it.drawingFileId,
     stepName: it._stepName || '', drawingName: it._drawingName || '', threads: (it.threads || []).map(t => ({ ...t })), notes: specs.notes,
     values: { name: it.name || '', spec: specs.spec, quantity: it.quantity ?? 1, price: priceInput(it.unitPriceCents),
-      material: it.material || '', process: it.process || '', surface: specs.surface }, picked: null, ready: false };
+      material: it.material || '', process: category(it.process), surface: specs.surface }, picked: null, ready: false };
 }
 function viewerPanel(id, initial) {
   return `<section class="panel"><div class="panel-head"><h2>${icon('cube')}STEP 模型</h2><span class="muted"><span class="swatch"></span>已标注　<span class="swatch picked"></span>已选中</span></div>
@@ -323,6 +330,8 @@ function marksPanel() {
     <div class="mark-section">${markList(m.threads, m.notes, true)}</div></div>`;
 }
 function selectMark(face, focus = false) {
+  if (face && !machine.values.process) { notify('请先选择零件类别，再点选攻丝位置。'); return; }
+  if (face && machine.skipPreview) { machine.skipPreview=false; $('#machine-no-taps').checked=false; }
   machine.picked = face;
   liveViewer?.selectFace(face, { focus });
   $('#marks-panel').innerHTML = marksPanel();
@@ -340,6 +349,7 @@ function saveMark(form) {
   if (index < 0 && m.threads.length >= 200) throw new Error('每个加工件最多可保存 200 处螺纹标注。');
   if (index < 0) m.threads.push(annotation); else m.threads[index] = annotation;
   if (f.note.trim()) m.notes.set(key, f.note.trim()); else m.notes.delete(key);
+  m.skipPreview=false; $('#machine-no-taps').checked=false; $('#machine-no-taps').disabled=true;
   liveViewer.setAnnotations(m.threads);
   selectMark(null);
 }
@@ -347,13 +357,12 @@ function machineForm(m) {
   const v = m.values;
   return `<form id="machine-form"><div class="fields">
     ${field('加工件名称', `<input name="name" value="${esc(v.name)}" maxlength="120" required>`, true)}
-    ${field('加工工艺', suggest('process', processes, v.process, '选择或输入工艺'))}
     ${field('材料', suggest('material', materials, v.material, '选择或输入材料'))}
     ${field('表面处理', suggest('surface', surfaces, v.surface, '选择或输入表面处理'), true)}
     ${field('数量（件）', `<input name="quantity" type="number" min="1" max="1000000" step="1" value="${esc(v.quantity)}" required>`)}
     ${field('预算单价（元）', `<input name="price" type="text" inputmode="decimal" pattern="[0-9]+(\\.[0-9]{1,2})?" value="${esc(v.price)}" placeholder="可留空待询价">`)}
     ${field('加工要求（选填）', `<textarea name="spec" maxlength="1200" placeholder="填写公差、检验或包装要求">${esc(v.spec)}</textarea>`, true)}
-    </div><div class="form-foot"><small>按原始 STEP 保存模型和人工标注。</small><button class="btn primary" id="machine-add" disabled>${icon('cart')}${m.key ? '保存条目' : '加入购物车'}</button></div></form>`;
+    </div><div class="form-foot"><small>按原始 STEP 保存模型和人工标注。</small><button class="btn primary" id="machine-add" disabled>${icon('cart')}${route().name==='batch-part' ? '保存并返回清单' : m.key ? '保存条目' : '加入购物车'}</button></div></form>`;
 }
 function fileNames(m) {
   return `<div class="subline">${icon('file')}${esc(m.stepName || (m.fileId ? '已保存 STEP' : '尚未选择 STEP'))}</div><div class="subline">${icon('file')}${esc(m.drawingName || (m.drawingFileId ? '已附 DWG' : '无配套 DWG'))}${m.drawing || m.drawingFileId ? '<button class="text-btn" type="button" data-do="remove-dwg">移除 DWG</button>' : ''}</div>`;
@@ -363,9 +372,20 @@ async function machiningPage(item, signal) {
   const m = machine;
   m.ready = false;
   const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true, '每个文件最大 64 MiB，可同时选择一个模型和一张同名图纸。')}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
-  view.innerHTML = title(item ? '编辑加工件' : '发加工', '导入 STEP，点选需要攻丝的面，完成工艺配置后加入购物车。', `<button type="button" class="btn primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>${cartLink()}`) + `<div class="layout machine-layout"><div class="stack">${viewerPanel('model', '选择 STEP 文件后可在这里旋转、缩放和点选孔壁。')}${bodyPanel('模型与配套图纸', 'upload', attachments)}</div><div class="stack"><section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数', 'part', machineForm(m))}</div></div>`;
+  const available=Boolean(m.step || m.fileId), editingBatch=route().name==='batch-part';
+  const processes=[...machiningCategories];
+  if (m.values.process && !processes.includes(m.values.process)) processes.unshift(m.values.process);
+  const typeField=field('零件类别', `<select name="process" form="machine-form" required ${available?'':'disabled'}>${option('','选择类别',m.values.process)}${processes.map(p=>option(p,p==='cnc'?'CNC 机加工':p,m.values.process)).join('')}</select>`,true);
+  const skip=`<label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview?'checked':''} ${available&&!m.threads.length?'':'disabled'}> 此件无需攻丝，可直接提交原始 STEP</label>`;
+  view.innerHTML = title(item ? '编辑加工件' : '发加工', '导入 STEP → 选择类别 → 标注攻丝位置 → 填数量', editingBatch?btnLink('#import','返回待提交清单','back'):cartLink()) +
+    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 STEP','upload',attachments)}${bodyPanel('选择类别','part',typeField)}${viewerPanel('model','导入模型后可旋转、缩放和点选孔壁。')}</div><div class="stack"><section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('数量与加工要求','part',skip+machineForm(m))}</div></div>`;
+  updateMachineButton();
   if (!m.step && !m.fileId) return;
   await loadMachine(m, signal);
+}
+function updateMachineButton() {
+  if (!machine || !$('#machine-add')) return;
+  $('#machine-add').disabled=!(machine.values.process && (machine.step || machine.fileId) && (machine.ready || machine.skipPreview));
 }
 async function loadMachine(m, signal) {
   try {
@@ -390,7 +410,7 @@ async function loadMachine(m, signal) {
     viewer.setAnnotations(m.threads);
     viewer.selectFace(m.picked);
     m.ready = true;
-    $('#machine-add').disabled = false;
+    updateMachineButton();
     $('#file-names').innerHTML = fileNames(m);
   } catch (error) {
     if (abortError(error) || signal.aborted) return;
@@ -412,7 +432,7 @@ function takeFiles(list, drawingOnly) {
   if (step) {
     const oldStem = m.stepName.replace(/\.[^.]+$/, '');
     if (!m.values.name || m.values.name === oldStem) m.values.name = step.name.replace(/\.[^.]+$/, '');
-    m.step = step; m.stepName = step.name; m.fileId = null; m.picked = null; m.threads = []; m.notes.clear(); m.ready = false;
+    m.step = step; m.stepName = step.name; m.fileId = null; m.picked = null; m.threads = []; m.notes.clear(); m.ready = false; m.skipPreview=false;
     if (!m.drawingName || stem(m.drawingName) !== stem(step.name)) { m.drawing = null; m.drawingName = ''; m.drawingFileId = null; }
   }
   if (drawing) { m.drawing = drawing; m.drawingName = drawing.name; m.drawingFileId = null; }
@@ -425,7 +445,9 @@ async function upload(file) {
 }
 async function saveMachine(form) {
   const m = machine, f = inputs(form);
-  if (!m.ready) throw new Error('请先成功载入 STEP 模型。');
+  if (!m.step && !m.fileId) throw new Error('请先导入 STEP。');
+  if (!f.process) throw new Error('请选择零件类别。');
+  if (!m.ready && !m.skipPreview) throw new Error('请等待预览，或确认此件无需攻丝。');
   if (m.picked) throw new Error('请先保存当前螺纹标注，或点“取消选中”。');
   if (!f.name.trim()) throw new Error('请填写加工件名称。');
   const spec = [f.spec.trim(), f.surface.trim() ? `表面处理：${f.surface.trim()}` : '', ...m.threads.map(t => {
@@ -435,9 +457,13 @@ async function saveMachine(form) {
   const amount = cents(f.price.trim());
   if (!m.fileId) m.fileId = await upload(m.step);
   if (m.drawing && !m.drawingFileId) m.drawingFileId = await upload(m.drawing);
-  upsertLine({ kind: 'machining', name: f.name.trim(), quantity: Number(f.quantity), unit: '件', unitPriceCents: amount, spec,
+  const line = { kind: 'machining', name: f.name.trim(), quantity: Number(f.quantity), unit: '件', unitPriceCents: amount, spec,
     material: f.material.trim(), process: f.process.trim(), fileId: m.fileId, drawingFileId: m.drawingFileId,
-    threads: m.threads, _stepName: m.stepName, _drawingName: m.drawingName }, m.key);
+    threads: m.threads, _stepName: m.stepName, _drawingName: m.drawingName };
+  if (route().name==='batch-part') {
+    Object.assign(workbenchUI.stageItem(m.key),line); machine=null;notify('已保存此零件的标注和数量。');go('#import');return;
+  }
+  upsertLine(line,m.key);
   machine = null;
   notify('加工件及图纸已保存到购物车。');
   go('#cart');
@@ -452,10 +478,12 @@ function lineTable(items, context) {
       if (it.drawingFileId) actions.push(`<a href="${esc(fileUrl(it.drawingFileId))}" download>DWG</a>`);
     } else if (link) actions.push(`<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">商品链接 ${icon('link')}</a>`);
     if (!machining && link && (it.fileId || it.drawingFileId)) actions.push(`<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">商品链接 ${icon('link')}</a>`);
+    if (it.quoteId && hasRole('buyer')) actions.push(btnLink('#quote/'+enc(it.quoteId),'报价回执','file'));
+    if (it.revisionId) actions.push(btnLink(reqHash(it.revisionId),'查看修复 · '+labels[it.revisionState],'clock'));
     if (context === 'cart') {
       actions.push(`<a href="#${machining ? 'machining' : 'standard'}/${enc(it._key)}">编辑</a>`, `<button type="button" class="text-btn" data-do="remove-line" data-index="${i}">移除</button>`);
     }
-    return `<tr><td><div class="item-name">${esc(it.name)}</div><div class="subline">${badge(machining ? '加工件' : '标准件')}${machining ? `${esc([it.process, it.material].filter(Boolean).join(' · '))} · ${it.threads?.length || 0} 处螺纹` : ''}</div>${it.spec ? `<div class="subline preserve">${esc(it.spec)}</div>` : ''}</td><td class="num">${esc(it.quantity)} ${esc(it.unit)}</td><td class="num">${it.unitPriceCents ? money(it.unitPriceCents) : '待核价'}</td><td><div class="buttons">${actions.join('')}</div></td></tr>`;
+    return `<tr><td><div class="item-name">${esc(it.name)}</div><div class="subline">${badge(machining ? '加工件' : '标准件')}${it.quoteState?badge(quoteLabel[it.quoteState]):''}${it.quoteReason?' · '+esc(it.quoteReason)+' · ':''}${machining ? `${esc([it.process, it.material].filter(Boolean).join(' · '))} · ${it.threads?.length || 0} 处螺纹` : ''}</div>${it.spec ? `<div class="subline preserve">${esc(it.spec)}</div>` : ''}</td><td class="num">${esc(it.quantity)} ${esc(it.unit)}</td><td class="num">${it.unitPriceCents ? money(it.unitPriceCents) : '待核价'}</td><td><div class="buttons">${actions.join('')}</div></td></tr>`;
   }));
 }
 function cartPage() {
@@ -465,7 +493,7 @@ function cartPage() {
   const form = `<form id="cart-form"><div class="fields">
     ${field('申请标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="例如：底盘装配所需零件">`, true)}
     ${field('所属小组', `<select name="teamId" ${editing ? 'disabled' : 'required'}>${teams.map(t => option(t.id, t.name, draft.teamId)).join('')}</select>`, true)}
-    ${field('申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="用途、期望到货日期等">${esc(draft.notes)}</textarea>`, true)}
+    ${field(draft.revisionOf?'本次修复说明':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明改了哪个位置或参数':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
     </div><div class="mark-section"><div class="metric"><span>已填预算小计</span><strong>${money(total)}</strong></div>${draft.items.some(it => !it.unitPriceCents) ? '<small>含待核价条目，最终金额以采购订单为准。</small>' : ''}</div>
     <div class="form-foot"><button class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '保存草稿'}</button><button class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}提交组长审核</button></div></form>`;
   const subtitle = editing ? '正在修改已有申请，保存后可再次提交审核。' : '将标准件与加工件合并成一张采购申请。';
@@ -500,7 +528,7 @@ async function saveCart(form, submit) {
 function editRequest() {
   const key = `request-${request.id}`;
   if (!baskets.drafts[key]) {
-    baskets.drafts[key] = { requestId: request.id, title: request.title, notes: request.notes || '', teamId: request.teamId,
+    baskets.drafts[key] = { requestId: request.id, revisionOf:request.revisionOf, title: request.title, notes: request.notes || '', teamId: request.teamId,
       items: request.items.map(it => ({ ...sendLine(it), _key: toKey(), _stepName: it.fileName || '', _drawingName: it.drawingFileName || '' })) };
   }
   baskets.active = key;
@@ -515,7 +543,7 @@ function actionsFor(row) {
   const owner = String(row.applicantId) === String(meta.user.id);
   if (mayEdit(row)) return ['submit'];
   if (row.state === 'submitted' && (projectManager() || (!owner && hasRole('lead', row.teamId)))) return ['approve', 'reject'];
-  if (row.state === 'approved' && hasRole('buyer')) return ['order'];
+  if (row.state === 'approved' && row.activeItemCount!==0 && !row.quotePendingCount && hasRole('buyer')) return ['order'];
   if (row.state === 'ordered' && (owner || projectManager())) return ['receive'];
   if (row.state === 'received' && hasRole('storekeeper')) return ['stock'];
   return [];
@@ -533,7 +561,7 @@ function actionForm(actions) {
   fields += field('操作备注', '<textarea name="note" maxlength="1000" placeholder="审批意见、收货情况等"></textarea>', true);
   return bodyPanel('处理申请', 'check', `<form id="action-form" class="action-form"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${a === 'reject' ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
 }
-const eventNames = { ...labels, ...actionLabels, created: '创建草稿', updated: '修改申请', edit: '修改申请', resubmit: '重新提交' };
+const eventNames = {quote_prepare:'创建铨洲送报批次',quote_result:'记录零件报价',quote_cancel:'撤销送报',quote_return:'采购退回零件', ...labels, ...actionLabels, created: '创建草稿', updated: '修改申请', edit: '修改申请', resubmit: '重新提交' };
 async function detailPage(id, signal) {
   view.innerHTML = loading('正在读取申请详情…');
   const result = await api(reqUrl(id), { signal });
@@ -542,7 +570,10 @@ async function detailPage(id, signal) {
   const timeline = row.events.length ? `<ol class="timeline">${row.events.map(event => `<li>${icon('clock')}<div><strong>${esc(eventNames[event.action] || event.action)}</strong> · ${esc(event.actorName)} ${event.adminOverride ? badge('项管代办') : ''}<div class="subline">${esc(time(event.createdAt))}</div>${event.note ? `<p class="preserve">${esc(event.note)}</p>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">暂无操作记录。</p>';
   const data = `<dl class="data-pairs">${pair('申请人', row.applicantName)}${pair('所属小组', row.teamName)}${pair('创建时间', time(row.createdAt))}${pair('已填预算', money(row.totalCents))}${row.orderReference ? pair('订单号', row.orderReference) : ''}${row.supplier ? pair('供应商', row.supplier) : ''}${row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
   const canEdit = mayEdit(row), actions = actionsFor(row);
-  view.innerHTML = `<div class="breadcrumb"><a href="#requests">${icon('back')} 采购申请</a></div>` + title(row.title, '', stateBadge(row.state) + (canEdit ? '<button class="btn" data-do="edit-request">编辑申请</button>' : '') + refreshButton) + flow(row.state) + `<div class="layout"><div class="stack">${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request'))}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><div class="stack">${bodyPanel('申请信息', 'file', data)}${actionForm(actions)}</div></div>`;
+  const origin=row.revisionOf;
+  const repair=origin ? bodyPanel('退回问题与修复','alert',`<p class="preserve">${esc(origin.reason)}</p><div class="buttons">${btnLink(reqHash(origin.requestId),'查看原申请','back')}<a href="${fileUrl(origin.fileId)}" download>退回时的 STEP</a></div>` + (row.revisions||[]).map((rev,i)=>`<p><b>第 ${i+1} 次送审</b> · ${esc(time(rev.createdAt))}</p><p class="preserve">${esc(rev.note)}</p><a href="${fileUrl(rev.fileId)}" download>送审 STEP</a> · ${esc(rev.snapshot.process)} · ${rev.snapshot.quantity} 件 · ${rev.snapshot.threads.length} 处攻丝`).join('')) : '';
+
+  view.innerHTML = `<div class="breadcrumb"><a href="#requests">${icon('back')} 采购申请</a></div>` + title(row.title, '', stateBadge(row.state) + (canEdit ? '<button class="btn" data-do="edit-request">编辑申请</button>' : '') + refreshButton) + flow(row.state) + `<div class="layout"><div class="stack">${repair}${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request'))}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><div class="stack">${bodyPanel('申请信息', 'file', data)}${actionForm(actions)}</div></div>`;
 }
 async function applyAction(form, action) {
   if (!action || !actionsFor(request).includes(action)) throw new Error('当前账号或申请状态不支持此操作，请刷新申请单。');
@@ -736,6 +767,8 @@ view.addEventListener('change', event => {
   const el = event.target;
   try {
     saveFormTyping(el);
+    if (el.id==='machine-no-taps') { machine.skipPreview=el.checked; if(el.checked)selectMark(null); updateMachineButton(); }
+    if (el.name==='process' && el.form?.id==='machine-form') updateMachineButton();
     if (el.id === 'pick-step' || el.id === 'pick-drawing') { takeFiles(el.files, el.id === 'pick-drawing'); el.value = ''; }
     if (el.form?.id === 'mark-form') {
       if (el.name === 'threadType') showInput(el.form, '#thread-custom', 'custom', el.value === 'custom');
@@ -793,7 +826,7 @@ document.addEventListener('click', async event => {
       case 'mark-focus': selectMark(machine.threads[index], true); return;
       case 'mark-remove': {
         const [removed] = machine.threads.splice(index, 1);
-        machine.notes.delete(faceKey(removed));
+        machine.notes.delete(faceKey(removed)); $('#machine-no-taps').disabled=Boolean(machine.threads.length);
         liveViewer?.setAnnotations(machine.threads); selectMark(null); return;
       }
       case 'preview': await openPreview((el.dataset.source === 'cart' ? cart() : request).items[index]); return;
@@ -819,5 +852,6 @@ document.addEventListener('visibilitychange', async () => {
     if (turn === serial && (current.user?.id ?? null) !== (meta?.user?.id ?? null)) await boot();
   } catch { /* The current form stays available if session revalidation is offline. */ }
 });
-workbenchUI = createWorkbench({api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,go,render,viewerFactory,openPreview,fileUrl,stateBadge,actionsFor,actionForm,applicantTeams,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
+const quoteUI=createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fileUrl});
+workbenchUI = createWorkbench({quoteUI,hasRole,api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,go,render,viewerFactory,openPreview,fileUrl,stateBadge,actionsFor,actionForm,applicantTeams,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
 boot();

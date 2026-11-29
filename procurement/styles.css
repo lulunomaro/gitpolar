@@ -301,3 +301,9 @@ dialog .viewer-stage { height: clamp(240px, 42vh, 490px); }
 .pc-stage-table td:nth-child(9) { min-width:150px; }
 
 .pc-filter .search-box input { padding-left:32px; }
+
+.quote-table td { vertical-align: top; }
+.quote-table textarea { min-width: 16rem; width: 100%; }
+.quote-table label { display: flex; gap: .4rem; align-items: center; margin-top: .4rem; }
+.quote-table input { width: 6rem; }
+.quote-table [data-result], #quote-progress { color: var(--muted); }

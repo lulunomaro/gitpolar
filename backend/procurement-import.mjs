@@ -5,7 +5,7 @@ import { fail } from './auth.mjs';
 
 export const importLimit = 128 * 1024 * 1024;
 export const importItemLimit = 1000;
-export const machiningCategories = ['碳板','cnc','铝方管','打印件','金属3d打印','钢件铨洲','玻纤板','其他'];
+import { category, folderCategory } from './procurement-categories.mjs';
 const cell = value => String(value ?? '').trim();
 const header = value => cell(value).toLowerCase().replace(/[\s（）()／/]/g, '');
 const stem = value => posix.basename(value.replaceAll('\\', '/')).replace(/\.[^.]+$/, '').toLowerCase();
@@ -69,7 +69,7 @@ export async function parseProcurementImport(bytes, filename, pasted = false) {
     if (!/\.(step|stp|dwg)$/i.test(file.name)) continue;
     const key = file.name.replace(/\.[^.]+$/, '').toLowerCase();
     let pair = pairs.get(key);
-    if (!pair) { pair = {key, name:posix.basename(file.name).replace(/\.[^.]+$/, ''), process: file.name.split('/').slice(0,-1).reverse().find(x => machiningCategories.includes(x)) || '其他'}; pairs.set(key, pair); }
+    if (!pair) { pair = {key, name:posix.basename(file.name).replace(/\.[^.]+$/, ''), process: folderCategory(file.name) || '其他'}; pairs.set(key, pair); }
     const type = /\.dwg$/i.test(file.name) ? 'drawing' : 'model';
     if (pair[type]) fail(400, '同一目录有重名模型或图纸：' + file.name);
     pair[type] = file;
@@ -99,14 +99,14 @@ export async function parseProcurementImport(bytes, filename, pasted = false) {
       const wanted = get('filename').split(/[\r\n;]/).map(s => s.trim()).filter(Boolean);
       let pair = [...pairs.values()].find(p => wanted.some(path => p.key === path.replaceAll('\\','/').replace(/\.[^.]+$/, '').toLowerCase()));
       if (!pair) {
-        const matches = [...pairs.values()].filter(p => candidates.some(candidate => stem(candidate) === stem(p.name)) || (get('code') && p.name.toLowerCase().startsWith(get('code').toLowerCase() + '_')));
+        const matches = [...pairs.values()].filter(p => candidates.some(candidate => stem(candidate) === p.name.toLowerCase() || candidate.toLowerCase() === p.name.toLowerCase()) || (get('code') && p.name.toLowerCase().startsWith(get('code').toLowerCase() + '_')));
         if (matches.length === 1) pair = matches[0];
         else if (matches.length > 1) warnings.push(name + ' 有多个同名交付文件，请按目录核对，未自动配对。');
       }
       if (pair) used.add(pair.key);
-      const process = get('process') || pair?.process || '';
+      const process = category(get('process')) || pair?.process || '';
       const kind = process === '标准件' ? 'standard' : pair || process ? 'machining' : 'standard';
-      const item = {_importNames:candidates.map(stem),kind,name,quantity,unit:get('unit') || '件',unitPriceCents,spec:[get('spec'),get('notes')].filter(Boolean).join('\n'),url:get('url'),material:get('material'),process:kind === 'standard' ? '' : process || '其他',threads:[],_pair:pair};
+      const item = {_importNames:candidates.map(stem),_declaredCategory:category(get('process')),kind,name,quantity,unit:get('unit') || '件',unitPriceCents,spec:[get('spec'),get('notes')].filter(Boolean).join('\n'),url:get('url'),material:get('material'),process:kind === 'standard' ? '' : process || '其他',threads:[],_pair:pair};
       if (kind === 'machining' && !pair) warnings.push(name + ' 尚未配对 STEP / DWG，请补充交付文件后提交。');
       items.push(item);
     }

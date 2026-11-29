@@ -3,11 +3,18 @@ import { mkdir, open, unlink, writeFile } from 'node:fs/promises';
 import { extname, join, posix } from 'node:path';
 import { ZipFile } from 'yazl';
 import { parseProcurementImport, importLimit, importItemLimit } from './procurement-import.mjs';
+import { origin, originAliases } from './config.mjs';
+import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { authenticate, body, fail, json, requireOrigin } from './auth.mjs';
 import { dataRoot } from './config.mjs';
 import { db, getUser, now } from './store.mjs';
 
+import { quoteWorkflow, activeLine, quoteJoin, quoteFields, revisionSource, orderable } from './procurement-quotes.mjs';
+import { category } from './procurement-categories.mjs';
+
+db.function('pc_category', {deterministic:true}, category);
+const quotes = quoteWorkflow({myRoles,requestHeader,logEvent,text});
 const defaultTeam = 'mechanical';
 const roles = ['member', 'lead', 'buyer', 'storekeeper'];
 const states = ['draft', 'submitted', 'rejected', 'approved', 'ordered', 'received', 'stocked'];
@@ -182,12 +189,15 @@ function assign(user, input) {
 const visible = `(r.applicant_id=$uid OR $pm=1 OR EXISTS (
   SELECT 1 FROM pc_assignments a WHERE a.user_id=$uid AND
     ((a.role='lead' AND a.team_id=r.team_id) OR
-     (a.role IN ('buyer','storekeeper') AND r.state IN ('approved','ordered','received','stocked')))))`;
+     (a.role IN ('buyer','storekeeper') AND r.state IN ('approved','ordered','received','stocked')) OR
+     (a.role='buyer' AND EXISTS (SELECT 1 FROM pc_quote_lines q WHERE q.revision_id=r.id)))))`;
 const scope = user => ({$uid: user.id, $pm: Number(user.role === 'admin')});
 const summaryFields = `r.id,r.title,r.team_id AS teamId,t.name AS teamName,r.state,
   r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
   r.created_at AS createdAt,r.updated_at AS updatedAt,
-  (SELECT COALESCE(SUM(i.quantity*i.unit_price_cents),0) FROM pc_items i WHERE i.request_id=r.id) AS totalCents,
+  (SELECT COALESCE(SUM(i.quantity*i.unit_price_cents),0) FROM pc_items i WHERE i.request_id=r.id AND ${activeLine}) AS totalCents,
+  (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id AND ${activeLine}) AS activeItemCount,
+  (SELECT COUNT(*) FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id AND q.state IN ('pending','issue') WHERE i.request_id=r.id) AS quotePendingCount,
   (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id) AS itemCount`;
 const summaryFrom = 'FROM pc_requests r JOIN pc_teams t ON t.id=r.team_id JOIN users u ON u.id=r.applicant_id';
 
@@ -217,8 +227,8 @@ function requestFilter(user, params) {
   }
   if (params.get('applicant')) { conditions.push('r.applicant_id=$applicant'); bindings.$applicant = integer(Number(params.get('applicant')), '提交人', 1); }
   if (params.get('category')) {
-    bindings.$category = text(params.get('category'), '工艺分类', 500);
-    conditions.push("EXISTS(SELECT 1 FROM pc_items f WHERE f.request_id=r.id AND CASE WHEN f.kind='standard' THEN '标准件' ELSE COALESCE(NULLIF(f.process,''),'其他') END=$category)");
+    bindings.$category = category(text(params.get('category'), '工艺分类', 500));
+    conditions.push("EXISTS(SELECT 1 FROM pc_items f WHERE f.request_id=r.id AND CASE WHEN f.kind='standard' THEN '标准件' ELSE COALESCE(NULLIF(pc_category(f.process),''),'其他') END=$category)");
   }
   return {where: conditions.join(' AND '), bindings};
 }
@@ -228,12 +238,12 @@ function listRequests(user, params) {
 }
 function workbench(user, params) {
   const {where,bindings} = requestFilter(user, params);
-  const category = "CASE WHEN i.kind='standard' THEN '标准件' ELSE COALESCE(NULLIF(i.process,''),'其他') END";
+  const category = "CASE WHEN i.kind='standard' THEN '标准件' ELSE COALESCE(NULLIF(pc_category(i.process),''),'其他') END";
   const itemWhere = where + (params.get('category') ? ' AND ' + category + '=$category' : '') + (bindings.$q ? " AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(r.title),lower($q)) OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q)))" : '');
   const offset = integer(Number(params.get('offset') || 0), '分页起点', 0);
   const limit = integer(Number(params.get('limit') || 100), '每页数量', 1, 500);
-  const from = summaryFrom + ' JOIN pc_items i ON i.request_id=r.id';
-  const items = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.name,i.spec,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,' + category + ' AS category,r.title AS requestTitle,r.state,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
+  const from = summaryFrom + ' JOIN pc_items i ON i.request_id=r.id' + quoteJoin;
+  const items = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.name,i.spec,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,pc_category(i.process) AS process,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,' + quoteFields + ',' + category + ' AS category,r.title AS requestTitle,r.state,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
   const total = db.prepare('SELECT COUNT(*) AS n ' + from + ' WHERE ' + itemWhere).get(bindings).n;
   const tree = db.prepare("SELECT date(r.created_at,'+8 hours') AS date,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,COUNT(*) AS requestCount,SUM((SELECT COUNT(*) FROM pc_items s WHERE s.request_id=r.id)) AS itemCount " + summaryFrom + ' WHERE ' + visible + ' GROUP BY date,r.applicant_id ORDER BY date DESC,applicantName').all(scope(user));
   const categories = db.prepare('SELECT ' + category + ' AS name,COUNT(*) AS count ' + from + ' WHERE ' + where + ' GROUP BY 1 ORDER BY 1').all(bindings);
@@ -249,9 +259,14 @@ function requestHeader(user, id) {
 
 function detail(user, id) {
   const request = requestHeader(user, id);
-  request.items = db.prepare(`SELECT id,kind,name,spec,quantity,unit,unit_price_cents AS unitPriceCents,
-    url,material,process,file_id AS fileId,drawing_file_id AS drawingFileId,threads
-    FROM pc_items WHERE request_id=? ORDER BY ordinal`).all(id).map(item => ({...item, threads: JSON.parse(item.threads)}));
+  request.items = db.prepare(`SELECT i.id,i.kind,i.name,i.spec,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,
+    i.url,i.material,pc_category(i.process) AS process,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.threads,
+    f.name AS fileName,d.name AS drawingFileName,${quoteFields} FROM pc_items i ${quoteJoin}
+    LEFT JOIN pc_files f ON f.id=i.file_id LEFT JOIN pc_files d ON d.id=i.drawing_file_id
+    WHERE i.request_id=? ORDER BY i.ordinal`).all(id).map(item => ({...item, threads: JSON.parse(item.threads)}));
+  request.revisionOf = revisionSource(id) || null;
+  request.revisions = db.prepare(`SELECT h.file_id AS fileId,h.drawing_file_id AS drawingFileId,h.snapshot,h.note,h.created_at AS createdAt
+    FROM pc_revision_history h WHERE h.request_id=? ORDER BY h.id`).all(id).map(row=>({...row,snapshot:JSON.parse(row.snapshot)}));
   request.events = db.prepare(`SELECT id,action,actor_name AS actorName,note,created_at AS createdAt,admin_override AS adminOverride
     FROM pc_events WHERE request_id=? ORDER BY id`).all(id).map(event => ({...event, adminOverride: Boolean(event.adminOverride)}));
   return request;
@@ -305,6 +320,8 @@ function attachment(value, actor, applicantId, retained, extensions, required) {
 function replaceItems(requestId, values, actor, applicantId) {
   if (!Array.isArray(values) || !values.length) fail(400, '请至少提供一个采购明细。');
   if (values.length > importItemLimit) fail(400, '每张申请最多 1000 个明细，请分批提交。');
+  const previousIds = new Set(db.prepare('SELECT id FROM pc_items WHERE request_id=?').all(requestId).map(row => row.id));
+  const claimed = new Set();
   const retained = new Set(db.prepare('SELECT file_id,drawing_file_id FROM pc_items WHERE request_id=?')
     .all(requestId).flatMap(row => [row.file_id, row.drawing_file_id]));
   const insert = db.prepare(`INSERT INTO pc_items(id,request_id,ordinal,kind,name,spec,quantity,unit,unit_price_cents,
@@ -325,13 +342,16 @@ function replaceItems(requestId, values, actor, applicantId) {
     if (!Number.isSafeInteger(total)) fail(400, '采购金额超出精确计价范围。');
     const url = purchaseUrl(input.url);
     const material = text(input.material, '材料', 200);
-    const process = text(input.process, '工艺', 500);
+    const process = category(text(input.process, '工艺', 500));
     const model = attachment(input.fileId, actor, applicantId, retained, ['.step', '.stp'], false);
     const drawing = attachment(input.drawingFileId, actor, applicantId, retained, ['.dwg'], false);
     if (kind === 'machining' && !model && !drawing) fail(400, '加工件至少需要 STEP 模型或 DWG 图纸。');
     const threads = threadAnnotations(input.threads);
     if (threads.length && (kind !== 'machining' || !model)) fail(400, '请在加工件的 STEP 模型上标注螺纹孔。');
-    insert.run(randomUUID(), requestId, index, kind, name, spec, quantity, unit, price,
+    const itemId = previousIds.has(input.id) ? input.id : randomUUID();
+    if (claimed.has(itemId)) fail(400,'申请内的明细编号重复。');
+    claimed.add(itemId);
+    insert.run(itemId, requestId, index, kind, name, spec, quantity, unit, price,
       url, material, process, model, drawing, JSON.stringify(threads));
   }
 }
@@ -358,6 +378,7 @@ function editRequest(user, id, input) {
   if (!['title', 'notes', 'items'].some(key => Object.hasOwn(input, key))) fail(400, '请提供要修改的标题、说明或明细。');
   const title = input.title === undefined ? request.title : text(input.title, '标题', 200, true);
   const notes = input.notes === undefined ? request.notes : text(input.notes, '申请说明', 4000);
+  if (input.items !== undefined && revisionSource(id) && (!Array.isArray(input.items) || input.items.length!==1 || input.items[0]?.kind!=='machining' || !input.items[0].fileId)) fail(400,'修订单仅包含被退回的一个 STEP 零件。');
   if (input.items !== undefined) replaceItems(id, input.items, user, request.applicantId);
   const at = now();
   db.prepare('UPDATE pc_requests SET title=?,notes=?,updated_at=? WHERE id=?').run(title, notes, at, id);
@@ -384,7 +405,7 @@ function responsible(user, request, role) {
 }
 
 function stockRequest(user, id, location, at) {
-  const lines = db.prepare('SELECT id,kind,name,spec,unit,quantity FROM pc_items WHERE request_id=? ORDER BY ordinal').all(id);
+  const lines = db.prepare(`SELECT i.id,i.kind,i.name,i.spec,i.unit,i.quantity FROM pc_items i WHERE i.request_id=? AND ${activeLine} ORDER BY ordinal`).all(id);
   const receipt = db.prepare(`INSERT INTO pc_stock_receipts(id,request_id,item_id,kind,item_name,spec,unit,quantity,location,
     actor_id,actor_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
   const balance = db.prepare(`INSERT INTO pc_inventory(id,kind,name,spec,unit,location,quantity,updated_at) VALUES(?,?,?,?,?,?,?,?)
@@ -408,7 +429,14 @@ function act(user, id, input) {
   if (!from.includes(request.state)) fail(409, '申请状态已变化，请刷新后查看。');
   const note = text(input.note, action === 'reject' ? '退回原因' : '操作备注', 2000, action === 'reject');
   const at = now();
+  if (action === 'submit' && revisionSource(id)) {
+    const fix = text(request.notes,'修复说明',4000,true);
+    const part = detail(user,id).items[0];
+    db.prepare('INSERT INTO pc_revision_history(request_id,file_id,drawing_file_id,snapshot,note,created_at) VALUES(?,?,?,?,?,?)')
+      .run(id,part.fileId,part.drawingFileId,JSON.stringify({quantity:part.quantity,process:part.process,material:part.material,spec:part.spec,threads:part.threads}),fix,at);
+  }
   if (action === 'order') {
+    orderable(id);
     const reference = text(input.orderReference, '订单编号', 200, true);
     const supplier = text(input.supplier, '供应商', 200);
     const tracking = text(input.trackingNumber, '物流单号', 200);
@@ -489,7 +517,9 @@ async function download(user, res, id) {
   if (user.role !== 'admin' && file.owner_id !== user.id) {
     const allowed = db.prepare(`SELECT 1 FROM pc_items i JOIN pc_requests r ON r.id=i.request_id
       WHERE (i.file_id=$id OR i.drawing_file_id=$id) AND ${visible} LIMIT 1`).get({...scope(user), $id: id});
-    if (!allowed) fail(404, '找不到可访问的附件。');
+    const history = !allowed && db.prepare(`SELECT 1 FROM pc_revision_history h JOIN pc_requests r ON r.id=h.request_id
+      WHERE (h.file_id=$id OR h.drawing_file_id=$id) AND ${visible} LIMIT 1`).get({...scope(user),$id:id});
+    if (!allowed && !history) fail(404, '找不到可访问的附件。');
   }
   let handle;
   try { handle = await open(join(fileDirectory, id), 'r'); }
@@ -574,10 +604,33 @@ async function exportItems(req, res, user) {
       if (file) zip.addFile(join(fileDirectory,id),folder + '/' + segment(file.name));
     }
   }
-  res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="gitpolar-procurement.zip"','Cache-Control':'private, no-store'});
+  return sendZip(res,zip,'gitpolar-procurement.zip');
+}
+async function sendZip(res,zip,filename) {
+  res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="${filename}"`,'Cache-Control':'private, no-store'});
   zip.on('error',error => zip.outputStream.destroy(error));
   zip.end();
   await pipeline(zip.outputStream,res);
+}
+function quotePackage(res,batch) {
+  const zip=new ZipFile();
+  const table=[['送报文件','零件','类别','数量','材料','加工要求','攻丝标注（网格、面、规格、深度、坐标）']];
+  for(const row of batch.lines.filter(line=>line.state!=='cancelled')) {
+    zip.addFile(join(fileDirectory,row.fileId),'STEP/'+row.deliveryName);
+    table.push([row.deliveryName,row.name,row.process,row.quantity,row.material,row.spec,JSON.stringify(row.threads)]);
+  }
+  zip.addBuffer(Buffer.from('\uFEFF'+table.map(row=>row.map(csvValue).join(',')).join('\r\n')),'BOM.csv');
+  return sendZip(res,zip,'gitpolar-quanzhou-'+batch.id+'.zip');
+}
+function bridgePackage(res,user) {
+  if(user.role!=='admin' && !myRoles(user).some(r=>r.role==='buyer')) fail(403,'只有采购负责人可以下载报价助手。');
+  const zip=new ZipFile();
+  const origins = [origin,...originAliases].map(url=>url.origin);
+  zip.addBuffer(Buffer.from('globalThis.gitpolarQuoteOrigins = '+JSON.stringify(origins)+';'), 'origin.js');
+  for(const name of ['manifest.json','bridge.js']) {
+    zip.addFile(fileURLToPath(new URL('../procurement/quanzhou-bridge/'+name,import.meta.url)),name);
+  }
+  return sendZip(res,zip,'gitpolar-quanzhou-bridge.zip');
 }
 
 // `changed` is the Git repository SSE publisher. Procurement data is scoped per account.
@@ -589,6 +642,15 @@ export async function procurementApi(req, res, pathname, params, changed) {
     const input = object(await body(req, 8 * 1024 * 1024), '请求');
     const result = transaction(() => fn(account(req), input));
     return json(res, result, status);
+  }
+  if (route === '/quotes' && req.method === 'POST') return write((actor,input)=>({batch:quotes.create(actor,input)}),201);
+  if (route==='/quote-bridge' && req.method==='GET') return bridgePackage(res,user);
+  const quoteMatch = /^\/quotes\/([\w-]+)(\/results|\/package)?$/.exec(route);
+  if (quoteMatch) {
+    const [,id,results]=quoteMatch;
+    if (!results && req.method==='GET') return read(()=>({batch:quotes.batch(user,id)}));
+    if (results==='/package' && req.method==='GET') return quotePackage(res,transaction(()=>quotes.batch(user,id),false));
+    if (results==='/results' && req.method==='POST') return write((actor,input)=>({batch:quotes.update(actor,id,input)}));
   }
   if (route === '/workbench' && req.method === 'GET') return read(() => workbench(user,params));
   if (route === '/imports' && req.method === 'POST') return json(res,await importTable(req,params,user),201);

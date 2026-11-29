@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Gitpolar · 铨洲报价助手",
+  "version": "1.0.0",
+  "description": "将采购选中的 STEP 填入铨洲报价页，读取对应零件的可见回执。",
+  "content_scripts": [{ "matches": ["https://www.gy2025.com/*"], "js": ["origin.js", "bridge.js"], "run_at": "document_idle" }]
+}
