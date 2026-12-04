@@ -1,0 +1,490 @@
+/* GitHub preset views. Existing repository/CAD tools remain the source of actions. */
+(() => {
+  let current,
+    profileCache = new Map(),
+    requestCache = new Map(),
+    feed = 'all';
+  const label = window.GitpolarLabel;
+  const A = () => window.GitpolarAppearance;
+  const isGithub = () => A()?.current.preset === 'github';
+  const panel = (body, extra = '') => `<section class="gh-box ${extra}">${body}</section>`;
+  function empty(c, title, description, icon = 'repo') {
+    return `<div class="gh-empty">${c.icon(icon, 28)}<h2>${c.escape(title)}</h2><p>${c.escape(description)}</p></div>`;
+  }
+  function recent(c) {
+    return [...c.repos].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  }
+  const canTeam = (c) => !c.session?.user?.personalOnly;
+  function profileHref(c, tab = '', username = c.session?.user?.username || 'polar-lab') {
+    return '#/users/' + encodeURIComponent(username) + (tab ? '/' + tab : '');
+  }
+  function catalogCard(c, r, editable = true) {
+    return `<article class="gh-pinned"><div>${c.icon('repo')}<a href="${c.repoHref(r.name)}">${c.escape(r.name)}</a><span class="label">${c.escape(label(r.visibility) || '内部可见')}</span>${editable ? `<button class="gh-pin-option" data-gh-action="pins" title="自定义置顶仓库" aria-label="自定义置顶仓库">${c.icon('kebab-horizontal')}</button>` : ''}</div><p>${c.escape(r.description || '')}</p><footer><span><i class="language-dot ${r.kind === 'album' ? 'lang-photos' : 'lang-markdown'}"></i>${r.kind === 'album' ? '照片' : r.kind === 'solidworks' ? 'SolidWorks' : '文件'}</span><span>${c.icon('star')}${r.starCount || 0}</span>${Number.isFinite(r.forkCount) ? `<span>${c.icon('repo-forked')}${r.forkCount}</span>` : ''}</footer></article>`;
+  }
+  function repoActor(c,r) {
+    const author = r.empty ? (r.creator?.name || r.creator?.username || r.owner) : (r.commit?.authorName || r.commit?.author || r.owner);
+    const known = r.empty?r.creator?.username:r.commit?.username;
+    const body = `${c.avatar(known || r.commit?.author || author,'large')}<strong>${c.escape(author)}</strong>`;
+    return known ? `<a class="gh-actor" href="${profileHref(c,'',known)}">${body}</a>` : `<span class="gh-actor">${body}</span>`;
+  }
+  function extraLinks(c) {
+    const issueHub = `<a href="/issues/">${c.icon('issue-opened')}Issue</a>`;
+    const directory=`<a href="/links/">${c.icon('globe')}网址导航</a>`;
+    if (!canTeam(c)) return issueHub + (c.session?.capabilities?.procurement ? `<a href="/procurement/">${c.icon('project')}采购</a><a href="/warehouse/">${c.icon('inbox')}入库管理</a>` : '') + directory;
+    return `${issueHub}<a href="/albums/">${c.icon('book')}活动相册</a><a href="/procurement/">${c.icon('project')}采购</a><a href="/warehouse/">${c.icon('inbox')}入库管理</a><a href="/firmware/">${c.icon('terminal')}上位机</a><a href="/serial/">${c.icon('graph')}standrobot串口</a>${directory}${c.session?.user?.role === 'admin' ? `<a href="/admin/">${c.icon('gear')}管理后台</a>` : ''}`;
+  }
+  function loadCached(c, key, url, map, force = false) {
+    if (force) map.delete(key);
+    if (!map.has(key)) {
+      const value = { loading: true };
+      map.set(key, value);
+      c.api(url)
+        .then((data) => {
+          if (map.get(key) !== value) return;
+          map.set(key, { data });
+          if (current && location.hash === current.hash) current.rerender();
+        })
+        .catch((e) => {
+          if (map.get(key) !== value) return;
+          map.set(key, { error: e.message });
+          if (current && location.hash === current.hash) current.rerender();
+        });
+    }
+    return map.get(key);
+  }
+  function albumPulls(c) {
+    if (!c.onServer || !canTeam(c)) return [];
+    const albums = c.repos.filter((r) => r.kind === 'album');
+    return [...(c.codePulls||[]),...albums.flatMap((repo) => {
+      const result = loadCached(c, repo.name, 'repos/' + repo.name + '/album/pulls', requestCache);
+      return (result.data?.pulls || []).map((p) => ({ ...p, album:true, repo: repo.name }));
+    })];
+  }
+  const pullHref = (c,p) => p.album ? `/albums/?repo=${encodeURIComponent(p.repo)}&pull=${p.number}#/pulls` : c.repoHref(p.repo,'pulls')+'/'+p.number;
+  function dashboard(c) {
+    current = c;
+    const followingView = new URLSearchParams(location.hash.split('?')[1]).get('feed') === 'following';
+    const user = c.session?.user || { username: 'polar-lab', name: 'polar-lab' },
+      all = recent(c),
+      mine = c.onServer ? all.filter((r) => r.creator_id === user.id) : all;
+    const people = followingView && c.onServer && canTeam(c)
+      ? loadCached(c, user.username + '/following', 'profiles/' + encodeURIComponent(user.username) + '/following', requestCache)
+      : {data:{users:[]}};
+    const followed = new Set((people.data?.users || []).map((u) => u.username));
+    const requests = albumPulls(c),
+      open = requests.filter((p) => p.state === 'open');
+    const feedItems = [];
+    if (feed === 'all' || feed === 'repos')
+      for (const r of all.filter((r) => !followingView || followed.has(r.empty?r.creator?.username:r.commit?.username) || followed.has(r.creator?.username)))
+        feedItems.push({
+          date: r.updatedAt || '',
+          html: `<article class="gh-feed-card"><header>${repoActor(c,r)}<span>${r.empty ? '创建了仓库' : '推送到了'} <a href="${c.repoHref(r.name)}">${c.escape(r.owner)}/${c.escape(r.name)}</a></span><small>${c.escape(r.updated)}</small></header>${panel(`<div class="gh-feed-title"><a href="${c.repoHref(r.name)}">${c.icon('repo')}${c.escape(r.owner)} / <strong>${c.escape(r.name)}</strong></a>${c.starButton(r)}</div><p>${c.escape(r.description || '')}</p>${r.empty ? '<p class="muted">暂无提交</p>' : `<div class="gh-commit-line">${c.icon('git-commit')}<a href="${c.repoHref(r.name, 'graph')}">${c.escape(r.commit?.message || '')}</a><code>${c.escape(r.commit?.hash || '')}</code></div>`}<footer><span>${c.icon('git-branch')}${c.escape(r.defaultBranch || 'main')}</span><span>${c.icon('star')} ${r.starCount || 0}</span>${r.kind === 'album' ? `<a href="/albums/?repo=${encodeURIComponent(r.name)}">打开相册 →</a>` : ''}</footer>`)}</article>`,
+        });
+    if (feed === 'all' || feed === 'issues')
+      for (const t of c.tickets.filter((t) => !followingView || followed.has(t.author)).slice(0, 12))
+        feedItems.push({
+          date: t.createdAt || t.updatedAt || '',
+          html: `<article class="gh-feed-card"><header>${c.avatar(t.author, 'large')}<strong>${c.escape(t.author)}</strong><span>创建了问题，所在仓库为 <a href="${c.repoHref(t.repo)}">${c.escape(t.repo)}</a></span></header>${panel(`<div class="gh-feed-title"><a href="${c.repoHref(t.repo, 'issues')}/${t.id}">${c.icon('issue-opened')} ${c.escape(t.title)} <span class="muted">#${t.id}</span></a></div><p>${c.escape(t.body?.slice(0, 180) || '')}</p>`)}</article>`,
+        });
+    if (feed === 'all' || feed === 'pulls')
+      for (const p of requests.filter((p) => !followingView || followed.has(p.author)).slice(0, 15))
+        feedItems.push({
+          date: p.createdAt,
+          html: `<article class="gh-feed-card"><header>${c.avatar(p.author, 'large')}<strong>${c.escape(p.author)}</strong><span>创建了合并请求</span><small>${p.createdAt.slice(0, 10)}</small></header>${panel(`<div class="gh-feed-title"><a href="${pullHref(c,p)}">${c.icon('git-pull-request')} ${c.escape(p.title)} #${p.number}</a><span class="label">${c.escape(label(p.state))}</span></div><p>${c.escape(p.repo)} · ${p.album?`${p.added} 张新照片 · ${p.edited} 张整理`:`${c.escape(p.head)} → ${c.escape(p.base)}`}</p>`)}</article>`,
+        });
+    feedItems.sort((a, b) => b.date.localeCompare(a.date));
+    return `<div class="gh-dashboard"><aside class="gh-dashboard-sidebar"><a class="gh-sidebar-account" href="${profileHref(c)}">${c.avatar(user.username, 'large')}<strong>${c.escape(user.name || user.username)}</strong>${c.icon('chevron-down')}</a><div class="section-head"><h2>我的仓库</h2>${c.canContribute() ? `<button class="button primary small" data-action="new-repo">${c.icon('repo')}新建</button>` : ''}</div><label class="gh-side-search"><input id="gh-side-search" class="form-input" type="search" placeholder="查找仓库…" aria-label="查找仓库"></label><div id="gh-side-repos">${
+      mine
+        .map(
+          (r, index) =>
+            `<a href="${c.repoHref(r.name)}"${index >= 7 ? ' hidden' : ''}>${c.avatar(r.owner, 'small')}<span>${c.escape(r.owner)}/${c.escape(r.name)}</span></a>`
+        )
+        .join('') || '<p class="muted">尚未创建仓库。</p>'
+    }</div><a class="gh-show-more" href="#/profile/repositories">查看我的全部仓库</a><section class="gh-side-section"><h2>最近动态</h2>${
+      c.tickets
+        .slice(0, 3)
+        .map(
+          (t) =>
+            `<a class="gh-recent" href="${c.repoHref(t.repo, 'issues')}/${t.id}">${c.icon('issue-opened')}<span>${c.escape(t.title)}<small>${c.escape(t.repo)} #${t.id}</small></span></a>`
+        )
+        .join('') || '<p class="muted">团队产生新动态后，会显示在这里。</p>'
+    }</section><section class="gh-side-section"><h2>Gitpolar 工作区</h2><nav class="gh-app-links">${extraLinks(c)}<a href="#/files">${c.icon('file')}个人文件</a><a href="#/settings/appearance">${c.icon('gear')}界面预设</a></nav></section></aside><main class="gh-home-feed"><div class="gh-feed-head"><h1>首页</h1><label class="button gh-feed-filter">${c.icon('filter')}<select id="gh-feed-filter" aria-label="筛选动态"><option value="all">筛选</option><option value="repos"${feed === 'repos' ? ' selected' : ''}>仓库</option><option value="issues"${feed === 'issues' ? ' selected' : ''}>问题</option><option value="pulls"${feed === 'pulls' ? ' selected' : ''}>合并请求</option></select></label></div><nav class="gh-home-tabs" aria-label="动态列表"><a href="#/" ${!followingView ? 'aria-current="page"' : ''}>为你推荐</a><a href="#/?feed=following" ${followingView ? 'aria-current="page"' : ''}>我的关注</a></nav><div class="gh-feed-items">${people.loading ? '<p class="gh-loading" role="status">正在加载动态…</p>' : people.error ? panel(empty(c, '无法加载动态', people.error)) : feedItems.map((f) => f.html).join('') || panel(empty(c, followingView ? '关注的人暂无新动态' : '欢迎使用 gitpolar', '创建仓库或关注团队成员，即可开始协作。'))}</div><footer class="gh-site-foot"><img src="/assets/gitpolar-logo.png" width="24" height="24" alt="">© 2026 gitpolar <a href="#/settings/appearance">外观</a><a href="#/repos">仓库</a></footer></main><aside class="gh-dashboard-right"><section class="gh-right-box"><h2>最近更改</h2><ul class="gh-change-timeline">${
+      all
+        .slice(0, 5)
+        .map(
+          (r) =>
+            `<li><time>${c.escape(r.updated)}</time><a href="${c.repoHref(r.name, 'graph')}">${c.escape(r.commit?.message || r.name)}</a><small>${c.escape(r.name)}</small></li>`
+        )
+        .join('') || '<li>暂无更改</li>'
+    }</ul></section><section class="gh-right-box"><h2>${canTeam(c) ? '团队工作区' : '我的工作区'}</h2><div class="gh-workspace-counts"><a href="#/repos"><strong>${c.repos.length}</strong> 个仓库</a><a href="#/issues"><strong>${c.tickets.filter((t) => t.state === 'open').length}</strong> 个未关闭的问题</a><a href="#/pulls"><strong>${open.length}</strong> 合并请求</a></div><nav class="gh-app-links">${extraLinks(c)}</nav></section><section class="gh-right-box"><h2>浏览仓库</h2>${all.filter(r=>!r.starred && r.creator_id!==user.id).sort((a,b)=>(b.starCount||0)-(a.starCount||0))
+      .slice(0, 3)
+      .map(
+        (r) =>
+          `<div class="gh-explore-repo"><a href="${c.repoHref(r.name)}">${c.escape(r.owner)}/${c.escape(r.name)}</a><p>${c.escape(r.description || '')}</p><small>${c.icon('star')} ${r.starCount || 0} · ${c.escape(label(r.language) || '文件')}</small></div>`
+      )
+      .join('')}</section></aside></div>`;
+  }
+  function graph(c, p) {
+    const year=Number(p.year),today=new Date();
+    const last=new Date((p.last||year+'-12-31')+'T00:00:00Z');
+    const first=new Date((p.first||year+'-01-01')+'T00:00:00Z'),start=new Date(first);
+    start.setUTCDate(start.getUTCDate() - start.getUTCDay());
+    const end = new Date(last);
+    end.setUTCDate(end.getUTCDate() + 6 - end.getUTCDay());
+    const cells = [];
+    for (let date = new Date(start); date <= end; date.setUTCDate(date.getUTCDate() + 1)) {
+      const day = date.toISOString().slice(0, 10),
+        n = p.days[day] || 0,
+        level = n === 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 10 ? 3 : 4;
+      cells.push(
+        `<span role="img" aria-label="${day} 有 ${n} 次贡献" title="${day} 有 ${n} 次贡献" class="gh-day level-${level}${date < first || date > last ? ' outside' : ''}"></span>`
+      );
+    }
+    return `<section class="gh-contributions"><div class="section-head"><h2>${p.trailing?'过去一年':p.year+' 年'}共 ${p.total} 次贡献</h2><label class="gh-year-picker">年份<select id="gh-contribution-year" aria-label="贡献年份"><option value="" ${p.trailing?'selected':''}>过去一年</option>${Array.from(new Set([year, ...(p.years||[]), ...Array.from({length: 5}, (_, i) => today.getFullYear() - i)])).sort((a,b) => b-a).map((y) => `<option value="${y}"${!p.trailing && y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></label></div><div class="gh-contribution-box"><div class="gh-calendar-scroll"><div class="gh-calendar-months">${Array.from({length:(last.getUTCFullYear()-first.getUTCFullYear())*12+last.getUTCMonth()-first.getUTCMonth()+1},(_,i)=>new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+i,1)).toLocaleString('zh-CN',{month:'short',timeZone:'UTC'})).map(m=>`<span>${m}</span>`).join('')}</div><div class="gh-calendar"><div class="gh-weekdays"><span>周一</span><span>周三</span><span>周五</span></div><div class="gh-heatmap">${cells.join('')}</div></div></div><div class="gh-calendar-key"><span>Git 提交、问题和合并请求</span><span>少 ${[0, 1, 2, 3, 4].map((l) => `<i class="gh-day level-${l}"></i>`).join('')} 多</span></div></div></section>`;
+  }
+  function demoProfile(c, username) {
+    return {
+      username,
+      name: username,
+      bio: '',
+      company: '',
+      location: '',
+      website: '',
+      createdAt: '2026-01-01',
+      pins: c.pinned,
+      repositories: c.repos.map((r) => r.name),
+      starred: c.repos.filter((r) => r.starred).map((r) => r.name),
+      year: String(new Date().getFullYear()),
+      days: {},
+      total: 0,
+      activity: [],
+      own: true,
+      followers: 0,
+      following: 0,
+    };
+  }
+  function profilePage(c, username, tab = 'overview') {
+    current = c;
+    username = username || c.session?.user?.username || 'polar-lab';
+    const selectedYear = new URLSearchParams(location.hash.split('?')[1]).get('year');
+    const profileKey = username + (selectedYear ? ':' + selectedYear : '');
+    const result = c.onServer
+      ? loadCached(c, profileKey, 'profiles/' + encodeURIComponent(username) + (selectedYear ? '?year=' + encodeURIComponent(selectedYear) : ''), profileCache)
+      : { data: demoProfile(c, username) };
+    if (result.loading) return '<div class="gh-loading" role="status">正在加载个人资料…</div>';
+    if (result.error) return panel(empty(c, '无法加载个人资料', result.error));
+    const p = result.data;
+    const tabs = [
+      ['overview', 'book', '概览', null],
+      ['repositories', 'repo', '仓库', p.repositories.length],
+      ['projects', 'project', '项目', null],
+      ['packages','repo','软件包',p.packages?.length||null],
+      ['stars', 'star', '收藏', p.starred.length],
+    ];
+    const profileRepos = c.repos.filter((r) => p.repositories.includes(r.name)),
+      stars = c.repos.filter((r) => p.starred.includes(r.name));
+    let content = '';
+    if (tab === 'repositories' || tab === 'stars') {
+      const items = tab === 'repositories' ? profileRepos : stars;
+      content = `<div class="gh-profile-repo-filters"><input class="form-input" id="gh-profile-repo-search" type="search" placeholder="查找仓库…" aria-label="在个人资料中查找仓库">${p.own && c.canContribute() && tab === 'repositories' ? `<button class="button primary" data-action="new-repo">${c.icon('repo')}新建</button>` : ''}</div><div id="gh-profile-repos">${items.length ? items.map((r) => `<article class="gh-profile-repo"><div><h2><a href="${c.repoHref(r.name)}">${c.escape(r.name)}</a><span class="label">内部可见</span></h2><p>${c.escape(r.description || '')}</p><small>${c.escape(label(r.language) || '文件')} · ${c.icon('star')} ${r.starCount || 0} · 更新于${c.escape(r.updated)}</small></div>${c.starButton(r)}</article>`).join('') : empty(c, tab === 'stars' ? '暂无收藏的仓库' : '暂无仓库', '仓库将在这里列出。')}</div>`;
+    } else if (tab==='projects' || tab==='packages') {
+      const records=tab==='projects'?p.projects||[]:p.packages||[];
+      content=records.map(item=>panel(`<a href="${c.repoHref(item.repo,tab)}">${c.escape(item.title||item.name)}</a><p>${c.escape(item.repo)} ${c.escape(item.version||'')}</p>`)).join('')||empty(c,tab==='projects'?'暂无项目':'暂无软件包','');
+    }
+    else if (['followers', 'following'].includes(tab)) {
+      const members = loadCached(
+        c,
+        username + '/' + tab,
+        'profiles/' + encodeURIComponent(username) + '/' + tab,
+        requestCache
+      );
+      content = `<h2 class="gh-content-title">${tab === 'followers' ? '关注者' : '我的关注'}</h2>${members.loading ? '<p>正在加载…</p>' : members.error ? empty(c, '无法加载成员', members.error) : members.data.users.length ? members.data.users.map((u) => `<a class="gh-person-row" href="${profileHref(c, '', u.username)}">${c.avatar(u.username, 'large')}<span><strong>${c.escape(u.name)}</strong><span class="muted">${c.escape(u.username)}</span><p>${c.escape(u.bio || '')}</p></span></a>`).join('') : empty(c, tab==='followers'?'暂无关注者':'尚未关注任何人', '可通过仓库动态找到团队成员。', 'person')}`;
+    } else {
+      const pinned = p.pins.length ? c.repos.filter((r) => p.pins.includes(r.name)) : profileRepos.slice(0, 6);
+      content = `<div class="section-head gh-pinned-title"><h2>${p.pins.length ? '已置顶' : '热门仓库'}</h2>${p.own && canTeam(c) ? '<button class="gh-link" data-gh-action="pins">管理置顶仓库</button>' : ''}</div><div class="gh-pinned-grid">${pinned.map((r) => catalogCard(c, r, p.own && canTeam(c))).join('') || panel(empty(c, '暂无仓库', '置顶的仓库会显示在这里。'))}</div>${graph(c, p)}<section class="gh-contribution-activity"><h2>贡献动态</h2>${
+        p.activity.length
+          ? p.activity
+              .slice(0, 10)
+              .map(
+                (event) =>
+                  `<article>${c.icon(event.type === 'commit' ? 'git-commit' : 'issue-opened')}<div><p><a href="${event.type==='album'?'/albums/?repo='+encodeURIComponent(event.repo)+'&pull='+event.number+'#/pulls':c.repoHref(event.repo,event.type==='commit'?'graph':event.type==='pull'?'pulls':'issues')+(event.type==='commit'?'':'/'+event.number)}">${c.escape(event.message)}</a></p><small>${c.escape(event.repo)} · ${event.date}</small></div></article>`
+              )
+              .join('')
+          : panel(
+              empty(
+                c,
+                '暂无贡献记录',
+                '此账号的 Git 提交和已创建的问题会显示在这里。',
+                'history'
+              )
+            )
+      }</section>`;
+    }
+    return `<nav class="gh-profile-tabs" aria-label="个人资料导航"><div class="gh-profile-tabs-inner"><span class="gh-tab-spacer"></span>${tabs.map(([key, symbol, label, count]) => `<a href="${profileHref(c, key === 'overview' ? '' : key, username)}${selectedYear ? '?year=' + encodeURIComponent(selectedYear) : ''}" ${key === tab ? 'aria-current="page"' : ''}>${c.icon(symbol)}${label}${count != null ? `<span class="count">${count}</span>` : ''}</a>`).join('')}</div></nav><div class="gh-profile-layout"><aside class="gh-profile-sidebar"><div class="gh-profile-avatar">${c.avatar(p.username)}</div><h1><strong>${c.escape(p.name)}</strong><span>${c.escape(p.username)}</span></h1>${p.nickname && p.nickname !== p.name ? `<p class="gh-bio">昵称：${c.escape(p.nickname)}</p>` : ''}${p.bio ? `<p class="gh-bio">${c.escape(p.bio)}</p>` : ''}${p.own ? '<a href="#/settings/profile" class="button gh-full-width">编辑个人资料</a>' : `<button class="button gh-full-width" data-gh-action="follow" data-username="${c.escape(username)}" aria-pressed="${Boolean(p.isFollowing)}">${p.isFollowing ? '取消关注' : '关注'}</button>`}<div class="gh-follow-counts">${c.icon('person')}<a href="${profileHref(c, 'followers', username)}"><strong>${p.followers}</strong> 位关注者</a> · <a href="${profileHref(c, 'following', username)}">关注了 <strong>${p.following}</strong> 人</a></div><ul class="gh-profile-meta">${p.company ? `<li>${c.icon('repo')}${c.escape(p.company)}</li>` : ''}${p.location ? `<li>${c.icon('globe')}${c.escape(p.location)}</li>` : ''}${p.website ? `<li>${c.icon('link')}<a href="${c.escape(p.website)}" rel="noreferrer" target="_blank">${c.escape(p.website.replace(/^https?:\/\//, ''))}</a></li>` : ''}<li>${c.icon('history')}加入于 ${new Date(p.createdAt).toLocaleDateString('zh-CN')}</li></ul><section class="gh-profile-organizations"><h2>组织</h2><a href="#/repos">${c.avatar(c.session?.namespace || 'polar-lab', 'large org')}<span>${c.escape(c.session?.namespace || 'polar-lab')}</span></a></section>${p.own ? `<section class="gh-profile-apps"><h2>工作区</h2><nav class="gh-app-links">${extraLinks(c)}</nav></section>` : ''}</aside><main class="gh-profile-main">${content}</main></div>`;
+  }
+  function appearanceSettings(c) {
+    const mode = A().current;
+    return `<h1 class="gh-settings-title">外观</h1><p class="gh-settings-description">选择界面预设及颜色，所有工作区使用同一设置。</p><h2 class="gh-setting-section">界面预设</h2><div class="gh-preset-options">${[
+      ['workspace', '原版工作区', '保留当前导航与 Serpent 相册工作区'],
+      ['github', 'GitHub', 'GitHub 风格的导航、工作台与个人主页'],
+    ]
+      .map(
+        ([id, label, description]) =>
+          `<button class="gh-preset-choice" data-gh-action="appearance" data-preset="${id}" aria-pressed="${mode.preset === id}"><span class="gh-preset-preview preview-${id}"><i></i><span><b></b><b></b><b></b></span><em></em></span><span class="gh-preset-caption"><strong>${c.icon(mode.preset === id ? 'check' : 'gear')} ${label}</strong><small>${description}</small></span></button>`
+      )
+      .join(
+        ''
+      )}</div><h2 class="gh-setting-section">主题模式</h2><p class="gh-settings-description">可跟随系统，也可固定使用一种主题。</p><div class="gh-theme-options">${[
+      ['light', '默认浅色'],
+      ['dark', '默认深色'],
+      ['system', '跟随系统'],
+    ]
+      .map(
+        ([id, label]) =>
+          `<button class="gh-color-choice color-${id}" data-gh-action="color" data-mode="${id}" aria-pressed="${mode.colorMode === id}"><span><i></i><b></b><b></b></span><strong>${label}</strong></button>`
+      )
+      .join('')}</div><p id="gh-setting-feedback" class="gh-setting-feedback" role="status"></p>`;
+  }
+  function profileSettings(c) {
+    const username = c.session?.user?.username || 'polar-lab',
+      result = c.onServer
+        ? loadCached(c, username, 'profiles/' + username, profileCache)
+        : { data: demoProfile(c, username) };
+    if (result.loading) return '<p>正在加载个人资料…</p>';
+    if (result.error) return empty(c, '无法加载个人资料', result.error);
+    const p = result.data;
+    return `<h1 class="gh-settings-title">公开资料</h1><div class="gh-profile-edit-layout"><form id="gh-profile-form" class="gh-profile-form">${[
+      ['name', p.feishuName ? '昵称' : '名称', 100, p.nickname ?? p.name],
+      ['bio', '个人简介', 160, p.bio],
+      ['company', '单位', 100, p.company],
+      ['location', '所在地', 100, p.location],
+      ['website', '网址', 240, p.website],
+    ]
+      .map(
+        ([name, label, max, value]) =>
+          `<label class="field">${label}${name === 'bio' ? `<textarea name="${name}" rows="3" maxlength="${max}">${c.escape(value)}</textarea>` : `<input name="${name}" value="${c.escape(value)}" maxlength="${max}">`}</label>`
+      )
+      .join(
+        ''
+      )}<p class="gh-form-note">${p.feishuName ? `飞书姓名：${c.escape(p.feishuName)} · ` : ''}Git 用户名：${c.escape(p.username)}。</p><button class="button primary" type="submit">更新个人资料</button><p id="gh-setting-feedback" role="status"></p></form><div class="gh-settings-avatar"><h2>头像</h2>${c.avatar(username)}${c.onServer?'<label class="field">上传头像<input id="gh-avatar-upload" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="button" id="gh-avatar-reset">重置头像</button>':''}</div></div>`;
+  }
+  function settings(c, section = 'profile') {
+    current = c;
+    const options = [
+      ['profile', 'person', '公开资料'],
+      ['appearance', 'gear', '外观'],
+      ['notifications', 'inbox', '通知'],
+      ['tokens', 'lock', '开发者设置'],
+    ];
+    const content =
+      section === 'appearance'
+        ? appearanceSettings(c)
+        : section === 'profile'
+          ? profileSettings(c)
+          : section === 'tokens'
+            ? `<h1 class="gh-settings-title">个人访问令牌</h1><p class="gh-settings-description">Git 和 Git LFS 使用个人访问令牌。</p><button class="button" data-action="access-tokens">管理访问令牌</button>`
+            : c.onServer && canTeam(c)?window.GitpolarCollab.inbox(c,true):`<h1 class="gh-settings-title">通知</h1><p class="gh-settings-description">查看议题和相册投稿中需要处理的内容。</p><a class="button" href="#/issues">问题</a> <a class="button" href="#/pulls">合并请求</a>`;
+    return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.avatar(c.session?.user?.username || 'polar-lab', 'large')}<div><strong>${c.escape(c.session?.user?.name || c.session?.user?.username || 'polar-lab')}</strong><span>我的个人账号</span></div><a class="button" href="${profileHref(c)}">查看我的个人资料</a></header><div class="gh-settings-layout"><aside><nav>${options.map(([key, sym, label]) => `<a href="#/settings/${key}" ${section === key ? 'aria-current="page"' : ''}>${c.icon(sym)}${label}</a>`).join('')}</nav><div class="gh-settings-links">${extraLinks(c)}</div></aside><main>${content}</main></div></div>`;
+  }
+  const queryFields = [
+    ['is', '类型', {issue:'问题', pr:'合并请求', open:'未关闭', closed:'已关闭', merged:'已合并'}],
+    ['state', '状态', {open:'未关闭', closed:'已关闭', merged:'已合并'}],
+    ['author', '作者', {'@me':'我'}], ['assignee', '负责人', {'@me':'我'}], ['label', '标签', {}],
+    ['created', '创建时间', {'>week':'近一周'}],
+    ['sort', '排序', {'created-desc':'最新优先', 'created-asc':'最早优先'}],
+  ];
+  // 网址沿用既有语法，搜索框同时接受中英文筛选条件。
+  function queryText(query, chinese) {
+    return query.replace(/([^\s:：]+)[:：]([^\s]+)/g, (token, name, value) => {
+      const field = queryFields.find(([key, caption]) => name === key || name === caption);
+      if (!field) return token;
+      const [key, caption, values] = field;
+      const choice = Object.entries(values).find(([id, text]) => value === id || value === text);
+      return chinese ? caption + '：' + (choice?.[1] ?? value) : key + ':' + (choice?.[0] ?? value);
+    });
+  }
+  function listQuery(kind, repoName = '') {
+    const params = new URLSearchParams(location.hash.split('?')[1]);
+    const q = params.has('q') ? queryText(params.get('q'), false) : `is:${kind === 'issues' ? 'issue' : 'pr'} state:open`;
+    const parts = q.trim().split(/\s+/).filter(Boolean);
+    const state = parts.find((t) => /^(state|is):(open|closed|merged)$/.test(t))?.split(':')[1] || '';
+    const author = parts.find((t) => t.startsWith('author:'))?.slice(7);
+    const assignee=parts.find(t=>t.startsWith('assignee:'))?.slice(9),label=parts.find(t=>t.startsWith('label:'))?.slice(6);
+    const sort = parts.find((t) => t.startsWith('sort:'))?.slice(5) || 'created-desc';
+    const terms = parts.filter((t) => !/^(is|state|author|assignee|label|sort|created):/.test(t)).map((t) => t.toLowerCase());
+    const href = repoName ? '#/repos/' + encodeURIComponent(repoName) + '/' + kind : '#/' + kind;
+    const link = (token, value) => {
+      const next = parts.filter((t) => !t.startsWith(token + ':') && !(token === 'state' && /^is:(open|closed|merged)$/.test(t)));
+      if (value) next.push(token + ':' + value);
+      return href + '?' + new URLSearchParams({q:next.join(' '),...(params.get('density') === 'compact' ? {density:'compact'} : {})});
+    };
+    return {q, state, author, assignee, label, sort, terms, href, link, compact:params.get('density') === 'compact', recent:parts.includes('created:>week')};
+  }
+  function issuePage(c, repoName = '') {
+    current = c;
+    const query = listQuery('issues', repoName), me = c.session?.user?.username;
+    const items = c.tickets.filter((t) => t.kind === 'issues' && (!repoName || t.repo === repoName));
+    const author = query.author === '@me' ? me : query.author;
+    const filtered = items.filter((t) => (!query.state || t.state === query.state) && (!author || t.author === author) && (!query.assignee || t.assignees?.includes(query.assignee==='@me'?me:query.assignee)) && (!query.label || t.labels?.some(l=>l.toLowerCase()===query.label.toLowerCase())) && (!query.recent || new Date(t.updatedAt || t.createdAt) >= Date.now() - 7*86400000) && query.terms.every((word) => `${t.title} #${t.id} ${t.repo}`.toLowerCase().includes(word)));
+    filtered.sort((a,b) => (a.updatedAt || '').localeCompare(b.updatedAt || '') * (query.sort === 'created-asc' ? 1 : -1));
+    const count = (state) => items.filter((t) => t.state === state).length;
+    const authors = Array.from(new Set(items.map((t) => t.author))).sort();
+    const authorMenu = `<details class="gh-list-filter"><summary>作者 ${c.icon('chevron-down',12)}</summary><nav aria-label="按作者筛选"><a href="${c.escape(query.link('author',''))}">所有人</a>${authors.map((name) => `<a href="${c.escape(query.link('author',name))}">${c.avatar(name,'small')}${c.escape(name)}</a>`).join('')}</nav></details>`;
+    const created = query.href + '?' + new URLSearchParams({q:'is:issue state:open author:@me'});
+    const recent = query.href + '?' + new URLSearchParams({q:'is:issue created:>week sort:created-desc'});
+    return `<div class="gh-issues-layout"><aside class="gh-issue-sidebar"><nav aria-label="问题筛选条件"><a href="${query.href}" ${!query.author && !query.recent ? 'aria-current="page"' : ''}>${c.icon('issue-opened')}问题</a><a href="${created}" ${query.author === '@me' ? 'aria-current="page"' : ''}>${c.icon('person')}我创建的</a><a href="${query.href}?q=is%3Aissue%20state%3Aopen%20assignee%3A%40me">指派给我</a><a href="${recent}" ${query.recent ? 'aria-current="page"' : ''}>${c.icon('history')}最近动态</a>${c.onServer ? `<a href="/issues/${repoName ? '#list?repo=' + encodeURIComponent(repoName) : ''}">${c.icon('globe')}独立 Issue 中心</a>` : ''}</nav>${repoName ? `<hr><nav>${[['projects','project','项目'],['wiki','book','文档']].map(([key,icon,label]) => `<a href="${c.repoHref(repoName,key)}">${c.icon(icon)}${label}</a>`).join('')}</nav>` : ''}</aside><section class="gh-issues-main"><header class="gh-feed-head"><h1>问题</h1>${c.repos.length && c.session?.user ? `<button class="button primary" data-action="new-issue" data-repo="${c.escape(repoName)}">新建问题</button>` : ''}</header><form id="gh-list-search" class="gh-list-search" data-href="${query.href}"><input class="form-input" type="search" name="q" aria-label="搜索问题" value="${c.escape(queryText(query.q, true))}"><button class="button" type="submit" aria-label="搜索问题">${c.icon('search')}</button></form><section class="gh-box${query.compact?' gh-compact-list':''}"><header class="gh-list-controls"><nav aria-label="按状态筛选问题"><a href="${c.escape(query.link('state','open'))}" ${query.state === 'open' ? 'aria-current="page"' : ''}>未关闭 <span class="count">${count('open')}</span></a><a href="${c.escape(query.link('state','closed'))}" ${query.state === 'closed' ? 'aria-current="page"' : ''}>已关闭 <span class="count">${count('closed')}</span></a></nav><div>${authorMenu}<label class="gh-list-sort">排序<select id="gh-list-sort" aria-label="问题排序"><option value="created-desc"${query.sort!=='created-asc'?' selected':''}>最新优先</option><option value="created-asc"${query.sort==='created-asc'?' selected':''}>最早优先</option></select></label><a class="gh-density" aria-label="${query.compact?'宽松':'紧凑'}显示密度" href="${c.escape(query.href+'?'+new URLSearchParams({q:query.q,density:query.compact?'comfortable':'compact'}))}">${c.icon('three-bars')}</a></div></header><ul class="list gh-issue-list" aria-label="问题">${filtered.map((t) => `<li><span class="gh-issue-symbol ${t.state}">${c.icon(t.state==='closed'?'issue-closed':'issue-opened',16)}</span><div><h2><a href="${c.repoHref(t.repo,'issues')}/${t.id}">${c.escape(t.title)}</a> ${(t.labels||[]).map(l=>`<a class="label" href="${c.escape(query.link('label',l))}">${c.escape(l)}</a>`).join(' ')}</h2><p>${repoName?'':c.escape(t.repo)}#${t.id} · <a href="${profileHref(c,'',t.author)}">${c.escape(t.author)}</a> 创建于${c.escape(t.updated)}</p></div></li>`).join('') || `<li class="gh-list-empty">${empty(c,'未找到结果','试试其他关键词，或更改状态筛选条件。','issue-opened')}</li>`}</ul></section></section></div>`;
+  }
+  function pullPage(c, repoName = '') {
+    current = c;
+    const repo = c.repos.find((r) => r.name === repoName);
+    const requests = albumPulls(c).filter((p) => !repoName || p.repo === repoName), query = listQuery('pulls',repoName);
+    const author = query.author === '@me' ? c.session?.user?.username : query.author;
+    const filtered = requests.filter((p) => (!query.state || (query.state === 'closed' ? p.state !== 'open' : p.state === query.state)) && (!author || p.author === author) && query.terms.every((word) => `${p.title} ${p.repo} #${p.number}`.toLowerCase().includes(word)));
+    return `<div class="gh-pulls-page"><header class="gh-feed-head"><h1>合并请求</h1>${repo?.kind==='album'?`<a class="button primary" href="/albums/?repo=${encodeURIComponent(repoName)}#/pulls">相册投稿</a>`:c.canContribute()?repo?`<a class="button primary" href="${c.repoHref(repo.name,'pulls')}/new">新建合并请求</a>`:`<details class="gh-list-filter"><summary class="button primary">新建合并请求</summary><nav>${c.repos.map(r=>`<a href="${r.kind==='album'?'/albums/?repo='+encodeURIComponent(r.name)+'#/pulls':c.repoHref(r.name,'pulls')+'/new'}">${c.escape(r.name)}</a>`).join('')}</nav></details>`:''}</header><form id="gh-list-search" class="gh-list-search" data-href="${query.href}"><input class="form-input" type="search" name="q" aria-label="搜索合并请求" value="${c.escape(queryText(query.q, true))}"><button class="button" type="submit" aria-label="搜索合并请求">${c.icon('search')}</button></form>${panel(`<header class="gh-list-controls"><nav aria-label="按状态筛选合并请求"><a href="${c.escape(query.link('state','open'))}" ${query.state==='open'?'aria-current="page"':''}>${c.icon('git-pull-request')} ${requests.filter((p) => p.state === 'open').length} 个未关闭</a><a href="${c.escape(query.link('state','closed'))}" ${query.state==='closed'?'aria-current="page"':''}>${requests.filter((p) => p.state !== 'open').length} 个已关闭</a></nav></header>${filtered.length ? filtered.map((p) => `<a class="gh-pull-row" href="${pullHref(c,p)}"><span class="gh-pull-symbol ${p.state}">${c.icon(p.state==='merged'?'git-merge':'git-pull-request',20)}</span><span><strong>${c.escape(p.title)}</strong><small>${c.escape(p.repo)} #${p.number} · ${c.escape(p.author)} · ${p.createdAt.slice(0,10)}</small></span><span class="label">${c.escape(label(p.state))}</span></a>`).join('') : empty(c,'没有符合条件的合并请求','提交的分支变更和相册投稿会显示在这里。','git-pull-request')}`)}</div>`;
+  }
+  function repositoryOverview(c, repo, tab) {
+    current = c;
+    const ref = repo.defaultBranch;
+    if (repo.empty) return empty(c, '仓库为空', '推送一次提交后即可使用仓库工具。');
+    const result = loadCached(c, 'files:' + repo.name + ':' + repo.commit.oid, 'repos/' + repo.name + '/files?' + new URLSearchParams({ref}), requestCache);
+    if (result.loading) return '<p class="gh-loading" role="status">正在加载仓库…</p>';
+    if (result.error) return panel(empty(c,'无法加载仓库',result.error));
+    const files = result.data.files;
+    const fileLink = (path) => c.repoHref(repo.name,'code',ref,path);
+    if (tab === 'wiki') return `<header class="page-head"><h1>文档</h1></header>${panel(`<div class="markdown"><h2>${c.escape(repo.name)}</h2><p>${c.escape(repo.description)}</p><ul>${files.filter((f) => /\.md$/i.test(f.path)).map((f) => `<li><a href="${c.escape(fileLink(f.path))}">${c.escape(f.path)}</a></li>`).join('') || '<li>尚未提交 Markdown 文档。</li>'}</ul></div>`)}`;
+    const issues = c.tickets.filter((t) => t.repo === repo.name);
+    return `<header class="page-head"><h1>活跃度</h1></header><div class="insight-grid">${[['已合并的请求',albumPulls(c).filter(p=>p.repo===repo.name&&p.state==='merged').length],['未关闭的问题',issues.filter((t) => t.state==='open').length],['已关闭的问题',issues.filter((t) => t.state==='closed').length],['文件',files.length],['分支',repo.branchList.length]].map(([title,n]) => `<div class="panel insight-card"><span class="muted">${title}</span><strong>${n}</strong></div>`).join('')}</div><section class="panel markdown"><h2>最新动态</h2><p><a href="${c.repoHref(repo.name,'graph')}">${c.escape(repo.commit.message)}</a></p><p>${c.escape(repo.commit.authorName || repo.commit.author)} · ${c.escape(repo.updated)}</p><a class="button" href="${c.repoHref(repo.name,'graph')}">查看提交图</a></section>`;
+  }
+  function files(c) {
+    current = c;
+    return `<section class="gh-files"><div class="page-head"><div><h1>个人文件</h1><p>我的私有工作区 · ${c.escape(c.session?.user?.name || c.session?.user?.username || '')}</p></div></div>${c.workbench ? c.personalFiles() : empty(c, '个人文件不可用', '此实例尚未启用个人文件工作区。', 'file')}</section>`;
+  }
+  function pins(c) {
+    const username = c.session?.user?.username || 'polar-lab',
+      p = profileCache.get(username + (new URLSearchParams(location.hash.split('?')[1]).get('year') ? ':' + new URLSearchParams(location.hash.split('?')[1]).get('year') : ''))?.data;
+    const chosen = p?.pins || [];
+    c.openDialog(
+      '管理置顶仓库',
+      `<form id="gh-pins-form"><p class="dialog-note">选择最多 6 个仓库，在个人主页展示。</p><div class="gh-pin-choices">${c.repos.map((r) => `<label><input name="repo" type="checkbox" value="${c.escape(r.name)}" ${chosen.includes(r.name) ? 'checked' : ''}>${c.icon('repo')}${c.escape(r.name)}</label>`).join('')}</div><p id="gh-pin-feedback" role="status"></p><div class="dialog-actions"><button class="button primary" type="submit">保存置顶设置</button></div></form>`
+    );
+  }
+  document.addEventListener('click', (e) => {
+    for(const menu of document.querySelectorAll('.gh-list-filter[open]'))if(!menu.contains(e.target))menu.open=false;
+  });
+  document.addEventListener('keydown', (e) => {
+    if(e.key==='Escape')for(const menu of document.querySelectorAll('.gh-list-filter[open]')){menu.open=false;menu.querySelector('summary').focus();}
+  });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-gh-action]');
+    if (!b || !current) return;
+    const c = current,
+      action = b.dataset.ghAction;
+    if (action === 'pins') {
+      pins(c);
+      return;
+    }
+    b.disabled = true;
+    try {
+      if (action === 'appearance' || action === 'color') {
+        const next =
+          action === 'appearance'
+            ? { preset: b.dataset.preset, colorMode: b.dataset.preset === 'github' ? 'light' : 'dark' }
+            : { colorMode: b.dataset.mode };
+        await A().save(next);
+        c.notify('界面设置已保存');
+      } else if (action === 'follow') {
+        const username = b.dataset.username,
+          old = profileCache.get(username).data;
+        await c.api('profiles/' + username + '/follow', { method: old.isFollowing ? 'DELETE' : 'PUT' });
+        profileCache.clear();
+        requestCache.clear();
+        c.rerender();
+      }
+    } catch (err) {
+      c.notify(err.message);
+    } finally {
+      b.disabled = false;
+    }
+  });
+  document.addEventListener('submit', async (e) => {
+    if (e.target.id === 'gh-list-search') {
+      e.preventDefault(); location.hash = e.target.dataset.href + '?' + new URLSearchParams({q:queryText(new FormData(e.target).get('q'), false)}); return;
+    }
+    if (!['gh-profile-form', 'gh-pins-form'].includes(e.target.id) || !current) return;
+    e.preventDefault();
+    const form = e.target,
+      c = current,
+      button = form.querySelector('[type=submit]');
+    button.disabled = true;
+    const data = new FormData(form);
+    const input = form.id === 'gh-pins-form' ? { pins: data.getAll('repo') } : Object.fromEntries(data);
+    const feedback = form.querySelector('[role=status]');
+    try {
+      await c.api('me/profile', { method: 'PATCH', body: input });
+      profileCache.clear();
+      if (form.id === 'gh-pins-form') form.closest('dialog').close();
+      c.rerender();
+      c.notify('个人资料已更新。');
+    } catch (err) {
+      if (feedback) feedback.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.addEventListener('input', (e) => {
+    const id = e.target.id;
+    if (id === 'gh-side-search' || id === 'gh-profile-repo-search') {
+      const host = document.querySelector(id === 'gh-side-search' ? '#gh-side-repos' : '#gh-profile-repos'),
+        q = e.target.value.toLowerCase();
+      for (const [index, row] of Array.from(host?.children || []).entries()) row.hidden = q ? !row.textContent.toLowerCase().includes(q) : id === 'gh-side-search' && index >= 7;
+    }
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'gh-list-sort') {
+      const parts = location.hash.split('?'); const q = new URLSearchParams(parts[1]);
+      q.set('q', (q.get('q') || 'is:issue state:open').replace(/(?:^|\s)sort:\S+/g,'') + ' sort:' + e.target.value);
+      location.hash = parts[0] + '?' + q;
+    }
+    if (e.target.id === 'gh-contribution-year') {
+      const path = location.hash.split('?')[0];
+      const query = new URLSearchParams(location.hash.split('?')[1]);
+      if(e.target.value)query.set('year',e.target.value);else query.delete('year');
+      location.hash = path + '?' + query;
+    }
+    if (e.target.id === 'gh-feed-filter' && current) {
+      feed = e.target.value;
+      current.rerender();
+    }
+  });
+  document.addEventListener('change',async e=>{
+    if(e.target.id!=='gh-avatar-upload' || !e.target.files.length)return;
+    try {
+      const pic=await createImageBitmap(e.target.files[0]),size=Math.min(pic.width,pic.height),canvas=document.createElement('canvas');
+      canvas.width=canvas.height=160;
+      canvas.getContext('2d').drawImage(pic,(pic.width-size)/2,(pic.height-size)/2,size,size,0,0,160,160);pic.close();
+      await current.api('me/avatar',{method:'PUT',body:{png:canvas.toDataURL('image/png').split(',')[1]}});await current.refresh();
+    } catch(error){current.notify(error.message);}
+  });
+  document.addEventListener('click',e=>{if(e.target.id==='gh-avatar-reset')current.api('me/avatar',{method:'DELETE'}).then(()=>current.refresh()).catch(err=>current.notify(err.message));});
+  window.GitpolarGithub = {
+    isGithub,
+    dashboard,
+    profilePage,
+    settings,
+    pullPage,
+    issuePage,
+    repositoryOverview,
+    pullCount(c, repo) {
+      if (!c.onServer || !canTeam(c)) return null;
+      if(repo.kind!=='album')return (c.codePulls||[]).filter(p=>p.repo===repo.name && p.state==='open').length;
+      current = c;
+      const result = loadCached(c, repo.name, 'repos/' + repo.name + '/album/pulls', requestCache);
+      return result.data?.pulls.filter((p) => p.state === 'open').length ?? null;
+    },
+    files,
+    invalidate() {
+      profileCache.clear();
+      requestCache.clear();
+    },
+  };
+})();

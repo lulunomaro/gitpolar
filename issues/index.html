@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Issue · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/issues/styles.css">
+  <script type="module" src="/ui/shell.js"></script>
+  <script type="module" src="/issues/app.js"></script>
+</head>
+<body data-ui-page="issues">
+  <a class="issue-skip" href="#issue-app">跳到 Issue 内容</a>
+  <main class="issue-main" id="issue-app" tabindex="-1">
+    <p class="issue-loading" role="status">正在加载 Issue 中心…</p>
+  </main>
+  <dialog id="issue-dialog" class="issue-dialog" aria-labelledby="issue-dialog-title"></dialog>
+  <div id="issue-toast" class="issue-toast" role="status" hidden></div>
+</body>
+</html>

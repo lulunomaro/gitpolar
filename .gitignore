@@ -9,6 +9,11 @@ solidworks-addin/bin-native/
 artifacts/
 tools/firmware/__pycache__/
 tools/firmware/station.json
+tools/cainiao-mcp/node_modules/
+tools/cainiao-mcp/data/
+tools/cainiao-mcp/var/
+tools/cainiao-mcp/browser-profiles/
+tools/cainiao-mcp/tmp-login/
 tests/__pycache__/
 solidworks-addin/bin-native*/
 assets/gitpolar-original.png

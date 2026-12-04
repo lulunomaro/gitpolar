@@ -6,7 +6,7 @@ window.branchlineDemo = {
       "description": "移动机器人仿真场景、示例与回放工具。",
       "language": "JavaScript",
       "tone": "purple",
-      "updated": "12 minutes ago",
+      "updated": "12 分钟前",
       "commit": {
         "author": "linan",
         "message": "补充坡道场景的相机预设",
@@ -15,12 +15,12 @@ window.branchlineDemo = {
       "files": [
         {
           "path": ".github/ISSUE_TEMPLATE/bug_report.md",
-          "text": "# Bug report\n\nDescribe the issue, steps to reproduce, and the expected behavior.",
-          "note": "Add issue templates"
+          "text": "# 缺陷报告\n\n请说明遇到的问题、复现步骤以及预期结果。",
+          "note": "添加问题模板"
         },
         {
           "path": "README.md",
-          "text": "# Rover Sim\n\nA lightweight robotics simulation and replay toolkit. Built by **Polar Lab**, for experiments that are easy to run, inspect, and share.\n\n## Overview\n\nRover Sim brings scene configuration, frame-by-frame playback, and experiment notes into one small workspace.\n\n- Browse and configure simulation scenes\n- Step through recorded trajectories, one frame at a time\n- Compare experiments with a shared set of camera presets\n- Keep documentation alongside the code\n\n## Project structure\n\n```text\n.github/     Issue templates\ndocs/        Guides and experiment notes\nexamples/    Small, self-contained examples\nscenes/      Simulation scene configurations\nsrc/         Replay and simulation utilities\n```\n\n## Documentation\n\nStart with `docs/replay.md` for the playback guide. Scene configuration is in `scenes/ramp.json`, and the minimal replay example is in `examples/basic.js`.\n\n## Contributing\n\nOpen an issue to share a bug report or an idea. Keep changes focused and include a short explanation with your pull request.\n\n## License\n\nReleased under the MIT license. See `LICENSE` for details.",
+          "text": "# Rover Sim\n\nPolar Lab 开发的轻量级机器人仿真与回放工具，可用来运行、检查和分享实验。\n\n## 概览\n\n在同一工作区配置场景、逐帧回放轨迹并记录实验结果。\n\n- 浏览和配置仿真场景\n- 逐帧查看已记录的轨迹\n- 使用同一组相机预设比较实验\n- 将实验文档和代码放在一起维护\n\n## 项目结构\n\n```text\n.github/     问题模板\ndocs/        使用指南与实验记录\nexamples/    可独立运行的小示例\nscenes/      仿真场景配置\nsrc/         回放与仿真工具\n```\n\n## 使用文档\n\n回放指南见 `docs/replay.md`。场景配置在 `scenes/ramp.json`，基础回放示例在 `examples/basic.js`。\n\n## 参与贡献\n\n发现缺陷或有新想法时，可以创建问题。提交合并请求时请简要说明改动。\n\n## 许可证\n\n项目采用 MIT 许可证，详情见 `LICENSE`。",
           "note": "更新场景索引"
         },
         {
@@ -51,12 +51,12 @@ window.branchlineDemo = {
         {
           "path": "LICENSE",
           "text": "MIT License\n\nCopyright (c) 2026 Polar Lab\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
-          "note": "Add MIT license"
+          "note": "添加 MIT 许可证"
         },
         {
           "path": "examples/basic.js",
           "text": "import { createReplay } from '../src/replay.js';\n\nconst replay = createReplay([{ x: 0 }, { x: 1 }, { x: 2 }]);\nconsole.log(replay.current());\nconsole.log(replay.next());",
-          "note": "Add a minimal replay example"
+          "note": "添加基础回放示例"
         }
       ],
       "branches": {
@@ -95,7 +95,7 @@ window.branchlineDemo = {
       "description": "日志采集、CSV 转换与数据检查工具。",
       "language": "Python",
       "tone": "mint",
-      "updated": "38 minutes ago",
+      "updated": "38 分钟前",
       "commit": {
         "author": "yuchen",
         "message": "统一日志时间戳格式",
@@ -120,7 +120,7 @@ window.branchlineDemo = {
         {
           "path": "LICENSE",
           "text": "MIT License\n\nCopyright (c) 2026 Polar Lab\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
-          "note": "Add MIT license"
+          "note": "添加 MIT 许可证"
         }
       ],
       "branches": {
@@ -145,7 +145,7 @@ window.branchlineDemo = {
       "description": "团队手册、设备借用与实验记录。",
       "language": "Markdown",
       "tone": "blue",
-      "updated": "2 hours ago",
+      "updated": "2 小时前",
       "commit": {
         "author": "momo",
         "message": "更新实验记录模板",
@@ -170,7 +170,7 @@ window.branchlineDemo = {
         {
           "path": "LICENSE",
           "text": "MIT License\n\nCopyright (c) 2026 Polar Lab\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
-          "note": "Add MIT license"
+          "note": "添加 MIT 许可证"
         }
       ],
       "branches": {}
@@ -200,7 +200,7 @@ window.branchlineDemo = {
         {
           "path": "LICENSE",
           "text": "MIT License\n\nCopyright (c) 2026 Polar Lab\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
-          "note": "Add MIT license"
+          "note": "添加 MIT 许可证"
         }
       ],
       "branches": {}

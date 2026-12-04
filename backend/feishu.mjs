@@ -1,54 +1,154 @@
 import { createHash } from 'node:crypto';
-import { db, getUser, now } from './store.mjs';
-import { origin } from './config.mjs';
+import { db, getAccountAccess, getUser, hasSuperAdminPolicy, now } from './store.mjs';
+import { feishuPolicy } from './feishu-access.mjs';
+import { origin, originAliases, feishuLoginOrigins, personalWorkspacesEnabled } from './config.mjs';
+import { requestOrigin, sharesHttpHostname } from './request-origin.mjs';
+import { claimDirectorySubject, markDirectoryLogin } from './feishu-directory.mjs';
 import { authenticate, random, cookie, setCookie, newSession, fail } from './auth.mjs';
 
 const appId = process.env.FEISHU_APP_ID?.trim();
 const appSecret = process.env.FEISHU_APP_SECRET?.trim();
 export const feishuConfigured = Boolean(appId && appSecret);
-export const feishuCallbackUrl = new URL('/auth/feishu/callback', origin).href;
+// A dedicated website uses its own client. Legacy installations can still select the original OAuth client.
+const websiteId = process.env.FEISHU_LOGIN_APP_ID?.trim();
+const websiteSecret = process.env.FEISHU_LOGIN_APP_SECRET?.trim();
+export const dedicatedFeishuLogin = Boolean(websiteId || websiteSecret);
+const loginAppId = dedicatedFeishuLogin ? websiteId : appId;
+const loginAppSecret = dedicatedFeishuLogin ? websiteSecret : appSecret;
+export const feishuLoginConfigured = Boolean(loginAppId && loginAppSecret);
+const configuredOrigins = [origin, ...originAliases];
+export function feishuCallbackOrigin(current = requestOrigin()) {
+  if (feishuLoginOrigins.length) {
+    return feishuLoginOrigins.find(value => value.origin === current.origin)
+      || feishuLoginOrigins.find(value => value.protocol === current.protocol && value.hostname === current.hostname)
+      || feishuLoginOrigins.find(value => value.hostname === current.hostname)
+      || feishuLoginOrigins[0];
+  }
+  if (current.port) {
+    const portless = configuredOrigins.find(value => !value.port && value.protocol === current.protocol && value.hostname === current.hostname);
+    if (portless) return portless;
+  }
+  return current;
+}
+export const feishuCallbackUrl = new URL('/auth/feishu/callback', feishuCallbackOrigin(origin)).href;
 const stateName = 'gitpolar_feishu_oauth', attempts = new Map();
-db.exec(`CREATE TABLE IF NOT EXISTS feishu_identities (
-  open_id TEXT PRIMARY KEY, tenant_key TEXT NOT NULL, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id), created_at TEXT NOT NULL
-)`);
-db.exec(`CREATE TABLE IF NOT EXISTS feishu_trusted_tenants (tenant_key TEXT PRIMARY KEY, created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL)`);
-export const hasFeishuIdentity = userId => Boolean(db.prepare('SELECT 1 FROM feishu_identities WHERE user_id=?').get(userId));
-const allowedValues = name => (process.env[name] || '').split(',').map(value=>value.trim()).filter(Boolean);
+if (hasSuperAdminPolicy()) {
+  db.exec(`UPDATE users SET role='admin' WHERE role<>'admin' AND id IN (SELECT user_id FROM site_administrators);
+    UPDATE users SET role=CASE WHEN id IN (SELECT user_id FROM feishu_identities) THEN 'writer' ELSE 'reader' END
+    WHERE role='admin' AND id NOT IN (SELECT user_id FROM site_administrators)`);
+}
+// A verified union_id can carry an account between applications in the same tenant.
+function accountSubject(profile) {
+  const {tenant_key: tenant, open_id: current} = profile;
+  if (!profile.union_id) return current;
+  if (typeof profile.union_id !== 'string' || !profile.union_id.trim() || profile.union_id.length > 256) fail(400,'飞书联合身份标识无效。');
+  const byUnion = db.prepare('SELECT open_id FROM feishu_login_subjects WHERE tenant_key=? AND union_id=?').get(tenant,profile.union_id);
+  const byOpen = db.prepare('SELECT union_id FROM feishu_login_subjects WHERE tenant_key=? AND open_id=?').get(tenant,current);
+  const reserved = db.prepare(`SELECT d.union_id FROM personal_workspaces w JOIN feishu_directory_members d
+    ON d.user_id=w.user_id AND d.tenant_key=w.tenant_key WHERE w.tenant_key=? AND w.open_id=?`).get(tenant,current);
+  if ((reserved && reserved.union_id !== profile.union_id) || (byOpen && byOpen.union_id !== profile.union_id)) fail(409,'此飞书身份已绑定到其他人。');
+  if (byUnion && byUnion.open_id !== current) {
+    const owner = db.prepare(`SELECT user_id FROM feishu_identities WHERE tenant_key=? AND open_id=?
+      UNION SELECT user_id FROM personal_workspaces WHERE tenant_key=? AND open_id=?`).get(tenant,current,tenant,current);
+    if (owner) fail(409,'这两个飞书身份已分别绑定不同账号。');
+  }
+  if (byUnion) return byUnion.open_id;
+  const canonical = claimDirectorySubject(tenant,profile.union_id,current);
+  db.prepare('INSERT INTO feishu_login_subjects(tenant_key,union_id,open_id) VALUES(?,?,?)').run(tenant,profile.union_id,canonical);
+  return canonical;
+}
+export function hasFeishuIdentity(userId) {
+  const account = getAccountAccess(userId);
+  return Boolean(account?.feishuBound || (account?.directoryEligible && account.feishuVerified));
+}
+
+function returnPath(value) {
+  if (!value?.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
+  const route = new URL(value, origin);
+  if (route.origin !== origin.origin || route.pathname.startsWith('//') || /^\/(?:login|auth)(?:\/|$)/.test(route.pathname)) return null;
+  return route.pathname + route.search + route.hash;
+}
 
 export function beginFeishu(req,res,params) {
-  if (!feishuConfigured) fail(503,'Feishu login is not configured.');
-  const link = params.get('link') === '1';
+  if (!feishuLoginConfigured) fail(503,'飞书网页登录凭据不完整。');
+  const link = params.get('link') === '1', returnTo = returnPath(params.get('returnTo'));
   const auth = authenticate(req);
-  if (link && !auth?.user) fail(401,'Sign in before linking your Feishu account.');
+  if (link && !auth?.user) fail(401,'请先登录，再绑定飞书账号。');
+  const current = requestOrigin(), targetOrigin = feishuCallbackOrigin(current);
+  const requestHost = String(req.headers?.host || '').toLowerCase();
+  if (current.origin !== targetOrigin.origin && requestHost === current.host) {
+    if (link && (current.hostname !== targetOrigin.hostname || (current.protocol !== targetOrigin.protocol && !sharesHttpHostname(current)))) {
+      fail(409, `请从 ${targetOrigin.origin} 打开站点后再绑定飞书账号。`);
+    }
+    const bounce = new URL('/auth/feishu', targetOrigin);
+    if (link) bounce.searchParams.set('link', '1');
+    if (returnTo) bounce.searchParams.set('returnTo', returnTo);
+    res.writeHead(302, {Location: bounce.href}).end();
+    return;
+  }
   for (const [key,value] of attempts) if (value.expires < Date.now()) attempts.delete(key);
-  const state = random(), verifier = random();
-  attempts.set(state,{verifier,expires:Date.now()+600000,linkUserId:link?auth.user.id:null});
+  const state = random(), verifier = random(), redirectUri = new URL('/auth/feishu/callback', targetOrigin).href;
+  attempts.set(state,{verifier,redirectUri,origin:targetOrigin.origin,expires:Date.now()+600000,linkUserId:link?auth.user.id:null,returnTo});
   const authorize = new URL('https://accounts.feishu.cn/open-apis/authen/v1/authorize');
-  authorize.search = new URLSearchParams({client_id:appId,redirect_uri:feishuCallbackUrl,response_type:'code',scope:'auth:user.id:read',state,
+  authorize.search = new URLSearchParams({client_id:loginAppId,redirect_uri:redirectUri,response_type:'code',state,
     code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
+  authorize.searchParams.set('prompt','consent');
   res.writeHead(302,{'Set-Cookie':setCookie(stateName,state,600),Location:authorize.href}).end();
+}
+
+function feishuDisplayName(profile) {
+  return typeof profile.name === 'string' ? profile.name.trim().slice(0, 100) : '';
+}
+
+function refreshFeishuName(userId, name) {
+  if (name) db.prepare('UPDATE users SET display_name=? WHERE id=? AND display_name<>?').run(name, userId, name);
 }
 
 // Browser OAuth and CLI device authorization enter the same stable identity and role policy.
 export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
-  if(typeof profile?.open_id!=='string'||!profile.open_id||typeof profile.tenant_key!=='string'||!profile.tenant_key) fail(400,'Invalid verified Feishu identity.');
-  const tenants=allowedValues('FEISHU_ALLOWED_TENANTS'),members=allowedValues('FEISHU_ALLOWED_OPEN_IDS'),admins=allowedValues('FEISHU_ADMIN_OPEN_IDS');
-  const designated=admins.includes(profile.open_id),explicitPolicy=tenants.length>0||members.length>0||admins.length>0;
+  if(typeof profile?.open_id!=='string'||!profile.open_id||typeof profile.tenant_key!=='string'||!profile.tenant_key) fail(400,'已验证的飞书身份信息无效。');
+  const policy = feishuPolicy(), tenant = profile.tenant_key;
   db.exec('BEGIN IMMEDIATE');
   try {
+    const openId = accountSubject(profile);
+    const workspace=db.prepare('SELECT user_id FROM personal_workspaces WHERE open_id=? AND tenant_key=?').get(openId,tenant);
+    const identity=db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(openId,tenant);
+    if (workspace && identity && workspace.user_id !== identity.user_id) fail(409,'这两个飞书身份已分别绑定不同账号。');
+    let userId=identity?.user_id ?? workspace?.user_id;
+    const account = userId && getAccountAccess(userId);
+    const managed = hasSuperAdminPolicy();
+    const designated = managed ? Boolean(account?.user.superAdmin) : policy.admins.includes(openId) || policy.admins.includes(profile.open_id);
     const adminExists=Boolean(db.prepare("SELECT 1 FROM users u JOIN feishu_identities f ON f.user_id=u.id WHERE u.role='admin' LIMIT 1").get());
-    const bootstrap=!explicitPolicy&&!adminExists&&bootstrapAdminIds.includes(profile.open_id);
-    const trustedTenant=!explicitPolicy&&Boolean(db.prepare('SELECT 1 FROM feishu_trusted_tenants WHERE tenant_key=?').get(profile.tenant_key));
-    let identity=db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(profile.open_id,profile.tenant_key);
-    if(!identity&&!designated&&!bootstrap&&!trustedTenant&&!tenants.includes(profile.tenant_key)&&!members.includes(profile.open_id))fail(403,'This Feishu identity is not allowed to join the workspace.');
-    if(!identity) {
-      const username='fs-'+createHash('sha256').update(profile.open_id).digest('hex').slice(0,20);
-      const result=db.prepare('INSERT INTO users(username,display_name,role,created_at) VALUES(?,?,?,?)').run(username,String(profile.name||'Feishu user').slice(0,100),designated||bootstrap?'admin':'writer',now());
-      identity={user_id:Number(result.lastInsertRowid)};
-      db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(profile.open_id,profile.tenant_key,identity.user_id,now());
-    } else if(designated||bootstrap) db.prepare("UPDATE users SET role='admin' WHERE id=?").run(identity.user_id);
-    if(bootstrap)db.prepare('INSERT OR IGNORE INTO feishu_trusted_tenants(tenant_key,created_by,created_at) VALUES(?,?,?)').run(profile.tenant_key,identity.user_id,now());
-    const user = getUser(identity.user_id);
+    const bootstrap=!managed && !policy.explicit && !adminExists && bootstrapAdminIds.includes(openId);
+    const trusted = db.prepare('SELECT 1 FROM feishu_trusted_tenants WHERE tenant_key=?').get(tenant);
+    const admitted = identity || (!managed && designated) || bootstrap || policy.admits(tenant,trusted,openId,profile.open_id);
+    const teamMember = Boolean(admitted && (!account?.directoryRemoved || (identity && account?.user.role === 'admin') || (!managed && designated)));
+    if (!teamMember && !designated && !personalWorkspacesEnabled) fail(403,'此飞书身份没有加入该工作区的权限。');
+    // Preserve the login policy of tenants without a directory. With a roster, even an admitted
+    // login not yet matched to an entry starts at reader; it can qualify when the directory arrives.
+    const hasDirectory = db.prepare('SELECT 1 FROM feishu_directory_members WHERE tenant_key=? LIMIT 1').get(tenant);
+    const role = designated || bootstrap ? 'admin' : teamMember && !hasDirectory ? 'writer' : 'reader';
+    const name = feishuDisplayName(profile);
+    if(!userId) {
+      const username='fs-'+createHash('sha256').update(openId).digest('hex').slice(0,20);
+      const result=db.prepare('INSERT INTO users(username,display_name,role,created_at) VALUES(?,?,?,?)').run(username,name || '飞书用户',role,now());
+      userId=Number(result.lastInsertRowid);
+    } else {
+      refreshFeishuName(userId, name);
+      if (designated || bootstrap || (teamMember && !identity && role === 'writer' && account.user.role === 'reader' && !account.explicitReadOnly)) {
+        db.prepare('UPDATE users SET role=? WHERE id=?').run(role,userId);
+      }
+    }
+    // 个人工作台的归属与团队成员资格独立，获准入队后继续使用原工作台。
+    if (teamMember && !identity) {
+      // A new team binding must not make a provisioned reader look like a legacy administrator-imposed restriction.
+      db.prepare('UPDATE users SET feishu_read_only=COALESCE(feishu_read_only,0) WHERE id=?').run(userId);
+      db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(openId,tenant,userId,now());
+    }
+    if(personalWorkspacesEnabled && !workspace) db.prepare('INSERT INTO personal_workspaces(user_id,open_id,tenant_key,created_at) VALUES(?,?,?,?)').run(userId,openId,profile.tenant_key,now());
+    markDirectoryLogin(userId);
+    if(bootstrap)db.prepare('INSERT OR IGNORE INTO feishu_trusted_tenants(tenant_key,created_by,created_at) VALUES(?,?,?)').run(profile.tenant_key,userId,now());
+    const user = getUser(userId);
     db.exec('COMMIT');
     return user;
   } catch(error) {db.exec('ROLLBACK');throw error;}
@@ -57,16 +157,23 @@ export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
 export async function finishFeishu(req,res,params) {
   const state = params.get('state');
   const attempt = state === cookie(req,stateName) && attempts.get(state);
-  const redirect = result => res.writeHead(302,{Location:'/?auth='+result}).end();
+  const redirect = result => {
+    const location = attempt?.returnTo ? '/login/?' + new URLSearchParams({auth:result,returnTo:attempt.returnTo}) : '/?auth=' + result;
+    res.writeHead(302,{Location:location}).end();
+  };
   if (!attempt || attempt.expires < Date.now()) return redirect('failed');
+  const callbackHost = String(req.headers?.host || '').toLowerCase();
+  if (callbackHost && callbackHost === requestOrigin().host && attempt.origin && attempt.origin !== requestOrigin().origin) {
+    return redirect('failed');
+  }
   attempts.delete(state);
   res.setHeader('Set-Cookie',setCookie(stateName,'',0));
   if (params.has('error')) return redirect('cancelled');
   try {
     if (!params.get('code')) return redirect('failed');
-    const exchange = await fetch('https://accounts.feishu.cn/oauth/v3/token',{
+    const exchange = await fetch('https://open.feishu.cn/open-apis/authen/v2/oauth/token',{
       method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),
-      body:JSON.stringify({grant_type:'authorization_code',client_id:appId,client_secret:appSecret,code:params.get('code'),redirect_uri:feishuCallbackUrl,code_verifier:attempt.verifier})
+      body:JSON.stringify({grant_type:'authorization_code',client_id:loginAppId,client_secret:loginAppSecret,code:params.get('code'),redirect_uri:attempt.redirectUri || new URL('/auth/feishu/callback',feishuCallbackOrigin()).href,code_verifier:attempt.verifier})
     });
     const token = await exchange.json();
     if (!exchange.ok || !token.access_token) return redirect('failed');
@@ -75,50 +182,73 @@ export async function finishFeishu(req,res,params) {
     });
     const profileResult = await profileResponse.json(), profile = profileResult.data;
     if (!profileResponse.ok || profileResult.code !== 0 || typeof profile?.open_id !== 'string' || !profile.open_id || typeof profile.tenant_key !== 'string' || !profile.tenant_key) return redirect('failed');
-    let identity = db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(profile.open_id,profile.tenant_key);
+    let user;
     if (attempt.linkUserId) {
       const current = authenticate(req)?.user;
       if (current?.id !== attempt.linkUserId) return redirect('failed');
-      if (identity && identity.user_id !== current.id) return redirect('identity-conflict');
-      const existing = db.prepare('SELECT open_id FROM feishu_identities WHERE user_id=?').get(current.id);
-      if (existing && existing.open_id !== profile.open_id) return redirect('identity-conflict');
-      if (!identity) db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(profile.open_id,profile.tenant_key,current.id,now());
-      identity = {user_id:current.id};
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const openId = accountSubject(profile);
+        const identity = db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(openId,profile.tenant_key);
+        const existing = db.prepare('SELECT open_id,tenant_key FROM feishu_identities WHERE user_id=?').get(current.id);
+        const otherWorkspace = db.prepare(`SELECT 1 FROM personal_workspaces WHERE
+          (user_id=? AND (open_id<>? OR tenant_key<>?)) OR (open_id=? AND tenant_key=? AND user_id<>?)`).get(current.id,openId,profile.tenant_key,openId,profile.tenant_key,current.id);
+        if (otherWorkspace || (identity && identity.user_id !== current.id) || (existing && (existing.open_id !== openId || existing.tenant_key !== profile.tenant_key))) fail(409,'此飞书身份已绑定。');
+        if (!identity) db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(openId,profile.tenant_key,current.id,now());
+        markDirectoryLogin(current.id);
+        refreshFeishuName(current.id, feishuDisplayName(profile));
+        db.exec('COMMIT');
+      } catch(error) {
+        db.exec('ROLLBACK');
+        if(error.status===409) return redirect('identity-conflict');
+        throw error;
+      }
+      user = getUser(current.id);
     } else {
-      try { identity={user_id:getOrCreateFeishuUser(profile).id}; }
-      catch(error) { if(error.status===403)return redirect('not-allowed');throw error; }
+      try { user=getOrCreateFeishuUser(profile); }
+      catch(error) {
+        if(error.status===403) return redirect('not-allowed');
+        if(error.status===409) return redirect('identity-conflict');
+        throw error;
+      }
     }
-    newSession(res,getUser(identity.user_id),'feishu');
+    newSession(res,user,'feishu');
     res.setHeader('Set-Cookie',[res.getHeader('Set-Cookie'),setCookie(stateName,'',0)]);
-    res.writeHead(302,{Location:'/procurement/'}).end();
+    const landing = personalWorkspacesEnabled ? '/#/workbench' : '/procurement/';
+    const destination = attempt.returnTo;
+    const enteringHome = !destination || (personalWorkspacesEnabled && ['/', '/#/'].includes(destination));
+    const personalRoute = destination && (/^\/(?:procurement|warehouse|issues)\/(?:[?#]|$)/.test(destination) || /^\/#\/(?:files|workbench)(?:[/?]|$)/.test(destination));
+    res.writeHead(302,{Location:enteringHome || (user.personalOnly && !personalRoute) ? landing : destination}).end();
   } catch {
-    console.error('Feishu sign-in failed. Check application configuration and network access.');
+    console.error('飞书登录失败，请检查应用配置和网络连接。');
     return redirect('failed');
   }
 }
-let tenantCredential, tokenRequest;
-export async function feishuTenantToken() {
-  if (!feishuConfigured) fail(503,'Feishu application credentials are not configured.');
-  if (tenantCredential && tenantCredential.expires > Date.now()+60000) return tenantCredential.token;
-  if (!tokenRequest) tokenRequest = (async()=>{
+const tenantCredentials = new Map(), tokenRequests = new Map();
+export async function feishuTenantToken(useWebsite = false) {
+  const id = useWebsite ? loginAppId : appId, secret = useWebsite ? loginAppSecret : appSecret;
+  if (!id || !secret) fail(503,'尚未配置飞书应用凭据。');
+  const cached = tenantCredentials.get(id);
+  if (cached && cached.expires > Date.now()+60000) return cached.token;
+  if (!tokenRequests.has(id)) tokenRequests.set(id,(async()=>{
     const response = await fetch('https://accounts.feishu.cn/oauth/v3/token',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({grant_type:'client_credentials',client_id:appId,client_secret:appSecret})
+      body:JSON.stringify({grant_type:'client_credentials',client_id:id,client_secret:secret})
     });
     const value = await response.json();
-    if (!response.ok || typeof value.access_token !== 'string' || !Number.isFinite(value.expires_in) || value.expires_in<=0) fail(502,'Feishu application authentication failed. Check the NAS application credentials.');
-    tenantCredential={token:value.access_token,expires:Date.now()+value.expires_in*1000};
-    return tenantCredential.token;
-  })().finally(()=>tokenRequest=null);
-  return tokenRequest;
+    if (!response.ok || typeof value.access_token !== 'string' || !Number.isFinite(value.expires_in) || value.expires_in<=0) fail(502,'飞书应用认证失败，请检查 NAS 上的应用凭据。');
+    tenantCredentials.set(id,{token:value.access_token,expires:Date.now()+value.expires_in*1000});
+    return value.access_token;
+  })().finally(()=>tokenRequests.delete(id)));
+  return tokenRequests.get(id);
 }
-export async function feishuRequest(path,method='GET',data) {
-  const token = await feishuTenantToken();
+export async function feishuRequest(path,method='GET',data,resource='仓储') {
+  const token = await feishuTenantToken(resource === '人员表' || resource === '通讯录');
   const response = await fetch('https://open.feishu.cn/open-apis/'+path,{
     method,redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     ...(data === undefined ? {} : {body:JSON.stringify(data)})
   });
   const value = await response.json();
-  if (!response.ok || value.code !== 0) fail(502,'Feishu warehouse request failed (code '+(value.code ?? response.status)+'). Check the application permissions and field mapping.');
+  if (!response.ok || value.code !== 0) fail(502,'飞书'+resource+'请求失败（错误码 '+(value.code ?? response.status)+'）。请检查应用权限和字段映射。');
   return value.data;
 }

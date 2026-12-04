@@ -1,0 +1,78 @@
+body[data-ui-page=firmware] {
+  margin:0; background:var(--gp-bg,#fff); color:var(--gp-text,#1f2328);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+}
+:root[data-theme=dark][data-preset=workspace] [data-ui-page=firmware] {
+  --gp-bg:#0d1117; --gp-text:#f0f6fc; --gp-muted:#9198a1; --gp-line:#3d444d; --gp-soft:#151b23; --gp-link:#4493f8; color-scheme:dark;
+}
+[data-ui-page=firmware] *, [data-ui-page=firmware] *::before { box-sizing:border-box; }
+#fw-main [hidden], #pair-dialog [hidden] {display:none!important}
+#fw-main {max-width:1460px;margin:0 auto;padding:26px clamp(14px,3.5vw,54px) 50px}
+.fw-heading,.fw-box-head,.fw-selectors,.fw-tabs,.fw-station-choice,.fw-boards,.fw-serial-controls,.fw-commit {display:flex;align-items:center;gap:10px}
+.fw-heading,.fw-box-head {justify-content:space-between}
+.fw-heading {flex-wrap:wrap;gap:14px;margin-bottom:18px}
+#fw-main h1,#fw-main h2,#pair-dialog h2 {margin:0;font-weight:600}
+#fw-main h1 {display:flex;align-items:center;gap:10px;font-size:25px;line-height:1.3}
+#fw-main h2,#pair-dialog h2 {font-size:16px}
+#fw-main svg {fill:currentColor;vertical-align:text-bottom;flex:none}
+.fw-heading p {margin:4px 0 0}
+.fw-muted,.fw-station-choice>label {color:var(--gp-muted,#59636e);font-size:13px}
+.fw-back,.fw-skip {color:var(--gp-link,#0969da)}
+:root[data-preset=github] .fw-back {display:none}
+.fw-skip {position:absolute;left:-9999px}.fw-skip:focus{left:8px;top:8px;z-index:15;background:var(--gp-bg,#fff)}
+:is(#fw-main,#pair-dialog) :where(button,select,input:not([type=checkbox])):where(:not(#editor *)) {
+  font:inherit;min-height:32px;padding:4px 10px;border:1px solid var(--gp-line,#d1d9e0);border-radius:6px;color:inherit;background:var(--gp-bg,#fff)
+}
+:is(#fw-main,#pair-dialog) button {cursor:pointer;font-weight:500;background:var(--gp-soft,#f6f8fa)}
+:is(#fw-main,#pair-dialog) button:hover:enabled {background:color-mix(in srgb,var(--gp-muted,#59636e) 14%,var(--gp-bg,#fff))}
+:is(#fw-main,#pair-dialog) button:disabled {opacity:.55;cursor:default}
+:is(#fw-main,#pair-dialog) .fw-primary {background:#1f883d;color:#fff;border-color:#1a7f37}
+:is(#fw-main,#pair-dialog) .fw-primary:hover:enabled {background:#1a7f37}
+#fw-main label,#pair-dialog label {font-weight:500}
+.fw-selectors {flex-wrap:wrap;gap:14px;margin-bottom:12px}
+.fw-selectors label,.fw-serial-controls label,.fw-commit label,.fw-controls>label:not(.fw-check),#pair-form label {display:grid;gap:3px;font-size:12px}
+.fw-selectors select {max-width:min(300px,85vw)}
+.fw-boards {gap:0;align-self:end}
+#fw-main .fw-boards button {border-radius:0;min-width:72px}
+#fw-main .fw-boards button:first-child {border-radius:6px 0 0 6px}
+#fw-main .fw-boards button:last-child {border-radius:0 6px 6px 0;margin-left:-1px}
+#fw-main .fw-boards [aria-pressed=true] {background:var(--gp-link,#0969da);color:white;border-color:var(--gp-link,#0969da)}
+.fw-tabs {overflow:auto;gap:8px;border-bottom:1px solid var(--gp-line,#d1d9e0);margin-bottom:20px}
+#fw-main .fw-tabs button {display:flex;align-items:center;gap:7px;white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:8px 9px}
+#fw-main .fw-tabs button[aria-current] {border-bottom-color:#fd8c73;font-weight:600}
+.fw-box {min-width:0;border:1px solid var(--gp-line,#d1d9e0);border-radius:8px;overflow:hidden}
+.fw-box>h2,.fw-box-head {padding:12px 16px;background:var(--gp-soft,#f6f8fa);border-bottom:1px solid var(--gp-line,#d1d9e0)}
+.fw-overview,.fw-build-layout,.fw-code-layout {display:grid;gap:18px;align-items:start}
+.fw-overview {grid-template-columns:minmax(0,1.65fr) minmax(240px,1fr)}
+.fw-build-layout {grid-template-columns:minmax(230px,320px) minmax(0,1fr)}
+.fw-code-layout {grid-template-columns:minmax(175px,250px) minmax(0,1fr)}
+#fw-main .fw-feature,#fw-main .fw-path,#fw-main .fw-job {display:flex;align-items:center;gap:12px;width:100%;border:0;border-radius:0;text-align:left;background:transparent}
+#fw-main .fw-feature,#fw-main .fw-job {padding:12px 16px;border-bottom:1px solid var(--gp-line,#d1d9e0)}
+#fw-main .fw-feature:last-child,#fw-main .fw-job:last-child {border-bottom:0}
+.fw-feature>span,.fw-job>span {flex:1;min-width:0}.fw-feature strong,.fw-feature small,.fw-job strong,.fw-job small {display:block;overflow-wrap:anywhere}
+.fw-feature small,.fw-job small,.fw-properties dt {color:var(--gp-muted,#59636e);font-weight:400}
+.fw-feature>svg,.fw-path svg {color:var(--gp-muted,#59636e)}
+.fw-properties dl {margin:0;padding:0 16px}.fw-properties dt {margin-top:13px;font-size:12px}.fw-properties dd {margin:2px 0 14px;overflow-wrap:anywhere}
+.fw-notice {margin:0 0 14px;border:1px solid var(--gp-line,#d1d9e0);border-left:3px solid var(--gp-link,#0969da);padding:8px 12px;border-radius:6px;overflow-wrap:anywhere}
+.fw-notice[data-error=true] {border-left-color:#cf222e}
+.fw-files>input {display:block;width:calc(100% - 20px);margin:10px}
+#tree {max-height:58vh;overflow:auto;padding:0 4px 6px}
+#fw-main .fw-path {padding:5px 8px;gap:7px;line-height:1.35;overflow-wrap:anywhere;font-weight:400}
+#fw-main .fw-path[aria-current] {background:var(--gp-soft,#f6f8fa);font-weight:600}
+.fw-code .fw-box-head h2 {overflow-wrap:anywhere;font:600 13px/1.5 ui-monospace,Consolas,monospace}
+#editor {height:clamp(320px,53vh,680px);min-width:0}
+.fw-commit,.fw-serial-controls {padding:12px 16px;flex-wrap:wrap;align-items:end}
+.fw-commit {border-top:1px solid var(--gp-line,#d1d9e0)}
+.fw-commit label {flex:1;min-width:min(100%,200px)}
+#file-note:not(:empty),#device-identity,#hash,.fw-empty {margin:12px 16px;overflow-wrap:anywhere}
+#file-note:empty,#hash:empty {display:none}
+.fw-controls>label,.fw-controls>button {margin:12px 16px}
+.fw-check {display:flex;align-items:center;gap:6px}
+.fw-controls hr {border:0;border-top:1px solid var(--gp-line,#d1d9e0)}
+#log,#samples {margin:0;padding:14px 16px;max-height:420px;overflow:auto;background:var(--gp-soft,#f6f8fa);color:inherit;font:12px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#pair-dialog {width:min(470px,calc(100% - 24px));max-height:90dvh;border:1px solid var(--gp-line,#d1d9e0);border-radius:10px;color:var(--gp-text,#1f2328);background:var(--gp-bg,#fff);padding:18px}
+#pair-dialog::backdrop {background:#1f232873}
+#pair-dialog .fw-box-head {padding:0 0 10px;background:transparent}
+#pair-dialog output,#pair-dialog code {display:block;overflow-wrap:anywhere;user-select:all;padding:8px;background:var(--gp-soft,#f6f8fa)}
+#pair-form {display:flex;align-items:end;gap:8px}#pair-form label{flex:1;min-width:0}#pair-form input{min-width:0}
+@media(max-width:760px){.fw-overview,.fw-code-layout,.fw-build-layout{grid-template-columns:minmax(0,1fr)}#tree{max-height:180px}.fw-overview,.fw-build-layout,.fw-code-layout{gap:12px}.fw-station-choice{flex-wrap:wrap}.fw-selectors{gap:8px}.fw-selectors label{min-width:0}.fw-selectors select{max-width:min(210px,82vw)}.fw-tabs{gap:1px}#fw-main .fw-tabs button{padding:8px 6px}#fw-main .fw-tabs svg{display:none}}

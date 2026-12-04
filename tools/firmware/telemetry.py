@@ -5,7 +5,7 @@ import re
 import struct
 import time
 
-IDENTITY = re.compile(rb'GITPOLAR/1 ((?:gitee|github)\.com/[\w.-]+/[\w.-]+) ([\w./-]+) ([0-9a-f]{40}) (dji|dm)(?: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?')
+IDENTITY = re.compile(rb'GITPOLAR/1 ((?:(?:gitee|github)\.com|gitpolar\.local)/[\w.-]+/[\w.-]+) ([\w./-]+) ([0-9a-f]{40}) (dji|dm)(?: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?')
 
 def checksum(data, bits):
     value = (1 << bits) - 1
@@ -53,6 +53,14 @@ def decode_frame(kind, payload):
     if kind == 2 and len(payload) >= 28:
         values = [finite(v) for v in struct.unpack_from('<6f',payload,4)]
         return {'type':'imu','timestamp':timestamp,'angles':values[:3],'rates':values[3:]}
+    if kind == 3 and len(payload) >= 7:
+        types, state = struct.unpack_from('<HB',payload,4)
+        modules = {key:{'model':(types >> shift) & 7,'online':bool(state & (1 << bit))}
+                   for key,shift,bit in [('chassis',0,0),('arm',9,3),('controller',12,4)]}
+        return {'type':'robot','timestamp':timestamp,'modules':modules}
+    if kind in (5,0x1c) and len(payload) >= 16:
+        values = [finite(v) for v in struct.unpack_from('<3f',payload,4)]
+        return {'type':'pid','timestamp':timestamp,'values':dict(zip(('fdb','ref','out'),values))}
     return {'type':'frame','id':kind,'timestamp':timestamp}
 
 class Receiver:

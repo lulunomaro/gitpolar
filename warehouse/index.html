@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>入库管理 · gitpolar</title>
+  <script src="/ui/appearance.js"></script>
+  <link rel="icon" href="/assets/gitpolar-logo.png">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/warehouse/styles.css">
+  <link rel="stylesheet" href="/procurement/navigation.css">
+  <script type="module" src="/ui/shell.js"></script>
+  <script type="module" src="/warehouse/app.js"></script>
+</head>
+<body data-ui-page="warehouse">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="masthead">
+    <div class="local-head"><a href="/"><img src="/assets/gitpolar-logo.png" width="26" height="26" alt="">gitpolar</a><span>/</span>入库管理</div>
+    <nav id="tabs" class="procurement-tabs" aria-label="采购工作区" hidden></nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <header class="page-head"><h1><span data-icon="inbox"></span>入库管理</h1><a id="inventory" href="/procurement/#inventory" hidden>库存查询 <span data-icon="arrow-right"></span></a></header>
+    <div id="feedback" role="status" hidden></div>
+    <section id="workspace" hidden>
+      <div class="toolbar">
+        <nav aria-label="入库视图"><a href="#pending" data-view="pending"><span data-icon="inbox"></span>待入库 <span class="count" id="pending-count">0</span></a><a href="#received" data-view="received"><span data-icon="check-circle"></span>已入库 <span class="count" id="received-count">0</span></a></nav>
+        <div class="filters">
+          <button type="button" id="lead-team-toggle" class="lead-chip" aria-pressed="false" hidden>只看本组</button>
+          <select id="team-filter" aria-label="按车组筛选"><option value="">全部车组</option></select>
+          <label class="search"><span data-icon="search"></span><input type="search" id="query" aria-label="搜索入库物料" placeholder="搜索物料、规格、车组或入库人"></label>
+        </div>
+      </div>
+      <section class="list" aria-labelledby="list-title">
+        <header class="list-head"><h2 id="list-title">待入库物料</h2><button type="button" id="refresh">刷新</button></header>
+        <div id="actor-summary" class="actor-summary" hidden></div>
+        <div id="rows"></div>
+      </section>
+    </section>
+    <p id="loading" role="status">正在读取入库记录…</p>
+    <noscript>请启用 JavaScript 以登记入库。</noscript>
+  </main>
+  <dialog id="entry" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title">物料入库</h2><button type="button" id="close" aria-label="关闭"><span data-icon="x"></span></button></div>
+    <div class="dialog-body">
+      <h3 id="material-name"></h3><p id="material-detail"></p>
+      <form id="receive">
+        <div class="picture"><img id="preview" alt="待提交的入库照片" hidden><span id="placeholder"><span data-icon="upload"></span>添加入库照片</span></div>
+        <div class="photo-actions">
+          <button type="button" id="take">手机拍照</button><button type="button" id="select">选择照片</button>
+          <input type="file" id="camera-file" accept="image/*" capture="environment" hidden>
+          <input type="file" id="upload-file" accept="image/*" hidden>
+        </div>
+        <label class="field">库位（选填）<input name="location" maxlength="160" placeholder="例如 A 架 03 层"></label>
+        <p id="photo-error" role="alert" hidden></p>
+        <div class="dialog-foot"><button class="primary" id="submit" disabled>确认入库</button></div>
+      </form>
+      <section id="record" hidden><dl id="record-fields"></dl><p id="record-link-wrap" class="record-link-wrap" hidden><a id="record-request-link" href="/procurement/#requests">查看原采购申请单 ›</a></p><img id="proof" alt="入库时提交的物料照片" hidden><p id="no-photo" hidden>这条历史记录没有照片。</p></section>
+    </div>
+  </dialog>
+</body>
+</html>

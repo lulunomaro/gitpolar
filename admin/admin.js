@@ -6,10 +6,15 @@ const sections = new Map([
   ['overview', {title: '实例概览', description: '查看工作空间的使用情况、存储占用和服务状态。', endpoint: 'overview'}],
   ['repositories', {title: '仓库', description: '检查仓库状态、分支和 Git LFS 用量。', endpoint: 'repositories'}],
   ['users', {title: '用户', description: '管理工作空间成员的角色、登录方式和访问凭据。', endpoint: 'users'}],
+  ['super-admins', {title: '超级管理员', description: '管理拥有全站权限的账号。', endpoint: 'super-admins'}],
   ['locks', {title: '文件锁', description: '查看谁正在编辑文件，协调跨成员的 Git LFS 解锁。', endpoint: 'locks'}],
   ['deployment', {title: '部署与诊断', description: '核对运行中的 NAS 配置和服务检查结果。', endpoint: 'overview'}],
 ]);
-const roles = new Map([['admin', '项管/管理员'], ['writer', '可写成员'], ['reader', '只读成员']]);
+const roles = new Map([['admin', '管理员'], ['writer', '全局可写'], ['reader', '指定团队只读']]);
+const accessLabels = new Map([['admin','管理员'], ['writer','全局可写'], ['contributor','可贡献'],
+  ['pendingContributor','登录后可贡献'], ['readOnly','指定团队只读'], ['teamReader','团队只读（待匹配通讯录）'],
+  ['personal','个人工作区'], ['unlinked','未绑定账号']]);
+const uploadGuide = '进入自己的仓库，在目标分支点「上传文件」。在其他人的仓库点「上传文件并提 PR」，在相册里可以提交相册 PR。私有文件可上传到「个人文件」。';
 const statuses = new Map([['ready', '就绪'], ['creating', '创建中'], ['error', '异常']]);
 const state = {session: null, strictFeishu: false, section: null, data: null, request: null, dialog: null, saving: false, toastTimer: null};
 const filters = Object.fromEntries(['repositories', 'users', 'locks'].map(key => [key, {query: '', value: ''}]));
@@ -49,8 +54,8 @@ function label(text, tone = '') {
   return `<span class="badge ${tone}">${escape(text)}</span>`;
 }
 
-function roleBadge(role) {
-  return label(roles.get(role) || role, role === 'admin' ? 'purple' : role === 'writer' ? 'blue' : '');
+function accessBadge(access) {
+  return label(accessLabels.get(access) || '未识别', {admin:'purple',writer:'blue',contributor:'green',pendingContributor:'amber'}[access] || '');
 }
 
 function statusBadge(status) {
@@ -103,7 +108,7 @@ function setAccount(user) {
 function gate(kind, note) {
   const messages = {
     signIn: state.strictFeishu
-      ? ['shield', '使用飞书登录 gitpolar', '首次使用飞书登录即可加入工作空间。访问管理后台需要项管权限。', '飞书扫码登录']
+      ? ['shield', '使用飞书登录 gitpolar', '请使用具备管理权限的飞书账号登录后台。', '飞书扫码登录']
       : ['shield', '请登录 gitpolar', '使用管理员账号登录后，即可访问此后台。', '前往主站登录'],
     setup: ['server', '初始化 gitpolar', '请先在主站创建此实例的首个管理员账号。', '前往主站初始化'],
     denied: ['shield', '需要管理员权限', '当前账号可以访问主站。请联系工作空间管理员获取后台权限。', '返回主站'],
@@ -154,6 +159,7 @@ async function start() {
     if (!session.user) { gate(session.setupRequired && !state.strictFeishu ? 'setup' : 'signIn'); return; }
     if (session.user.role !== 'admin') { gate('denied'); return; }
     setAccount(session.user);
+    $('[data-section="super-admins"]').hidden = !session.user.superAdmin;
     $('#workspace-name').textContent = session.namespace;
     $('#gate').hidden = true;
     $('#workspace').hidden = false;
@@ -195,7 +201,7 @@ async function loadSection({refresh = false, focus = false} = {}) {
   }
   $('#page-title').textContent = section.title;
   $('#page-description').textContent = key === 'users' && state.strictFeishu
-    ? '成员首次使用飞书登录后加入工作空间，由项管分配角色和管理访问凭据。'
+    ? '查看飞书通讯录预建账号、登录状态与实际团队权限。'
     : section.description;
   $('#mobile-section').textContent = section.title;
   $('#new-user').hidden = key !== 'users' || state.strictFeishu;
@@ -219,6 +225,7 @@ async function loadSection({refresh = false, focus = false} = {}) {
     state.data = data;
     if (key === 'overview') renderOverview(data);
     else if (key === 'deployment') renderDeployment(data);
+    else if (key === 'super-admins') renderSuperAdmins(data);
     else renderList(key, data);
     $('#new-user').disabled = $('#new-user').hidden;
     $('#announce').textContent = `${section.title}已${refresh ? '刷新' : '加载'}。`;
@@ -271,7 +278,7 @@ function storagePanel(storage) {
       <svg class="usage-bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true">${segments}</svg>
       <ul class="storage-legend">${parts.map(([key, name, value]) => `<li><span><i class="swatch seg-${key}" aria-hidden="true"></i>${name}</span><strong>${bytes(value)}</strong></li>`).join('')}</ul>
       <p class="subtle">预览模型计入对应的 Git 仓库或 LFS 对象。</p>
-      ${storage.disk ? `<div class="volume-line"><span>所在卷可用空间</span><span><strong>${bytes(storage.disk.availableBytes)}</strong> / ${bytes(storage.disk.totalBytes)}</span></div>` : '<p class="volume-line subtle">无法读取所在卷的可用空间。</p>'}
+      ${(storage.volumes || []).map(v => `<div class="volume-line" title="${escape(v.paths.join(' · '))}"><span>${escape(v.labels.join('、'))}</span><span>可用 <strong>${bytes(v.availableBytes)}</strong> / ${bytes(v.totalBytes)}</span></div>`).join('') || '<p class="volume-line subtle">无法读取卷容量。</p>'}
       ${warnings.length ? `<div class="notice warning">${icon('warning')}<div><strong>存储扫描提示</strong><ul>${warnings.map(text => `<li>${escape(text)}</li>`).join('')}</ul></div></div>` : ''}
     </div><div class="panel-foot">最近扫描 ${time(storage.scannedAt)}</div></section>`;
 }
@@ -279,7 +286,7 @@ function storagePanel(storage) {
 function renderOverview({service, counts, storage, deployment, diagnostics}) {
   const metrics = [
     {symbol: 'repo', name: '仓库', value: counts.repositories, note: `${count(counts.readyRepositories)} 个就绪 · ${count(counts.errorRepositories)} 个异常`, target: 'repositories'},
-    {symbol: 'people', name: '用户', value: counts.users, note: `${count(counts.admins)} 管理 · ${count(counts.writers)} 可写 · ${count(counts.readers)} 只读`, target: 'users'},
+    {symbol: 'people', name: '用户', value: counts.users, note: `${count(counts.contributors)} 位普通成员可贡献 · ${count(counts.pendingContributors)} 位登录后可贡献`, target: 'users'},
     {symbol: 'lock', name: '文件锁', value: counts.locks, note: 'Git LFS 已锁定的路径', target: 'locks'},
     {symbol: 'person', name: '有效会话', value: counts.activeSessions, note: `${count(counts.tokens)} 个访问令牌`},
   ];
@@ -287,6 +294,14 @@ function renderOverview({service, counts, storage, deployment, diagnostics}) {
   const checkSummary = flagged.length ? `${flagged.length} 项需关注` : `${diagnostics.length} 项通过`;
   const firstWarning = flagged[0];
   page.innerHTML = `<div class="metrics">${metrics.map(metric).join('')}</div>
+    <section class="panel">
+      ${panelHeader('people','团队权限分布')}
+      ${detailRows([
+        ['管理员', count(counts.admins) + (counts.pendingAdmins ? '（含 ' + count(counts.pendingAdmins) + ' 位待首次登录）' : '')],
+        ['全局可写',count(counts.writers)], ['普通成员可贡献',count(counts.contributors)], ['登录后可贡献',count(counts.pendingContributors)],
+        ['指定团队只读',count(counts.readers)], ...(counts.teamReaders ? [['团队只读（待匹配通讯录）',count(counts.teamReaders)]] : []),
+        ['个人工作区',count(counts.personalOnly)], ['未绑定账号',count(counts.unlinked)]])}
+      <div class="panel-foot">${escape(uploadGuide)}</div></section>
     <div class="overview-columns">${storagePanel(storage)}
     <section class="panel">${panelHeader('server', '服务状态')}
       ${detailRows([['服务', `<strong>${escape(service.name)}</strong> <code>${escape(service.version)}</code>`], ['运行时间', duration(service.uptimeSeconds)], ['Git', `<code>${escape(deployment.gitVersion || '未检测到')}</code>`], ['Git LFS', `<code>${escape(deployment.gitLfsVersion || '未检测到')}</code>`]])}
@@ -350,9 +365,9 @@ const lists = {
   repositories: {title: '仓库列表', unit: '个仓库', symbol: 'repo', search: '搜索仓库名称、描述或创建者', filter: '仓库状态', options: statuses,
     columns: ['仓库', '状态', '分支', '存储用量', '文件锁', '操作'], empty: '还没有仓库', hint: '成员在主站创建仓库后，可在这里查看状态和用量。',
     matches: (row, value) => !value || row.status === value, terms: row => [row.name, row.description, accountName(row.creator)], row: repositoryRow},
-  users: {title: '工作空间成员', unit: '位用户', symbol: 'people', search: '搜索用户名或显示名称', filter: '用户角色', options: roles,
-    columns: ['用户', '角色', '登录方式', '有效会话 / 令牌', '操作'], empty: '暂无用户', hint: '点击「添加用户」为成员创建本地账号。',
-    matches: (row, value) => !value || row.role === value, terms: row => [row.username, row.name], row: userRow},
+  users: {title: '工作空间成员', unit: '位用户', symbol: 'people', search: '搜索姓名、账号或职务', filter: '团队权限', options: accessLabels,
+    columns: ['用户', '职务', '团队权限', '登录方式', '有效会话 / 令牌', '操作'], empty: '暂无用户', hint: '点击「添加用户」为成员创建本地账号。',
+    matches: (row, value) => !value || row.access === value, terms: row => [row.username, row.name, memberDuties(row)], row: userRow},
   locks: {title: '当前文件锁', unit: '个文件锁', symbol: 'lock', search: '搜索文件路径、仓库或持有人',
     columns: ['文件路径', '仓库', '持有人', '锁定时间', '操作'], empty: '当前没有文件锁', hint: '成员通过 Git LFS 锁定文件后，锁记录会显示在这里。',
     matches: () => true, terms: row => [row.path, row.repositoryName, row.ownerName], row: lockRow},
@@ -366,6 +381,33 @@ function rowAction(action, id, caption, accessibleName, danger = false) {
   return `<button class="button small${danger ? ' quiet-danger' : ''}" type="button" data-action="${action}" data-id="${escape(id)}" aria-label="${escape(accessibleName)}">${caption}</button>`;
 }
 
+function renderSuperAdmins({superAdmins, members}) {
+  const available = members.some(m => !superAdmins.some(a => a.userId === m.id));
+  const add = `<button type="button" class="button primary" data-action="add-super-admin"${available ? '' : ' disabled'}>${icon('plus')}添加超级管理员</button>`;
+  const rows = superAdmins.map(a => {
+    const member = `<strong>${escape(a.name)}</strong><small class="metadata">账号 ${escape(a.userId)}</small>`;
+    const action = a.permanent ? label('长期维护账号', 'purple') : superAdmins.length === 1 ? '至少保留一人' :
+      rowAction('remove-super-admin', a.userId, '移除', `移除 ${a.name} 的超级管理员权限`, true);
+    return `<tr>${cell('成员',member,'lead-cell')}${cell('操作',action,'action-cell')}</tr>`;
+  }).join('');
+  page.innerHTML = `<section class="panel">${panelHeader('shield','已授权成员',add)}<div class="table-wrap">
+    <table class="records" aria-label="超级管理员名单"><thead><tr><th scope="col">成员</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
+function superCandidateLabel(user) {
+  return [user.name || user.username, user.departments, user.directoryPending ? '待首次登录' : '', '账号 ' + user.id].filter(Boolean).join(' · ');
+}
+
+function showAddSuperAdmin() {
+  const {members, superAdmins} = state.data;
+  const candidates = members.filter(m => !superAdmins.some(a => a.userId === m.id));
+  const options = candidates.map(m => `<option value="${escape(superCandidateLabel(m))}"></option>`).join('');
+  openDialog('add-super-admin', null, '添加超级管理员',
+    `<label class="field" for="super-member">选择成员<input id="super-member" name="member" list="super-candidates" placeholder="搜索姓名、部门或账号编号" required></label>
+    <datalist id="super-candidates">${options}</datalist><p class="input-hint">所选成员将获得全站管理权限。</p>`,
+    '确认添加', {focus:'#super-member'});
+}
+
 function repositoryRow(row) {
   const name = row.status === 'ready' ? `<a class="repo-link" href="${escape(repoHref(row.name))}">${escape(row.name)}</a>` : `<strong>${escape(row.name)}</strong>`;
   return `<tr>${cell('仓库', `<div class="item-name">${icon('repo')}<div>${name}${row.description ? `<p class="row-description">${escape(row.description)}</p>` : ''}</div></div>`, 'lead-cell')}
@@ -375,12 +417,15 @@ function repositoryRow(row) {
     ${cell('文件锁', count(row.locks))}${cell('操作', rowAction('repository', row.id, '详情', `查看 ${row.name} 的仓库详情`), 'action-cell')}</tr>`;
 }
 
+function memberDuties(member) {
+  return [member.clubOffice, member.teamLeadership, member.procurementChief && '采购总负责人', member.cainiaoManager && '菜鸟驿站负责人'].filter(Boolean).join(' · ');
+}
+
 function userRow(row) {
-  const methods = state.strictFeishu
-    ? (row.feishuConnected === false ? '尚未绑定飞书' : '飞书')
-    : [row.localLogin && '本地密码', row.githubConnected && 'GitHub', row.feishuConnected && '飞书'].filter(Boolean).join(' · ');
+  const feishu = row.directoryPending ? '通讯录预建 · 待首次登录' : row.feishuVerified ? '飞书已验证' : '';
+  const methods = state.strictFeishu ? feishu || '未绑定飞书' : [row.localLogin && '本地密码', row.githubConnected && 'GitHub', feishu].filter(Boolean).join(' · ');
   return `<tr>${cell('用户', `<div class="item-name"><span class="avatar-letter" aria-hidden="true">${escape(row.username.slice(0, 1).toUpperCase())}</span><div><strong>${escape(row.username)}</strong> ${isSelf(row) ? label('你') : ''}${row.name ? `<small class="metadata">${escape(row.name)}</small>` : ''}</div></div>`, 'lead-cell')}
-    ${cell('角色', roleBadge(row.role))}${cell('登录方式', escape(methods || '—'))}
+    ${cell('职务', escape(memberDuties(row) || '—'))}${cell('团队权限', accessBadge(row.access))}${cell('登录方式', escape(methods || '—') + (row.directoryRemoved ? '<small class="metadata">已移出通讯录</small>' : ''))}
     ${cell('有效会话 / 令牌', `<span class="nowrap">${count(row.activeSessions)} 会话</span><small class="metadata nowrap">${count(row.tokens)} 令牌</small>`)}
     ${cell('操作', rowAction('user', row.id, '管理', `管理用户 ${row.username}`), 'action-cell')}</tr>`;
 }
@@ -401,6 +446,7 @@ function renderList(key, data) {
       <div class="filter-fields"><label class="search-field">${icon('search')}<span class="sr-only">${list.search}</span><input id="list-query" type="search" value="${escape(query)}" placeholder="${list.search}" autocomplete="off"></label>
       ${list.options ? `<label class="select-field"><span class="sr-only">${list.filter}</span><select id="list-filter"><option value="">全部${list.filter.slice(-2)}</option>${options}</select></label>` : ''}</div></div>
     <div id="list-body"></div>
+    ${key === 'users' ? `<div class="panel-foot">${escape(uploadGuide)}</div>` : ''}
     ${key === 'repositories' ? `<div class="panel-foot">最近扫描 ${time(data.scannedAt)}</div>` : ''}</section>`;
   updateRows();
 }
@@ -417,7 +463,7 @@ function updateRows() {
   num.setAttribute('aria-label', `显示 ${count(matches.length)} ${list.unit}，共 ${count(rows.length)} ${list.unit}`);
   const body = $('#list-body');
   if (!rows.length) {
-    const hint = key === 'users' && state.strictFeishu ? '成员首次使用飞书登录后会出现在这里。' : list.hint;
+    const hint = key === 'users' && state.strictFeishu ? '导入通讯录或完成飞书登录后，账号会显示在这里。' : list.hint;
     body.innerHTML = statePanel(list.symbol, list.empty, hint);
     return;
   }
@@ -469,10 +515,17 @@ function passwordInput(id, title) {
     <p class="input-hint" id="password-hint">使用 10 至 1024 个字符。</p>`;
 }
 
+function editRole(user) {
+  return state.strictFeishu && user.role === 'reader' && !user.explicitReadOnly ? 'directory' : user.role;
+}
+
 function roleInput(value, lastAdmin = false) {
-  return `<label class="field" for="edit-role">工作空间角色<select id="edit-role" name="role" aria-describedby="role-hint"${lastAdmin ? ' disabled' : ''}>
-    ${[...roles].map(([id, name]) => `<option value="${id}"${id === value ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select></label>
-    <p class="input-hint" id="role-hint">${lastAdmin ? '此成员是最后一位管理员。先授予其他成员管理员权限，再更改此角色。' : '只读成员可查阅仓库，可写成员还可推送更改，管理员可管理整个实例。'}</p>`;
+  const managed = state.data?.manualSuperAdmins;
+  const options = [...roles].filter(([id])=>!managed || id!=='admin' || value==='admin');
+  if (state.strictFeishu) options.push(['directory','按飞书通讯录确定']);
+  return `<label class="field" for="edit-role">工作空间角色<select id="edit-role" name="role" aria-describedby="role-hint"${(lastAdmin || managed && value==='admin') ? ' disabled' : ''}>
+    ${options.map(([id, name]) => `<option value="${id}"${id === value ? ' selected' : ''}>${escape(managed && id==='admin' ? '超级管理员' : name)}</option>`).join('')}</select></label>
+    <p class="input-hint" id="role-hint">${managed ? '全站权限可在<a href="#super-admins">超级管理员</a>中设置。' : lastAdmin ? '此成员是最后一位管理员。先授予其他成员管理员权限，再更改此角色。' : '指定团队只读会关闭成员的仓库贡献权限。全局可写可以直接修改团队仓库。'}</p>`;
 }
 
 function nameInput(name = '') {
@@ -487,9 +540,11 @@ function showCreateUser() {
 }
 
 function showUser(user) {
-  const lastAdmin = user.role === 'admin' && state.data.users.filter(member => member.role === 'admin').length === 1;
+  const activeAdmins = state.data.users.filter(member => member.access === 'admin' && (!state.strictFeishu || member.feishuVerified));
+  const lastAdmin = activeAdmins.length === 1 && activeAdmins[0].id === user.id;
   openDialog('edit', user, `管理用户 ${user.username}`, `<p class="dialog-intro">创建于 ${time(user.createdAt)} · ${count(user.activeSessions)} 个有效会话 · ${count(user.tokens)} 个访问令牌</p>
-    ${nameInput(user.name)}${roleInput(user.role, lastAdmin)}
+    ${nameInput(user.name)}<label class="field" for="club-office">社团职务<select id="club-office" name="clubOffice">
+    ${['','社长','副社长','项管'].map(value=>`<option value="${value}"${value === user.clubOffice ? ' selected' : ''}>${value || '无'}</option>`).join('')}</select></label>${roleInput(editRole(user), lastAdmin)}
     ${isSelf(user) && !lastAdmin ? notice('更改自己的管理员角色后，当前账号将返回普通成员权限。') : ''}
     <div class="credential-tools"><h3>账号凭据</h3><div>${state.strictFeishu ? '' : '<button type="button" class="button small" data-dialog="password">重置密码</button>'}
     <button type="button" class="button small quiet-danger" data-dialog="credentials">撤销全部凭据</button></div></div>`, '保存更改', {focus: '#display-name'});
@@ -499,7 +554,7 @@ function showUser(user) {
 function updateEditButton() {
   if (state.dialog?.kind !== 'edit' || state.saving) return;
   const record = state.dialog.record;
-  $('#dialog-submit').disabled = $('#display-name').value.trim() === (record.name || '') && $('#edit-role').value === record.role;
+  $('#dialog-submit').disabled = $('#display-name').value.trim() === (record.name || '') && $('#edit-role').value === editRole(record) && $('#club-office').value === (record.clubOffice || '');
 }
 
 function showPassword(user) {
@@ -562,6 +617,19 @@ async function submitDialog(event) {
   const target = `/api/admin/users/${id}`;
   let path, options, success;
   switch (kind) {
+    case 'add-super-admin': {
+      const selected = state.data.members.find(m => superCandidateLabel(m) === values.get('member'));
+      if (!selected || state.data.superAdmins.some(a => a.userId === selected.id)) {
+        $('#form-error').textContent = '请从搜索结果中选择一位成员。';
+        $('#form-error').hidden = false;
+        $('#super-member').focus(); return;
+      }
+      path = '/api/admin/super-admins'; options = {method:'PUT',body:{userId:selected.id}};
+      success = '已添加超级管理员。'; break;
+    }
+    case 'remove-super-admin':
+      path = '/api/admin/super-admins'; options = {method:'DELETE',body:{userId:record.id}};
+      success = '已移除超级管理员权限。'; break;
     case 'create':
       path = '/api/admin/users';
       options = {method: 'POST', body: {username: values.get('username').trim(), name: values.get('name').trim(), password: values.get('password'), role: values.get('role')}};
@@ -569,9 +637,13 @@ async function submitDialog(event) {
     case 'edit': {
       const patch = {};
       const name = values.get('name').trim();
-      const role = values.get('role') || record.role;
+      const role = values.get('role') || editRole(record);
       if (name !== (record.name || '')) patch.name = name;
-      if (role !== record.role) patch.role = role;
+      if (role !== editRole(record)) {
+        patch.role = role === 'directory' ? 'reader' : role;
+        if (role === 'directory') patch.directoryContribution = true;
+      }
+      if (values.get('clubOffice') !== (record.clubOffice || '')) patch.clubOffice = values.get('clubOffice');
       if (!Object.keys(patch).length) return;
       path = target; options = {method: 'PATCH', body: patch}; success = '已保存用户信息。'; break;
     }
@@ -602,7 +674,7 @@ async function submitDialog(event) {
       gate('signIn', kind === 'logout' ? success : kind === 'password' ? '密码已重置。请使用新密码重新登录。' : '你的会话和访问令牌已撤销，请重新登录。');
       return;
     }
-    if (self && kind === 'edit') {
+    if (self && (kind === 'edit' || kind === 'remove-super-admin')) {
       await start();
       if (state.session?.user?.role !== 'admin') return;
     } else {
@@ -658,6 +730,14 @@ page.addEventListener('click', event => {
     case 'retry': loadSection({refresh: true, focus: true}); break;
     case 'repository': showRepository(byId(state.data.repositories, id)); break;
     case 'user': showUser(byId(state.data.users, id)); break;
+    case 'add-super-admin': showAddSuperAdmin(); break;
+    case 'remove-super-admin': {
+      const member = state.data.superAdmins.find(a => String(a.userId) === id);
+      if (!member || member.permanent) return;
+      openDialog('remove-super-admin', {id:member.userId}, '移除超级管理员权限？',
+        notice(`确认移除 ${member.name}（账号 ${member.userId}）的全站管理权限？`), '确认移除',
+        {danger:true,focus:'#dialog-cancel'}); break;
+    }
     case 'unlock': showUnlock(byId(state.data.locks, id)); break;
     case 'copy': copyLine(button); break;
     case 'clear-filter': {

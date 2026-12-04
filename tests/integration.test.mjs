@@ -83,7 +83,7 @@ test('native Git HTTP, persistent accounts, LFS binary integrity, locks and live
     const bobWork=join(directory,'bob');await bob(['clone',remote,bobWork],root);await configure(bob,bobWork,'bob');
     await git(['lfs','lock',relative],work);
     await bob(['config','lfs.locksverify','false'],bobWork);await chmod(join(bobWork,relative),0o666);const replacement=randomBytes(1024*1024+17);await writeFile(join(bobWork,relative),replacement);await bob(['add','.'],bobWork);await bob(['commit','-m','Attempt foreign locked CAD update'],bobWork);
-    const blocked=await bob(['push','origin','main'],bobWork,true);assert.equal(blocked.ok,false);assert.match(blocked.stderr,/locked by admin/);
+    const blocked=await bob(['push','origin','main'],bobWork,true);assert.equal(blocked.ok,false);assert.match(blocked.stderr,/被 admin 锁定/);
     const refuseUnlock=await request(server,`/polar-lab/cad-assembly.git/info/lfs/locks/${(await request(server,'/api/repos/cad-assembly/locks',{cookie})).value.locks[0].id}/unlock`,{method:'POST',token:bobToken.value.token,body:{force:true}});assert.equal(refuseUnlock.status,403);
     await git(['lfs','unlock',relative],work);await bob(['push','origin','main'],bobWork);await git(['pull','--ff-only'],work);assert.deepEqual(await readFile(join(work,relative)),replacement);
     t.diagnostic('The server rejected a second writer changing another user’s lock, even with client-side lock checks disabled.');
@@ -95,7 +95,7 @@ test('native Git HTTP, persistent accounts, LFS binary integrity, locks and live
     assert.equal((await request(server,'/api/repos',{method:'POST',cookie:readerLogin.cookie,body:{name:'denied'}})).status,403);
 
     await git(['switch','-c','bad-pointer'],work);await writeFile(join(work,'missing-pointer.dat'),`version https://git-lfs.github.com/spec/v1\noid sha256:${'f'.repeat(64)}\nsize 999\n`);await git(['add','.'],work);await git(['commit','-m','Missing LFS object'],work);
-    const missing=await git(['-c','core.hooksPath=nonexistent-hooks','push','origin','bad-pointer'],work,true);assert.equal(missing.ok,false);assert.match(missing.stderr,/missing or incomplete/);await git(['switch','main'],work);
+    const missing=await git(['-c','core.hooksPath=nonexistent-hooks','push','origin','bad-pointer'],work,true);assert.equal(missing.ok,false);assert.match(missing.stderr,/缺失或不完整/);await git(['switch','main'],work);
     await request(server,'/api/repos',{method:'POST',cookie,body:{name:'other-repository',initialize:true}});
     assert.equal((await request(server,`/polar-lab/other-repository.git/info/lfs/objects/${oid}`,{token})).status,404);
     const wrongBatch=await request(server,'/polar-lab/cad-assembly.git/info/lfs/objects/batch',{method:'POST',token,body:{operation:'upload',objects:[{oid:'a'.repeat(64),size:3}]}});assert.equal(wrongBatch.status,200);
@@ -224,7 +224,7 @@ test('SolidWorks project inventory, hydrated historical ZIPs and shared web/clie
     try {
       const missing=await request(server,'/api/repos/robot-cad/cad?ref=main',{cookie});assert(missing.value.missingLfs.includes(assembly));
       const file=await request(server,'/api/repos/robot-cad/browse?'+new URLSearchParams({ref:'main',path:assembly}),{cookie});assert.equal(file.value.file.lfsAvailable,false);
-      const refused=await request(server,'/api/repos/robot-cad/archive?ref=main',{cookie});assert.equal(refused.status,409);assert.match(refused.value.error,/missing LFS content/);
+      const refused=await request(server,'/api/repos/robot-cad/archive?ref=main',{cookie});assert.equal(refused.status,409);assert.match(refused.value.error,/缺少 LFS 内容/);
       const old=await fetch(server.origin+'/api/repos/robot-cad/archive?ref=cad-v1',{headers:{cookie}});assert.equal(old.status,200);await old.arrayBuffer();
     } finally {await rename(object+'.test-backup',object);}
     // Pagination is pinned to one commit, even if a branch later moves.
@@ -308,6 +308,17 @@ test('dependency-scoped assembly history, reusable preview assets and exact revi
       assert.equal(page.status,200);
       assert.deepEqual(page.value.commits.slice(0,3).map(c=>[c.oid,c.previewOnly,c.dependencyOnly]),
         [[replaced,true,false],[renewed,true,false],[stale,false,true]]);
+    });
+    await t.test('removing one registered part keeps the remaining parts in assembly history', async () => {
+      await git(['rm', '--', partA], work);
+      const removal = await commit('Remove linked part');
+      assert.equal((await preview(removal)).reason, 'stale');
+      await chmod(join(work, partB), 0o666);
+      await writeFile(join(work, partB), randomBytes(2089));
+      const revision = await commit('Change another remaining dependency');
+      const params = new URLSearchParams({ref: revision, path: assembly, scope: 'dependencies'});
+      const {value} = await request(server, '/api/repos/compare-cad/history?' + params, {cookie});
+      assert.deepEqual(value.commits.slice(0, 2).map(c => [c.oid, c.dependencyOnly]), [[revision, true], [removal, true]]);
     });
     const noAuth=await request(server,'/api/repos/compare-cad/compare?head=main');assert.equal(noAuth.status,401);assert.equal((await request(server,'/api/repos/compare-cad/compare?head=main&path=../escape.SLDPRT',{cookie})).status,400);assert.equal((await request(server,'/api/repos/compare-cad/compare?head=main&path=missing.SLDPRT',{cookie})).status,404);
     t.diagnostic('Changed references appear without rewriting the assembly; unrelated parts reuse previews; instance moves add no mesh; old and new content stays pinned. Browser fixture: '+directory+'; versions '+v1+' / '+v2);
@@ -590,7 +601,10 @@ test('two workers safely migrate legacy sessions and cannot demote the final adm
   legacy.close();
   const workers = [];
   try {
-    await Promise.all([launch(directory), launch(directory)].map(async pending => { const server = await pending; workers.push(server); }));
+    const starts = await Promise.allSettled([launch(directory), launch(directory)]);
+    for (const result of starts) if (result.status === 'fulfilled') workers.push(result.value);
+    const failed = starts.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     const [a, b] = workers;
     const db = new DatabaseSync(join(directory, 'storage', 'gitpolar.sqlite'));
     try { assert.equal(db.prepare('PRAGMA table_info(sessions)').all().filter(row => row.name === 'provider').length, 1); } finally { db.close(); }
@@ -610,4 +624,135 @@ test('two workers safely migrate legacy sessions and cannot demote the final adm
         {method: 'PATCH', cookie: survivor.cookie, body: {role: 'admin'}})).status, 200);
     }
   } finally { await Promise.all(workers.map(server => server.stop())); }
+});
+
+
+test('origin aliases isolate cookies, CSRF, repository identity and LFS addresses', {timeout:30000}, async t => {
+  const directory=await mkdtemp(join(tmpdir(),'gitpolar-origins-'));
+  const external='https://relay.gitpolar.test', internal='http://lan.gitpolar.test';
+  const server=await launch(directory,{APP_ORIGIN_ALIASES:external+','+internal});
+  t.after(()=>server.stop());
+  const setup=await request(server,'/api/setup',{method:'POST',body:{username:'admin',password:'origin-test-password'}});
+  assert.equal(setup.status,201);
+  const cookie=setup.cookie;
+  assert(!setup.response.headers.get('set-cookie').includes('; Secure'));
+  const tokenResult=await request(server,'/api/tokens',{method:'POST',cookie,body:{name:'origin test'}});
+  const token=tokenResult.value.token;
+  assert.equal((await request(server,'/api/repos',{method:'POST',token,body:{name:'origin-test'}})).status,201);
+  const requestAtHost=(host,origin,path,options={})=>new Promise((resolve,reject)=>{
+    const bytes=options.body?JSON.stringify(options.body):'';
+    const req=httpRequest({hostname:'127.0.0.1',port:server.port,path,method:options.method||'GET',headers:{host,origin,...(bytes?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(bytes)}:{}),...(options.cookie?{Cookie:options.cookie}:{}),...(options.token?{Authorization:'Bearer '+options.token}:{}),...options.headers}},res=>{const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>{const text=Buffer.concat(chunks).toString();let value;try{value=JSON.parse(text)}catch{value=text}resolve({status:res.statusCode,value,cookie:res.headers['set-cookie']?.[0]?.split(';')[0],response:{headers:new Headers(res.headers)}});});});
+    req.on('error',reject);req.end(bytes);
+  });
+  const aliasRequest=(path,options={})=>requestAtHost('relay.gitpolar.test',external,path,options);
+  const session=await aliasRequest('/api/session');
+  assert.equal(session.value.origin,external);
+  assert.equal(session.value.feishuCallbackUrl,external+'/auth/feishu/callback');
+  const signedIn=await aliasRequest('/api/login',{method:'POST',body:{username:'admin',password:'origin-test-password'}});
+  assert.equal(signedIn.status,200);
+  assert.match(signedIn.response.headers.get('set-cookie'),/; Secure/);
+  assert.equal((await aliasRequest('/api/tokens',{method:'POST',cookie:signedIn.cookie,body:{name:'external browser'}})).status,201);
+  assert.equal((await aliasRequest('/api/tokens',{method:'POST',cookie:signedIn.cookie,body:{name:'wrong origin'},headers:{origin:server.origin}})).status,403);
+  const lanLogin=await requestAtHost('lan.gitpolar.test',internal,'/api/login',{method:'POST',body:{username:'admin',password:'origin-test-password'}});
+  assert.equal(lanLogin.status,200);
+  assert(!lanLogin.response.headers.get('set-cookie').includes('; Secure'));
+  const batch=await aliasRequest('/polar-lab/origin-test.git/info/lfs/objects/batch',{method:'POST',token,body:{operation:'upload',objects:[{oid:'a'.repeat(64),size:8}]}});
+  assert.equal(batch.status,200);
+  assert.equal(new URL(batch.value.objects[0].actions.upload.href).origin,external);
+  const resolved=await aliasRequest('/api/repository-context/resolve',{method:'POST',token,body:{remotes:[{name:'lan',url:server.origin+'/polar-lab/origin-test.git'},{name:'external',url:external+'/polar-lab/origin-test.git'}]}});
+  assert.equal(resolved.status,200);assert.equal(resolved.value.resolved,true);
+  assert.equal(new URL(resolved.value.repository.cloneUrl).origin,external);
+  assert.deepEqual(resolved.value.matchedRemotes,['lan','external']);
+  const concurrent=await Promise.all(Array.from({length:12},(_,i)=>i%2?aliasRequest('/api/session'):request(server,'/api/session')));
+  concurrent.forEach((response,i)=>assert.equal(response.value.origin,i%2?external:server.origin));
+  const spoofed=await requestAtHost('evil.invalid',server.origin,'/api/session',{headers:{'x-forwarded-host':'relay.gitpolar.test','x-forwarded-proto':'https'}});
+  assert.equal(spoofed.value.origin,server.origin);
+});
+
+test('Han repository names work in browsing, Git, LFS, CAD context and ZIP archives', {timeout:90000}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'gitpolar-han-'));
+  const server = await launch(directory);
+  try {
+    const setup = await request(server, '/api/setup', {method:'POST', body:{username:'admin', password:'test-only-password'}});
+    assert.equal(setup.status, 201);
+    const cookie = setup.cookie;
+    const create = name => request(server, '/api/repos', {method:'POST', cookie, body:{name}});
+    const name = '2026年机械组培训资料', encoded = encodeURIComponent(name);
+    for (const invalid of ['一'.repeat(49), '-机械', '培训/资料', '培训 资料', ['培训']]) {
+      assert.equal((await create(invalid)).status, 400);
+    }
+    const limit = '𠮷' + '件'.repeat(47);
+    assert.equal((await create(limit)).status, 201, server.logs());
+    assert.equal((await create(limit + '一')).status, 400);
+    const created = await create(name);
+    assert.equal(created.status, 201, server.logs());
+    assert.equal(created.value.name, name);
+    assert.equal((await create(name)).status, 409);
+    const api = '/api/repos/' + encoded;
+    const readme = await request(server, api + '/browse?ref=main&path=README.md', {cookie});
+    assert.equal(readme.status, 200);
+    assert.match(readme.value.file.text, /^# 2026年机械组培训资料/m);
+
+    const remote = `${server.origin}/polar-lab/${encoded}.git`;
+    const context = await request(server, '/api/repository-context/resolve', {method:'POST', cookie,
+      body:{remotes:[{name:'origin', url:remote}], path:'README.md'}});
+    assert.equal(context.status, 200);
+    assert.equal(context.value.repository.name, name);
+    assert.equal(context.value.repository.apiUrl, api);
+    assert.equal(context.value.repository.cloneUrl, remote);
+    assert.equal(context.value.document.state, 'tracked');
+
+    const issueToken = await request(server, '/api/tokens', {method:'POST', cookie, body:{name:'Test workstation'}});
+    assert.equal(issueToken.status, 201);
+    const git = gitClient('admin', issueToken.value.token);
+    const work = join(directory, name);
+    await git(['clone', remote, name], directory);
+    assert.match(await readFile(join(work, 'README.md'), 'utf8'), /^# 2026年机械组培训资料/m);
+    await configure(git, work, 'admin');
+    await git(['lfs', 'track', '*.bin'], work);
+    const asset = '图纸.bin', bytes = Buffer.from([0, 1, 2, 253, 254, 255]);
+    await writeFile(join(work, asset), bytes);
+    await git(['add', '.gitattributes', asset], work);
+    await git(['commit', '-m', '添加培训样例'], work);
+    await git(['push', 'origin', 'main'], work);
+    const oid = (await git(['rev-parse', 'HEAD'], work)).stdout.trim();
+    const archive = await fetch(server.origin + api + '/archive?ref=main', {headers:{cookie}});
+    assert.equal(archive.status, 200);
+    assert.equal(archive.headers.get('X-Gitpolar-Commit'), oid);
+    assert.equal(archive.headers.get('content-disposition'), `attachment; filename="gitpolar-${oid.slice(0,7)}.zip"; filename*=UTF-8''${encoded}-${oid.slice(0,7)}.zip`);
+    const entries = zipEntries(Buffer.from(await archive.arrayBuffer()));
+    assert.deepEqual(entries.get(name + '/' + asset), bytes);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('Office DOCX commits preserve branch history, reject concurrent edits and honor LFS and read permissions', {timeout:60000}, async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'gitpolar-office-')), server=await launch(dir);
+  try {
+    const {zipSync,strToU8}=await import('fflate');
+    const make=text=>Buffer.from(zipSync({'[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),'word/document.xml':strToU8(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`)}));
+    const one=await make('机械组初稿'),two=await make('第二版');
+    const cookie=(await request(server,'/api/setup',{method:'POST',body:{username:'editor',password:'test-only-password'}})).cookie;
+    const repo=(await request(server,'/api/repos',{method:'POST',cookie,body:{name:'机械课件'}})).value;
+    const api='/api/repos/'+encodeURIComponent(repo.name), file='教程/机械讲义.docx';
+    const head=async branch=>(await request(server,api+'/context?'+new URLSearchParams({ref:branch}),{cookie})).value.revision.oid;
+    const push=(from,bytes,extra={},session=cookie)=>fetch(server.origin+api+'/office/document?'+new URLSearchParams({path:file,branch:'main',base:from,message:'更新培训讲义',...extra}),{method:'PUT',headers:{Origin:server.origin,Cookie:session},body:bytes});
+    const read=async ref=>Buffer.from(await (await fetch(server.origin+api+'/office/document?'+new URLSearchParams({path:file,ref}),{headers:{Cookie:cookie}})).arrayBuffer());
+    const first=await head('main');
+    assert.equal((await push(first,Buffer.from('invalid'),{new:'1'})).status,422);
+    const saved=await push(first,one,{new:'1'});assert.equal(saved.status,200,await saved.clone().text());const baseline=(await saved.json()).oid;
+    assert.deepEqual(await read(baseline),one);
+    assert.equal((await push(first,two,{new:'1'})).status,409);
+    assert.equal((await request(server,api+'/branches',{method:'POST',cookie,body:{name:'review',from:baseline}})).status,201);
+    assert.equal((await request(server,api+'/file',{method:'PUT',cookie,body:{branch:'review',path:'.gitattributes',text:'*.docx filter=lfs diff=lfs merge=lfs -text\n',expectedHead:baseline}})).status,200);
+    const changed=await push(baseline,two,{branch:'review'});assert.equal(changed.status,200,await changed.clone().text());
+    assert.equal((await push(baseline,one,{branch:'review'})).status,409);
+    assert.deepEqual(await read('review'),two);assert.deepEqual(await read('main'),one);
+    assert.equal((await request(server,api+'/browse?'+new URLSearchParams({ref:'review',path:file}),{cookie})).value.file.lfs,true);
+    await request(server,'/api/users',{method:'POST',cookie,body:{username:'reader',password:'test-only-password',role:'reader'}});
+    const reader=(await request(server,'/api/login',{method:'POST',body:{username:'reader',password:'test-only-password'}})).cookie;
+    assert.equal((await push(baseline,two,{},reader)).status,403);
+    assert.equal((await push(baseline,two,{branch:baseline})).status,409);
+  }finally{await server.stop();}
 });

@@ -8,30 +8,44 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 
 from telemetry import version_frame
 
 HASH = re.compile(r'[0-9a-f]{40}')
-REPO = re.compile(r'(github|gitee)\.com/[\w.-]+/[\w.-]+')
+REPO = re.compile(r'(?:(?:github|gitee)\.com|gitpolar\.local)/[\w.-]+/[\w.-]+')
 ARM_REPO = 'gitee.com/cambridge-linker/27_Reinstall_RoboticArm'
 ARM_PROFILES = [
     {'id':'engineer-dm','family':'dm','trees':['b45fb23a37d076e0fa88924c474f21395095a2b5'],
      'project':'MDK-ARM/CtrBoard-H7_StandardRobotpp.uvprojx','target':'CtrBoard-H7_StandardRobotpp',
-     'ioc':'CtrBoard-H7_StandardRobotpp.ioc'},
+     'ioc':'CtrBoard-H7_StandardRobotpp.ioc',
+     'dmaMemory':{'Im1Chk':'0','Im2Chk':'1','RwSelD':'4','umfTarg':'1'}},
     {'id':'engineer-dji','family':'dji','trees':['911e4a64fe7aa5347eaf91bbf94a010c631459db'],
      'project':'MDK-ARM/standard_robot.uvprojx','target':'standard_robot','ioc':'standard_robot.ioc',
      'preserveSources':['Src/stm32f4xx_it.c'],
-     'extraSourceDir':'application/lift_video','extraSources':['lift_video_task.c','lift_video_engineer.c']}
+     'extraSourceDir':'application/lift_video','extraSources':['lift_video_task.c','lift_video_engineer.c'],
+     'dmaMemory':{'Im1Chk':'1','Im2Chk':'0','RwSelD':'3','umfTarg':'1'}}
 ]
 for _profile in ARM_PROFILES:
     _profile.update(repository=ARM_REPO,identityMode='srpp',usbSource='application/communication/usb_task.c',
                     editableSourceDirs=['application/mechanical_arm','application/lift_video',
                                         'components/algorithm','components/controller','components/devices'])
 
-def execute(args, cwd, timeout=900):
+# NAS 工程车目标独立跟踪站内提交，版本身份和可信工程树均与 Gitee 工程分开。
+_nas_trees = {
+    'dji':['6fc3065187c2adf9ca9a3fd900f9715db3f5cd51'],
+    'dm':['9060d594031c35558cc374c239d67a4c909c3679','d6f803c9032e6d86b5471ce40808008229e3df90']
+}
+DEFAULT_PROFILES = ARM_PROFILES + [
+    {**profile,'id':'nas-'+profile['id'],'repository':'gitpolar.local/polar-lab/engineer-firmware',
+     'trees':_nas_trees[profile['family']],'editableSourceDirs':['application','bsp','Bsp','Inc','Src','Core','components']}
+    for profile in ARM_PROFILES
+]
+
+def execute(args, cwd, timeout=900, env=None):
     run = subprocess.run([str(x) for x in args], cwd=cwd, capture_output=True, timeout=timeout,
-                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=env)
     return run.returncode, (run.stdout + run.stderr).decode(errors='replace')
 
 def git(cwd, *args):
@@ -79,19 +93,30 @@ def image_has_identity(image,marker):
 def same_origin(url, repository):
     return url.rstrip('/').removesuffix('.git').lower() == ('https://' + repository).lower()
 
-def source_objects(config, source):
+def source_objects(config, source, job_id=None):
     repository, oid, tree = (source[k] for k in ('repository','oid','tree'))
     if not REPO.fullmatch(repository) or not HASH.fullmatch(oid) or not HASH.fullmatch(tree):
         raise ValueError('Invalid source identity.')
     local = Path(config.get('checkout','')).resolve()
-    if config.get('checkout') and local.exists():
+    if not repository.startswith('gitpolar.local/') and config.get('checkout') and local.exists():
         if same_origin(git(local,'remote','get-url','origin'),repository):
             if execute(['git','-C',local,'cat-file','-e',oid+'^{commit}'],local)[0] == 0:
                 return local
     cache = Path(config['workdir']).resolve() / ('objects-' + hashlib.sha256(repository.encode()).hexdigest()[:16])
     cache.mkdir(parents=True,exist_ok=True)
     git(cache,'init','--bare','.')
-    git(cache,'fetch','--no-tags','https://'+repository+'.git',oid)
+    if repository.startswith('gitpolar.local/'):
+        # 工位仅从配对的 NAS 读取当前任务的提交，Git 凭据不落入命令行或仓库配置。
+        url = config['server'].rstrip('/')+'/api/firmware/station/source/'+str(uuid.UUID(job_id))+'/repo.git'
+        env = dict(os.environ)
+        index = int(env.get('GIT_CONFIG_COUNT','0'))
+        env.update(GIT_CONFIG_COUNT=str(index+1),GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
+        env['GIT_CONFIG_KEY_'+str(index)] = 'http.'+url+'.extraHeader'
+        env['GIT_CONFIG_VALUE_'+str(index)] = 'Authorization: Bearer '+config['_station_key']
+        code,detail = execute(['git','-C',cache,'-c','http.followRedirects=false','fetch','--no-tags',url,oid],cache,env=env)
+        if code: raise RuntimeError('读取 NAS 固件版本失败。'+detail[-500:])
+    else:
+        git(cache,'fetch','--no-tags','https://'+repository+'.git',oid)
     return cache
 
 def export_source(objects, source, dest):
@@ -118,7 +143,7 @@ def export_source(objects, source, dest):
 
 def select_profile(config, job):
     source = job['source']
-    for profile in config.get('profiles',ARM_PROFILES):
+    for profile in config.get('profiles',DEFAULT_PROFILES):
         if (profile['id'] == job['profile'] and profile['repository'] == source['repository']
                 and profile['family'] == source['family']):
             return profile
@@ -143,12 +168,15 @@ def check_tree(objects,source,profile):
 
 def stamp(root,profile,source,build_id):
     frame = version_frame(source,build_id)
+    srpp = profile.get('identityMode') == 'srpp'
+    # Keil 可压缩有初值的 RAM 数据。将只读身份帧保存在 Flash，发送时使用持久 RAM 缓冲区。
+    storage = 'static const unsigned char' if srpp else 'static unsigned char'
     content = ('/* Generated from the selected Git revision. */\n'
                '#ifndef GITPOLAR_BUILD_H\n#define GITPOLAR_BUILD_H\n'
-               '#define GITPOLAR_VERSION_LINE "' + frame[4:-2].decode('ascii') + '\\r\\n"\n'
-               'static unsigned char gitpolar_identity_frame[] = {' +
+               '#define GITPOLAR_VERSION_LINE "' + frame[4:-2].decode('ascii') + '\\r\\n"\n' +
+               storage + ' gitpolar_identity_frame[] = {' +
                ','.join('0x%02x'%b for b in frame) + '};\n#endif\n')
-    if profile.get('identityMode') != 'srpp':
+    if not srpp:
         header = within(root,profile['identityHeader'])
         header.write_text(content,encoding='ascii')
         return
@@ -156,12 +184,13 @@ def stamp(root,profile,source,build_id):
     data = usb.read_bytes()
     marker = b'        UsbSendData();'
     include = b'#include "usb_task.h"'
-    if data.count(marker) != 1 or data.count(include) != 1:
+    init = b'    MX_USB_DEVICE_Init();'
+    if any(data.count(token) != 1 for token in (marker,include,init)):
         raise ValueError('Cannot locate the registered telemetry hook in this source.')
     emit = b'''        static uint32_t gitpolar_last_report;
         uint32_t gitpolar_now = HAL_GetTick();
         if ((uint32_t)(gitpolar_now - gitpolar_last_report) >= 1000U &&
-            USB_Transmit(gitpolar_identity_frame, sizeof(gitpolar_identity_frame)) == 0U) {
+            USB_Transmit(gitpolar_tx_frame, sizeof(gitpolar_tx_frame)) == 0U) {
             gitpolar_last_report = gitpolar_now;
         } else {
             UsbSendData();
@@ -169,7 +198,10 @@ def stamp(root,profile,source,build_id):
     if b'USB_OUT_PROTO == USB_PROTO_VOFA && VofaGetEnable()' in data:
         emit = emit.replace(b'            USB_Transmit(',b'            !(USB_OUT_PROTO == USB_PROTO_VOFA && VofaGetEnable()) &&\n            USB_Transmit(')
     usb.with_name('gitpolar_build.h').write_text(content,encoding='ascii')
-    usb.write_bytes(data.replace(include,include+b'\n#include "gitpolar_build.h"').replace(marker,emit))
+    init_buffer = (b'    static unsigned char gitpolar_tx_frame[sizeof(gitpolar_identity_frame)];\n'
+                   b'    memcpy(gitpolar_tx_frame, gitpolar_identity_frame, sizeof(gitpolar_tx_frame));\n')
+    usb.write_bytes(data.replace(include,include+b'\n#include <string.h>\n#include "gitpolar_build.h"')
+                    .replace(init,init_buffer+init).replace(marker,emit))
 
 def generate(config,root,profile):
     ioc = within(root,profile['ioc'])
@@ -262,6 +294,31 @@ def register_sources(root,profile):
                 ET.SubElement(item,label).text = text
     xml.write(project,encoding='utf-8',xml_declaration=True)
 
+def configure_memory(root,profile):
+    memory = profile.get('dmaMemory')
+    if not memory:
+        return
+    project = within(root,profile['project'])
+    xml = ET.parse(project)
+    target = next((t for t in xml.findall('./Targets/Target') if t.findtext('TargetName') == profile['target']),None)
+    if target is None:
+        raise ValueError('Keil Target does not exist in this project.')
+    misc = target.find('./TargetOption/TargetArmAds/ArmAdsMisc')
+    ldads = target.find('./TargetOption/TargetArmAds/LDads')
+    changed = False
+    for key in ('Im1Chk','Im2Chk','RwSelD'):
+        node = misc.find(key) if misc is not None else None
+        if node is not None and key in memory and node.text != memory[key]:
+            node.text = memory[key]
+            changed = True
+    if ldads is not None and 'umfTarg' in memory:
+        umf = ldads.find('umfTarg')
+        if umf is not None and umf.text != memory['umfTarg']:
+            umf.text = memory['umfTarg']
+            changed = True
+    if changed:
+        xml.write(project,encoding='utf-8',xml_declaration=True)
+
 def run_keil(config,project,profile,option,log):
     keil = config.get('keil',r'D:\Keil5\UV4\UV4.exe')
     args = [keil,option,project,'-t',profile['target'],'-o',log,'-j0']
@@ -282,13 +339,14 @@ def run_build(config,job):
     root = project_root(directory,profile,job.get('generate'))
     root.mkdir(parents=True,exist_ok=False)
     source = job['source']
-    objects = source_objects(config,source)
+    objects = source_objects(config,source,job['id'])
     check_tree(objects,source,profile)
     export_source(objects,source,root)
     if job.get('generate'):
         generate(config,root,profile)
     stamp(root,profile,source,job['id'])
     register_sources(root,profile)
+    configure_memory(root,profile)
     project,axf,image = target_outputs(root,profile)
     # Rebuild 必须产生新的映像，源码库中已有的产物不能充当本次结果。
     for path in {axf,image}:

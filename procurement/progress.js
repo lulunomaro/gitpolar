@@ -1,0 +1,848 @@
+import { itemCategory } from './categories.js';
+import { formatItemMetaSummary } from './disciplines.js';
+
+export const ORDER_FLOW_STAGES = [
+  ['ordered', '已下单'],
+  ['pending_shipment', '待发货'],
+  ['shipped', '已发货'],
+  ['in_transit', '运输中'],
+  ['arrived', '到货'],
+];
+
+const ORDER_STAGE_NAMES = Object.fromEntries(ORDER_FLOW_STAGES);
+
+const thumbMemCache = new Map();
+const dimMemCache = new Map();
+const inflightThumbs = new Map();
+
+// 从旧导入零件名（如 P0400_前脸承力肋_6061 或 碳板_3mm）智能提取可读材质/厚度线索，解决旧单只显示“其他”看不出是什么零件的问题
+export function inferPartClues(item) {
+  const clues = [];
+  const name = String(item.name || '');
+  if (!item.material) {
+    if (/7075/i.test(name)) clues.push('7075铝合金');
+    else if (/6061/i.test(name)) clues.push('6061铝合金');
+    else if (/2024|5052/i.test(name)) clues.push('铝合金');
+    else if (/304|316|不锈钢/.test(name)) clues.push('不锈钢');
+    else if (/45#|45钢|钢/.test(name) && !/钢网/.test(name)) clues.push('钢件');
+    else if (/碳纤|碳板|CF/i.test(name)) clues.push('碳纤维');
+    else if (/玻纤|FR-?4/i.test(name)) clues.push('玻纤板');
+    else if (/POM|赛钢/i.test(name)) clues.push('POM赛钢');
+    else if (/(?:^|[_-])PC\d*(?:$|[_-\u4e00-\u9fa5])/i.test(name) || /聚碳酸酯|亚克力/.test(name)) clues.push('PC/工程塑料');
+    else if (/尼龙|PA12|光敏树脂|打印/.test(name)) clues.push('3D打印材料');
+    else if (/铜/.test(name) && itemCategory(item) !== 'PCB打样') clues.push('铜材');
+  }
+  const thick = !item.spec && /(?:^|[_-])(\d+(?:\.\d+)?)\s*mm(?:$|[_-])/i.exec(name);
+  if (thick) clues.push(`厚 ${thick[1]}mm`);
+  return clues;
+}
+
+export function formatDimsText(rawDims) {
+  if (!rawDims) return '';
+  const parts = String(rawDims).split(',').map(Number);
+  if (parts.length !== 3 || !parts.every(n => Number.isFinite(n) && n > 0)) return '';
+  return `${parts.map(n => Number(n.toFixed(1))).join(' × ')} mm`;
+}
+
+const clipText = (value, maxChars) => Array.from(String(value ?? '')).slice(0, maxChars).join('');
+
+function buildCategoryCardDataUri(cat, item) {
+  let bg = '#f8fafc', border = '#cbd5e1', accent = '#334155', sub = clipText(cat, 6), graphic = '';
+  if (cat === 'PCB打样') {
+    bg = '#ecfdf5'; border = '#6ee7b7'; accent = '#047857';
+    sub = clipText(String(item.meta?.layers || 'PCB制板').replace(/\s+/g, ''), 7);
+    graphic = `<rect x="26" y="16" width="116" height="64" rx="7" fill="#065f46" stroke="#047857" stroke-width="2"/>
+      <circle cx="38" cy="28" r="4.5" fill="#fbbf24"/><circle cx="130" cy="28" r="4.5" fill="#fbbf24"/>
+      <circle cx="38" cy="68" r="4.5" fill="#fbbf24"/><circle cx="130" cy="68" r="4.5" fill="#fbbf24"/>
+      <path d="M46 34h30l12 12h30M46 58h22l14-12h26" fill="none" stroke="#34d399" stroke-width="2.6" stroke-linecap="round"/>
+      <rect x="74" y="38" width="20" height="18" rx="2" fill="#0f172a" stroke="#6ee7b7" stroke-width="1.5"/>`;
+  } else if (cat === '电子元器件') {
+    bg = '#f5f3ff'; border = '#c4b5fd'; accent = '#5b21b6';
+    sub = clipText(item.meta?.package || item.meta?.lcscCode || '电子元件', 9);
+    graphic = `<g stroke="#64748b" stroke-width="2.4" stroke-linecap="round">
+      <path d="M64 14v10M78 14v10M92 14v10M106 14v10M64 72v10M78 72v10M92 72v10M106 72v10"/>
+      <path d="M44 32h12M44 44h12M44 56h12M44 64h12M114 32h12M114 44h12M114 56h12M114 64h12"/>
+    </g>
+    <rect x="55" y="22" width="60" height="50" rx="5" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+    <circle cx="66" cy="33" r="3.2" fill="#a78bfa"/>
+    <path d="M66 52h36M66 60h24" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>`;
+  } else if (item.drawingFileId || ['碳纤维', '玻璃纤维', '板材', '铝方管'].includes(cat)) {
+    bg = '#eff6ff'; border = '#93c5fd'; accent = '#1d4ed8';
+    sub = item.drawingFileId ? 'DWG图纸' : clipText(cat, 6);
+    graphic = `<rect x="26" y="16" width="116" height="64" rx="5" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+      <circle cx="42" cy="30" r="4.5" fill="none" stroke="#2563eb" stroke-width="2"/>
+      <circle cx="126" cy="30" r="4.5" fill="none" stroke="#2563eb" stroke-width="2"/>
+      <circle cx="42" cy="66" r="4.5" fill="none" stroke="#2563eb" stroke-width="2"/>
+      <circle cx="126" cy="66" r="4.5" fill="none" stroke="#2563eb" stroke-width="2"/>
+      <rect x="64" y="36" width="40" height="24" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.6"/>`;
+  } else if (cat === '开发板与模块') {
+    bg = '#fffbeb'; border = '#fcd34d'; accent = '#b45309';
+    sub = '板卡模块';
+    graphic = `<rect x="26" y="18" width="116" height="60" rx="6" fill="#1e3a8a" stroke="#1d4ed8" stroke-width="2"/>
+      <rect x="20" y="36" width="14" height="22" rx="2" fill="#94a3b8" stroke="#475569" stroke-width="1.5"/>
+      <rect x="68" y="30" width="34" height="32" rx="3" fill="#0f172a" stroke="#60a5fa" stroke-width="1.6"/>
+      <path d="M44 24h78M44 72h78" stroke="#fbbf24" stroke-width="3" stroke-dasharray="4 5"/>`;
+  } else if (cat === '线材') {
+    bg = '#f0fdfa'; border = '#5eead4'; accent = '#0f766e';
+    sub = '线束接插';
+    graphic = `<path d="M36 62 C64 20, 104 74, 132 32" fill="none" stroke="#0d9488" stroke-width="5" stroke-linecap="round"/>
+      <path d="M36 68 C64 26, 104 80, 132 38" fill="none" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+      <rect x="22" y="54" width="18" height="20" rx="3" fill="#334155"/><rect x="128" y="24" width="18" height="20" rx="3" fill="#334155"/>`;
+  } else if (cat === '宣传物料') {
+    bg = '#fdf2f8'; border = '#f9a8d4'; accent = '#be185d';
+    sub = '宣运物料';
+    graphic = `<rect x="44" y="14" width="80" height="58" rx="5" fill="#ffffff" stroke="#db2777" stroke-width="2"/>
+      <rect x="54" y="24" width="60" height="20" rx="3" fill="#fce7f3"/>
+      <path d="M54 54h42M54 62h28" stroke="#db2777" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M66 72l-8 12M102 72l8 12M52 84h64" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>`;
+  } else if (cat === '3D打印') {
+    bg = '#eef2ff'; border = '#a5b4fc'; accent = '#4338ca';
+    sub = '3D打印件';
+    graphic = `<polygon points="84,16 126,36 126,68 84,84 42,68 42,36" fill="#e0e7ff" stroke="#4f46e5" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M42 36l42 18 42-18M84 54v30" fill="none" stroke="#4f46e5" stroke-width="2"/>`;
+  } else {
+    graphic = `<polygon points="84,16 120,35 120,67 84,84 48,67 48,35" fill="#e2e8f0" stroke="#475569" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="84" cy="50" r="13" fill="#ffffff" stroke="#475569" stroke-width="2.2"/>`;
+  }
+  const safeSub = String(sub).replace(/[&<>"]/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="168" height="120" viewBox="0 0 168 120">
+    <rect width="168" height="120" rx="8" fill="${bg}"/>
+    ${graphic}
+    <rect x="14" y="92" width="140" height="20" rx="10" fill="#ffffff" stroke="${border}" stroke-width="1.2"/>
+    <text x="84" y="106" text-anchor="middle" fill="${accent}" font-family="Microsoft YaHei UI,Segoe UI,sans-serif" font-size="12.5" font-weight="700">${safeSub}</text>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const stepPlaceholderUri = (() => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="168" height="120" viewBox="0 0 168 120">
+    <rect width="168" height="120" rx="8" fill="#f2f4f7"/>
+    <polygon points="84,18 128,40 128,78 84,98 40,78 40,40" fill="#dce3ec" stroke="#475569" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M40 40l44 20 44-20M84 60v38" fill="none" stroke="#475569" stroke-width="2"/>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+})();
+
+// 渲染列表中每一行统一的截图预览框（STEP 真实三维 CAD 截图 / 入库实拍图 / 电子与物料规格预览图）
+export function renderVisualThumb(item, { esc, actionAttr = '', parentReq = null } = {}) {
+  const cat = itemCategory(item);
+  const tagOpen = actionAttr ? `<button type="button"` : `<div`;
+  const tagClose = actionAttr ? `</button>` : `</div>`;
+
+  if (item.fileId) {
+    const serverHasThumb = item.hasThumb || parentReq?.fileMeta?.[item.fileId]?.hasThumb;
+    const cachedUrl = thumbMemCache.get(item.fileId) || (serverHasThumb ? `/api/procurement/files/${encodeURIComponent(item.fileId)}/thumb` : '');
+    const inner = cachedUrl
+      ? `<img src="${esc(cachedUrl)}" alt="${esc(item.name)} 三维预览" loading="lazy">`
+      : `<img data-step-thumb="${esc(item.fileId)}" alt="${esc(item.name)} 三维预览" hidden><img class="pc-thumb-placeholder" src="${esc(stepPlaceholderUri)}" alt="">`;
+    return `${tagOpen} class="pc-visual-thumb is-step" ${actionAttr} title="点击在右侧预览 3D 模型">${inner}<span class="pc-thumb-corner">3D</span>${tagClose}`;
+  }
+
+  const itemImages = Array.isArray(item.images) ? item.images : [];
+  const firstImageId = itemImages[0]?.id || item.imageFileIds?.[0] || item.coverImageId || '';
+  if (firstImageId) {
+    const countLabel = itemImages.length > 1 ? `${itemImages.length}图` : '附图';
+    return `${tagOpen} class="pc-visual-thumb is-photo" ${actionAttr} title="点击在右侧查看参考图片">
+      <img src="/api/procurement/files/${encodeURIComponent(firstImageId)}" alt="${esc(item.name)} 参考图片" loading="lazy">
+      <span class="pc-thumb-corner">${esc(countLabel)}</span>
+    ${tagClose}`;
+  }
+
+  const receiptObj = parentReq?.itemReceipts?.[item.id];
+  const receiptId = item.receiptId || receiptObj?.receiptId;
+  const hasPhoto = item.hasReceiptPhoto ?? receiptObj?.hasPhoto ?? false;
+  if (receiptId && hasPhoto) {
+    return `${tagOpen} class="pc-visual-thumb is-photo" ${actionAttr}>
+      <img src="/api/warehouse/receipts/${encodeURIComponent(receiptId)}/photo" alt="${esc(item.name)} 入库照片" loading="lazy">
+      <span class="pc-thumb-corner">实拍</span>
+    ${tagClose}`;
+  }
+
+  const cardUri = buildCategoryCardDataUri(cat, item);
+  return `${tagOpen} class="pc-visual-thumb is-card" ${actionAttr}>
+    <img src="${esc(cardUri)}" alt="${esc(item.name)} 预览图" loading="lazy">
+  ${tagClose}`;
+}
+
+// 渲染申请批次行的首件截图预览框（与右侧自动选中的首个 STEP 或附图严格一致）
+export function renderBatchThumb(row, { esc }) {
+  const previews = row.previewItems || [];
+  const stepPreview = row.coverStep || previews.find(p => p.fileId);
+  if (stepPreview) {
+    const cachedUrl = thumbMemCache.get(stepPreview.fileId) || (stepPreview.hasThumb ? `/api/procurement/files/${encodeURIComponent(stepPreview.fileId)}/thumb` : '');
+    const inner = cachedUrl
+      ? `<img src="${esc(cachedUrl)}" alt="${esc(stepPreview.name)} 三维预览" loading="lazy">`
+      : `<img data-step-thumb="${esc(stepPreview.fileId)}" alt="${esc(stepPreview.name)} 三维预览" hidden><img class="pc-thumb-placeholder" src="${esc(stepPlaceholderUri)}" alt="">`;
+    return `<div class="pc-visual-thumb is-step"><span class="pc-thumb-corner">${esc(row.itemCount)}项</span>${inner}</div>`;
+  }
+  const coverImageId = row.coverImage?.id || previews.find(p => p.coverImageId)?.coverImageId || row.images?.[0]?.id || '';
+  if (coverImageId) {
+    return `<div class="pc-visual-thumb is-photo"><img src="/api/procurement/files/${encodeURIComponent(coverImageId)}" alt="${esc(row.title || '采购附图')}" loading="lazy"><span class="pc-thumb-corner">${esc(row.itemCount)}项</span></div>`;
+  }
+  const first = previews[0] || { category: '其他', name: row.title || '采购批次' };
+  const cardUri = buildCategoryCardDataUri(itemCategory(first), first);
+  return `<div class="pc-visual-thumb is-card"><img src="${esc(cardUri)}" alt="" loading="lazy"><span class="pc-thumb-corner">${esc(row.itemCount)}项</span></div>`;
+}
+
+// 渲染条目核心身份区（名称 + 材质/尺寸/螺纹孔数/规格摘要），让列表一行即可看清是什么零件/物料
+export function renderItemSummaryBlock(item, { esc, badge, titleHtml, parentReq = null, stepDownloadUrl = '', dwgDownloadUrl = '' }) {
+  const cat = itemCategory(item);
+  const threadsCount = Array.isArray(item.threads) ? item.threads.length : Number(item.threadsCount || 0);
+  const threadSummary = Array.isArray(item.threads) && item.threads.length
+    ? summarizeThreads(item.threads)
+    : threadsCount > 0 ? `${threadsCount} 处攻丝` : '';
+  const dims = formatDimsText(dimMemCache.get(item.fileId) || item.fileDimensions || parentReq?.fileMeta?.[item.fileId]?.dimensions);
+  const clues = inferPartClues(item);
+  const metaLine = formatItemMetaSummary(item);
+
+  const tags = [];
+  tags.push(`<span class="pc-category-label" data-category="${esc(cat)}">${esc(cat)}</span>`);
+  if (item.vendor) tags.push(badge(item.vendor, 'blue'));
+  if (item.material) tags.push(badge(item.material));
+  else if (clues.length) clues.forEach(c => tags.push(badge(c)));
+  if (item.process && item.process !== cat) tags.push(`<span class="pc-inline-kv">${esc(item.process)}</span>`);
+  if (threadSummary) tags.push(badge(`螺纹 ${threadSummary}`, 'green'));
+  if (dims) {
+    tags.push(`<span class="pc-dims-pill" data-dims-for="${esc(item.fileId || '')}">${esc(dims)}</span>`);
+  } else if (item.fileId) {
+    tags.push(`<span class="pc-dims-pill" data-dims-for="${esc(item.fileId)}" hidden></span>`);
+  }
+  if (stepDownloadUrl) tags.push(`<a class="badge blue pc-badge-link" href="${esc(stepDownloadUrl)}" download>下载 STEP</a>`);
+  if (dwgDownloadUrl) tags.push(`<a class="badge blue pc-badge-link" href="${esc(dwgDownloadUrl)}" download>下载 DWG</a>`);
+  else if (item.drawingFileId) tags.push(badge('含DWG', 'blue'));
+  if (item.archiveFileId) tags.push(badge('含Gerber.zip', 'green'));
+  const imgCount = Array.isArray(item.images) ? item.images.length : (Array.isArray(item.imageFileIds) ? item.imageFileIds.length : 0);
+  if (imgCount > 0) tags.push(badge(imgCount > 1 ? `附图 ${imgCount} 张` : '含附图', 'purple'));
+
+  const cleanSpec = String(item.spec || '').split('\n').filter(l => !l.startsWith('孔备注[')).join(' · ').trim();
+  const detailText = cleanSpec || (metaLine && !cleanSpec.includes(metaLine) ? metaLine : '');
+
+  return `<div class="pc-item-rich">
+    <div class="pc-item-head">${titleHtml}</div>
+    <div class="pc-item-tags">${tags.join('')}</div>
+    ${detailText ? `<div class="pc-item-spec">${esc(detailText.slice(0, 140))}${detailText.length > 140 ? '…' : ''}</div>` : ''}
+  </div>`;
+}
+
+function summarizeThreads(threads) {
+  const counts = new Map();
+  for (const t of threads) {
+    if (t.kind === 'plain' || !t.thread) continue;
+    counts.set(t.thread, (counts.get(t.thread) || 0) + 1);
+  }
+  if (!counts.size) return `${threads.length} 处`;
+  return [...counts.entries()].map(([spec, n]) => `${spec}×${n}`).join(', ');
+}
+
+function shortDate(iso) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '';
+  const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function summarizeStockActors(row) {
+  if (!row) return [];
+  if (Array.isArray(row.stockActors) && row.stockActors.length) return row.stockActors.filter(Boolean);
+  if (row.itemReceipts && typeof row.itemReceipts === 'object') {
+    const ordered = Object.values(row.itemReceipts)
+      .filter(r => r?.receivedBy)
+      .sort((a, b) => String(a.receivedAt || '').localeCompare(String(b.receivedAt || '')));
+    if (ordered.length) return [...new Set(ordered.map(r => r.receivedBy))];
+  }
+  if (Array.isArray(row.events)) {
+    const stockedEvents = row.events.filter(e => (e.action === 'stockItem' || e.action === 'stock') && e.actorName);
+    if (stockedEvents.length) return [...new Set(stockedEvents.map(e => e.actorName))];
+  }
+  return [];
+}
+
+function formatStockActors(actors) {
+  if (!actors?.length) return '';
+  if (actors.length <= 3) return actors.join('、');
+  return `${actors.slice(0, 3).join('、')} 等 ${actors.length} 人`;
+}
+
+// 计算单件（每个件）的精确进度追踪状态：当前卡在哪个节点、谁审批、是否已入库及入库凭证照片
+export function describeItemProgress(item, parentReq = null) {
+  const state = parentReq?.state || item.state || 'draft';
+  const leads = (parentReq?.leads || item.leads || []).filter(Boolean);
+  const leadText = leads.length ? leads.join('、') : '待指定组长';
+  const chiefText = parentReq?.chiefName || item.chiefName || '采购负责人';
+
+  if (item.returnReason) {
+    const revState = item.returnRevisionState;
+    const revMap = {
+      draft: '草稿修改中',
+      rejected: '待申请人修改重提',
+      submitted: '重提待组长审',
+      approved: '重提待采购审',
+      ordered: '重提待入库',
+      received: '重提已到货',
+      stocked: '重提件已入库',
+    };
+    const stageIdx = item.returnSourceState === 'ordered' ? 3 : item.returnSourceState === 'approved' ? 2 : 1;
+    const actorPrefix = item.returnActorName ? `${item.returnActorName} 退回：` : '原因：';
+    return {
+      tone: 'red',
+      stepIndex: stageIdx,
+      headline: '单件已单独退回',
+      approver: `${actorPrefix}${item.returnReason}`,
+      warehouse: item.returnRevisionId ? `修订单：${revMap[revState] || revState || '待处理'}` : '待申请人修改重提',
+      revisionId: item.returnRevisionId || null,
+      receiptId: null,
+    };
+  }
+
+  if (item.quoteState === 'returned') {
+    const revState = item.revisionState;
+    const revMap = { draft: '草稿修改中', rejected: '待申请人修改重提', submitted: '重提待组长审', approved: '重提待采购审', ordered: '重提待入库', received: '重提已到货', stocked: '重提件已入库' };
+    return {
+      tone: 'amber',
+      stepIndex: 2,
+      headline: '单件已打回换图',
+      approver: item.quoteReason ? `原因：${item.quoteReason}` : '采购打回修改图纸',
+      warehouse: item.revisionId ? `修复单：${revMap[revState] || revState}` : '待发起修复重提',
+      revisionId: item.revisionId || null,
+      receiptId: null,
+    };
+  }
+
+  if (state === 'draft') {
+    return {
+      tone: 'muted',
+      stepIndex: 0,
+      headline: '草稿待提交',
+      approver: `提交后转组长：${leadText}`,
+      warehouse: '未入库',
+      receiptId: null,
+    };
+  }
+
+  if (state === 'rejected') {
+    const lastAct = parentReq?.lastEventAction || item.lastEventAction;
+    const retFrom = parentReq?.returnedFrom || null;
+    const byItemReturn = lastAct === 'item_return' || Boolean(retFrom);
+    const byOrder = lastAct === 'orderReject' || retFrom?.sourceState === 'ordered';
+    const byChief = lastAct === 'chiefReject' || retFrom?.sourceState === 'approved';
+    const actorName = parentReq?.lastEventActor || retFrom?.actorName || item.lastEventActor || '';
+    const actor = actorName ? `（${actorName}）` : '';
+    return {
+      tone: 'red',
+      stepIndex: byOrder ? 3 : byChief ? 2 : 1,
+      stageKey: byOrder ? 'unplaced' : null,
+      headline: byItemReturn ? '单件退回待修订' : byOrder ? '未下单已退回' : byChief ? '采购审批退回' : '组长初审退回',
+      approver: `退回人${actor} · 待申请人修改重提`,
+      warehouse: '未入库',
+      receiptId: null,
+    };
+  }
+
+  if (state === 'submitted') {
+    return {
+      tone: 'amber',
+      stepIndex: 1,
+      headline: '审批中 · 组长初审',
+      approver: `当前审批：${leadText}（本组组长）`,
+      warehouse: '未入库（审批通过后排产/采购）',
+      receiptId: null,
+    };
+  }
+
+  if (state === 'approved') {
+    let headline = '审批中 · 采购审批';
+    let approver = `当前审批：${chiefText}（采购总负责人）`;
+    if (item.quoteState === 'pending' || item.quoteState === 'issue') {
+      headline = item.quoteState === 'issue' ? '采购核价异常待处理' : '采购询价中 · 铨洲核价';
+      approver = `经办：${chiefText}${item.quoteReason ? ' · ' + item.quoteReason : ''}`;
+    } else if (item.quoteState === 'pass' || item.quoteState === 'quoted') {
+      const yuan = item.quotePriceCents ? `¥${(item.quotePriceCents / 100).toFixed(2)}` : '已报价';
+      headline = `已核价(${yuan}) · 待采购放行`;
+      approver = `当前审批：${chiefText}`;
+    }
+    return {
+      tone: 'amber',
+      stepIndex: 2,
+      headline,
+      approver,
+      warehouse: '未入库（采购放行后进入待入库）',
+      receiptId: null,
+    };
+  }
+
+  // ordered / received / stocked：审批已全部通过，结合菜鸟物流阶段与入库凭证展示完整总流程
+  const itemLog = parentReq?.itemLogistics?.[item.id] || item.itemLogistics || null;
+  const pickups = itemLog?.pickups || [];
+  const receipt = parentReq?.itemReceipts?.[item.id] || (item.receiptId ? {
+    receiptId: item.receiptId,
+    receivedAt: item.receivedAt,
+    receivedBy: item.receivedBy,
+    stockLocation: item.stockLocation,
+    hasPhoto: item.hasReceiptPhoto,
+  } : null);
+  if (receipt?.receiptId) {
+    const loc = receipt.stockLocation ? ` · 库位 ${receipt.stockLocation}` : '';
+    const when = shortDate(receipt.receivedAt);
+    const who = receipt.receivedBy ? `入库人：${receipt.receivedBy}` : '已验收';
+    return {
+      tone: 'green',
+      stepIndex: 9,
+      headline: '✓ 已拍照入库',
+      approver: '审批、到货与入库均已完成',
+      warehouse: `${who}${when ? ' · ' + when : ''}${loc}`,
+      pickups: [],
+      receiptId: receipt.receiptId,
+      hasPhoto: receipt.hasPhoto ?? true,
+    };
+  }
+
+  const stageKey = itemLog?.stage || (state === 'received' ? 'arrived' : 'unplaced');
+  if (stageKey === 'unplaced') {
+    return {
+      tone: 'amber',
+      stepIndex: 3,
+      stageKey: 'unplaced',
+      headline: itemLog?.unassigned ? '未下单 · 待关联包裹' : '未下单',
+      approver: '采购审批已通过 · 待下单（若厂家不做可退回）',
+      warehouse: '尚未下单 · 下单到货后拍照验收',
+      pickups: [],
+      receiptId: null,
+    };
+  }
+  const stageIdx = Math.max(0, ORDER_FLOW_STAGES.findIndex(([k]) => k === stageKey));
+  const stageLabel = ORDER_STAGE_NAMES[stageKey] || '已下单';
+  const headline = stageKey === 'arrived'
+    ? (itemLog?.partial ? `部分到货 (${itemLog.arrivedCount}/${itemLog.parcelCount})` : '到货 · 待取件入库')
+    : stageLabel;
+  const tone = stageKey === 'arrived' ? 'green' : stageKey === 'pending_shipment' ? 'amber' : 'blue';
+  const carrierLine = [itemLog?.carrier, itemLog?.trackingNumber].filter(Boolean).join(' ');
+  const approver = carrierLine
+    ? `${carrierLine}${itemLog?.lastEvent ? ' · ' + itemLog.lastEvent.slice(0, 42) : ''}`
+    : (itemLog?.lastEvent ? itemLog.lastEvent.slice(0, 48) : '采购审批已通过 · 订单跟进中');
+  const warehouse = stageKey === 'arrived'
+    ? (pickups.length ? '快件已到驿站 · 凭取件码领件后拍照入库' : '已到货 · 请前往「入库管理」拍照验收')
+    : '尚未入库 · 到货后拍照验收';
+
+  return {
+    tone,
+    stepIndex: 3 + stageIdx,
+    stageKey,
+    headline,
+    approver,
+    warehouse,
+    pickups,
+    receiptId: null,
+  };
+}
+
+function renderPickupPills(pickups, esc) {
+  if (!pickups?.length) return '';
+  return `<div class="pc-pickup-inline-list">${pickups.map(p => {
+    const station = p.pickupStation ? `<span class="pc-pickup-station-mini">${esc(p.pickupStation)}</span>` : '';
+    if (!p.pickupCode) return station ? `<div class="pc-pickup-inline">${station}</div>` : '';
+    return `<div class="pc-pickup-inline">
+      <span class="pc-pickup-pill">取件码 <b>${esc(p.pickupCode)}</b></span>
+      ${station}
+      <button type="button" class="pc-copy-mini" data-copy-code="${esc(p.pickupCode)}" title="复制取件码">复制</button>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+// 渲染单件进度追踪单元（含九节点总流程轨迹 + 发货状态 + 取件码 + 入库凭证照片）
+export function renderItemProgressCell(item, parentReq, { esc }) {
+  const info = describeItemProgress(item, parentReq);
+  const step3Label = info.stageKey === 'unplaced' ? '未下单' : '已下单';
+  const nodeLabels = ['提单', '组长审', '采购审', step3Label, '待发货', '已发货', '运输中', '到货', '入库'];
+  const dots = nodeLabels.map((lbl, idx) => {
+    const cls = info.stepIndex > idx ? 'done'
+      : info.stepIndex === idx ? (info.tone === 'red' ? 'rejected' : 'current')
+      : '';
+    return `<span class="pc-track-node ${cls}" title="${lbl}"><i></i><small>${lbl}</small></span>`;
+  }).join('');
+
+  const extraLink = info.receiptId && info.hasPhoto !== false
+    ? `<a class="pc-proof-link" href="/api/warehouse/receipts/${encodeURIComponent(info.receiptId)}/photo" target="_blank" rel="noopener">查看入库照片</a>`
+    : info.stepIndex >= 3 && info.stepIndex <= 8
+      ? `<a class="pc-proof-link" href="/warehouse/#pending">去拍照入库 ›</a>`
+      : info.revisionId
+        ? `<a class="pc-proof-link" href="#request/${encodeURIComponent(info.revisionId)}">查看修复单 ›</a>`
+        : '';
+
+  return `<div class="pc-item-progress" data-tone="${info.tone}">
+    <div class="pc-track-Headline"><span class="badge ${info.tone}">${esc(info.headline)}</span>${extraLink}</div>
+    ${renderPickupPills(info.pickups, esc)}
+    <div class="pc-mini-track pc-mini-track-full" aria-hidden="true">${dots}</div>
+    <div class="pc-track-meta">${esc(info.approver)}</div>
+    <div class="pc-track-stock">${esc(info.warehouse)}</div>
+  </div>`;
+}
+
+// 渲染整批申请（每批件）的进度追踪摘要（用于工作台批次列表、我的待办与汇总表）
+export function renderBatchProgressCell(row, { esc }) {
+  const active = Number(row.activeItemCount ?? row.itemCount ?? 0);
+  const stocked = Number(row.stockedItemCount ?? 0);
+  const returnedCount = Number(row.returnedItemCount ?? 0);
+  const leads = (row.leads || []).filter(Boolean).join('、') || '待指定组长';
+  const chief = row.chiefName || '采购负责人';
+  const actorsText = formatStockActors(summarizeStockActors(row));
+  const lastStockWhen = shortDate(row.lastStockedAt);
+  const log = row.logistics || null;
+
+  const returnedSuffix = returnedCount > 0 ? ` · 已单独退回 ${returnedCount} 项` : '';
+  let badgeText = '草稿', tone = '', stageDetail = '待申请人提交', stockDetail = `有效 ${active} 项${returnedSuffix} · 未入库`, shippingTrack = '', pickupHtml = '';
+  if (row.state === 'submitted') {
+    badgeText = '审批中 · 待组长审';
+    tone = 'amber';
+    stageDetail = `当前审批：${leads}（${row.teamName}组长）`;
+  } else if (row.state === 'approved') {
+    badgeText = row.quotePendingCount ? `铨洲询价中 (${row.quotePendingCount}件)` : '审批中 · 待采购审';
+    tone = 'amber';
+    stageDetail = `当前审批：${chief}（采购总负责人）`;
+  } else if (row.state === 'rejected') {
+    badgeText = row.lastEventAction === 'item_return' || row.returnedFrom
+      ? '单件退回待修订'
+      : row.lastEventAction === 'orderReject'
+        ? '未下单已退回'
+        : row.lastEventAction === 'chiefReject'
+          ? '采购已退回'
+          : '组长已退回';
+    tone = 'red';
+    stageDetail = `${row.lastEventActor ? row.lastEventActor + '退回' : '需修改重提'}${row.lastEventNote ? '：' + row.lastEventNote.slice(0, 36) : ''}`;
+  } else if (row.state === 'ordered' || row.state === 'received') {
+    const stKey = log?.stage || (row.state === 'received' ? 'arrived' : 'unplaced');
+    if (stKey === 'unplaced') {
+      badgeText = stocked > 0 ? `未下单 · 入库 ${stocked}/${active}` : '未下单';
+      tone = 'amber';
+      stageDetail = stocked > 0 && actorsText ? `已入库人：${actorsText}` : '采购已审批 · 待下单（厂家不做可退回）';
+      stockDetail = `已拍照入库 ${stocked} / ${active} 项`;
+      shippingTrack = `<div class="pc-mini-track" aria-label="发货阶段"><span class="pc-track-node current"><i></i><small>未下单</small></span>${ORDER_FLOW_STAGES.map(([, lbl]) => `<span class="pc-track-node"><i></i><small>${lbl}</small></span>`).join('')}</div>`;
+    } else {
+      const stLabel = ORDER_STAGE_NAMES[stKey] || '已下单';
+      const stIdx = Math.max(0, ORDER_FLOW_STAGES.findIndex(([k]) => k === stKey));
+      if (stKey === 'arrived') {
+        badgeText = log?.partial ? `部分到货 (${log.arrivedParcelCount}/${log.parcelCount}包)` : '到货 · 待取件入库';
+        tone = 'green';
+      } else {
+        badgeText = log?.partial ? `${stLabel}（共${log.parcelCount}包）` : stLabel;
+        tone = stKey === 'pending_shipment' ? 'amber' : 'blue';
+      }
+      if (stocked > 0) badgeText += ` · 入库 ${stocked}/${active}`;
+      stageDetail = log?.parcelCount
+        ? `包裹进度：已到货 ${log.arrivedParcelCount}/${log.parcelCount} 包${stocked > 0 && actorsText ? ` · 已入库人：${actorsText}` : ''}`
+        : (stocked > 0 && actorsText ? `已入库人：${actorsText}` : '采购已下单 · 待同步快递包裹');
+      stockDetail = `已拍照入库 ${stocked} / ${active} 项`;
+      shippingTrack = `<div class="pc-mini-track" aria-label="发货阶段">${ORDER_FLOW_STAGES.map(([, lbl], idx) => {
+        const cls = idx < stIdx ? 'done' : idx === stIdx ? 'current' : '';
+        return `<span class="pc-track-node ${cls}"><i></i><small>${lbl}</small></span>`;
+      }).join('')}</div>`;
+      pickupHtml = renderPickupPills(log?.pickupList || [], esc);
+    }
+  } else if (row.state === 'stocked') {
+    badgeText = `✓ 已全部入库 (${stocked}/${active})`;
+    tone = 'green';
+    stageDetail = actorsText ? `入库人：${actorsText}` : '全流程已完成';
+    stockDetail = `全部 ${active} 项均已拍照入库${lastStockWhen ? ' · ' + lastStockWhen : ''}`;
+  }
+
+  const showBar = ['ordered', 'received', 'stocked'].includes(row.state) && active > 0;
+  return `<div class="pc-batch-progress">
+    <div class="pc-track-Headline"><span class="badge ${tone}">${esc(badgeText)}</span></div>
+    ${pickupHtml}
+    ${shippingTrack}
+    <div class="pc-track-meta">${esc(stageDetail)}</div>
+    <div class="pc-track-stock">${esc(stockDetail)}</div>
+    ${showBar ? `<progress class="pc-stock-bar" value="${stocked}" max="${Math.max(1, active)}"></progress>` : ''}
+  </div>`;
+}
+
+// 渲染申请详情页顶部的五步全链路总流程看板（含订单发货五态子流程与到货取件码高亮横幅）
+export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
+  const active = Number(row.activeItemCount ?? row.items?.length ?? 0);
+  const stocked = Number(row.stockedItemCount ?? row.items?.filter(it => it.receiptId).length ?? 0);
+  const returned = Number(row.returnedItemCount ?? row.items?.filter(it => it.quoteState === 'returned' || it.returnReason).length ?? 0);
+  const leads = (row.leads || []).filter(Boolean).join('、') || '待管理员指定';
+  const chief = row.chiefName || meta?.chief?.name || '待管理员指定';
+  const actorsText = formatStockActors(summarizeStockActors(row));
+  const log = row.logistics || null;
+
+  const events = row.events || [];
+  const lastSubmit = [...events].reverse().find(e => ['submit', 'resubmit'].includes(e.action));
+  const lastWithdraw = row.state === 'draft' ? [...events].reverse().find(e => e.action === 'withdraw') : null;
+  const lastLeadApprove = [...events].reverse().find(e => e.action === 'approve');
+  const lastChiefApprove = [...events].reverse().find(e => ['chiefApprove', 'order'].includes(e.action));
+  const lastStockEvent = [...events].reverse().find(e => ['stock', 'stockItem'].includes(e.action));
+  const lastStockWhen = shortDate(row.lastStockedAt || lastStockEvent?.createdAt);
+  const lastReject = row.state === 'rejected' ? [...events].reverse().find(e => ['reject', 'chiefReject', 'orderReject', 'item_return'].includes(e.action)) : null;
+
+  const st = row.state;
+  const isOrderReject = st === 'rejected' && (lastReject?.action === 'orderReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'ordered'));
+  const isChiefReject = st === 'rejected' && (lastReject?.action === 'chiefReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'approved'));
+  const inOrderPhase = ['ordered', 'received', 'stocked'].includes(st);
+  const logStage = log?.stage || (st === 'stocked' || st === 'received' ? 'arrived' : 'unplaced');
+  const logStageIdx = inOrderPhase ? ORDER_FLOW_STAGES.findIndex(([k]) => k === logStage) : -1;
+  const allArrived = st === 'stocked' || st === 'received' || (inOrderPhase && logStage === 'arrived' && !log?.partial && (log?.parcelCount > 0));
+
+  const s1 = st === 'draft' ? 'current' : 'done';
+  const s2 = st === 'draft' ? 'pending'
+    : st === 'submitted' ? 'current'
+    : (st === 'rejected' && !isChiefReject && !isOrderReject) ? 'rejected'
+    : 'done';
+  const s3 = ['draft', 'submitted'].includes(st) || (st === 'rejected' && !isChiefReject && !isOrderReject) ? 'pending'
+    : st === 'approved' ? 'current'
+    : isChiefReject ? 'rejected'
+    : 'done';
+  const s4 = isOrderReject ? 'rejected'
+    : !inOrderPhase ? 'pending'
+    : allArrived ? 'done'
+    : 'current';
+  const s5 = st === 'stocked' ? 'done'
+    : inOrderPhase && (stocked > 0 || logStage === 'arrived') ? 'current'
+    : 'pending';
+
+  const pickupCount = log?.pickupList?.filter(p => p.pickupCode).length || 0;
+  const step4Title = isOrderReject
+    ? '未下单退回修改'
+    : !inOrderPhase
+      ? '订单与菜鸟物流'
+      : st === 'stocked'
+        ? '包裹已全部到货'
+        : logStage === 'unplaced'
+          ? '物流 · 未下单'
+          : logStage === 'arrived'
+            ? (log?.partial ? `部分到货 (${log.arrivedParcelCount}/${log.parcelCount})` : `已到货${pickupCount ? ' · 含取件码' : ''}`)
+            : `物流 · ${ORDER_STAGE_NAMES[logStage] || '已下单'}`;
+  const step4Detail = isOrderReject
+    ? `退回人：${lastReject?.actorName || '负责人/组长'}`
+    : !inOrderPhase
+      ? '未下单 → 已下单 → 待发货 → 已发货 → 运输中 → 到货'
+      : logStage === 'unplaced'
+        ? '采购审批已放行 · 尚未生成订单或快递'
+        : log?.parcelCount
+          ? `共 ${log.parcelCount} 个包裹 · 到货 ${log.arrivedParcelCount} 包`
+          : (row.trackingNumber ? `运单：${row.trackingNumber}` : '采购审批已放行 · 可同步菜鸟包裹');
+  const step4Sub = isOrderReject
+    ? `${lastReject?.actorName ? lastReject.actorName + ' 退回：' : ''}${lastReject?.note || '厂家不给做或需修改，请编辑后重新提交'}`
+    : !inOrderPhase
+      ? '对接菜鸟驿站 MCP 自动追踪取件码'
+      : logStage === 'unplaced'
+        ? '下单后自动同步；若厂家不做组长或负责人可退回'
+        : pickupCount
+          ? `取件码：${log.pickupList.map(p => p.pickupCode).filter(Boolean).join('、')}`
+          : (ORDER_FLOW_STAGES.map(([, l]) => l).join(' → '));
+
+  const steps = [
+    {
+      num: '1', state: s1,
+      title: st === 'draft' ? (lastWithdraw ? '已主动撤回 · 修改中' : '组员草稿编辑中') : '组员已提单',
+      detail: `${row.applicantName} · ${row.teamName || '待匹配组'}`,
+      sub: st === 'draft' && lastWithdraw
+        ? `撤回于 ${shortDate(lastWithdraw.createdAt)} · 修改后可重新提交`
+        : (lastSubmit ? `提单于 ${shortDate(lastSubmit.createdAt)}` : '待提交组长初审'),
+    },
+    {
+      num: '2', state: s2,
+      title: s2 === 'current' ? '审批中 · 组长初审' : s2 === 'rejected' ? '组长退回修改' : s2 === 'done' ? '组长初审已通过' : '组长初审',
+      detail: `组长：${leads}`,
+      sub: s2 === 'done' && lastLeadApprove ? `${lastLeadApprove.actorName} 通过 (${shortDate(lastLeadApprove.createdAt)})`
+        : s2 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
+        : s2 === 'current' ? '等待本组组长审核确认' : '待上一环节完成',
+    },
+    {
+      num: '3', state: s3,
+      title: s3 === 'current' ? (row.quotePendingCount ? '采购询价核价中' : '审批中 · 采购审批') : s3 === 'rejected' ? '采购退回修改' : s3 === 'done' ? '采购审批已通过' : '采购审批',
+      detail: `采购总负责人：${chief}`,
+      sub: s3 === 'done' && lastChiefApprove ? `${lastChiefApprove.actorName} 放行 (${shortDate(lastChiefApprove.createdAt)})`
+        : s3 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
+        : s3 === 'current' ? (row.quotePendingCount ? `铨洲待核价 ${row.quotePendingCount} 件` : '等待采购总负责人审批下单') : '待组长初审通过',
+    },
+    {
+      num: '4', state: s4,
+      title: step4Title,
+      detail: step4Detail,
+      sub: step4Sub,
+    },
+    {
+      num: '5', state: s5,
+      title: st === 'stocked' ? '已全部拍照入库' : inOrderPhase ? `待拍照入库 (${stocked}/${active})` : '到货拍照入库',
+      detail: st === 'stocked' && actorsText
+        ? `入库人：${actorsText}`
+        : (active ? `已入库 ${stocked} / ${active} 项${returned ? `（另有 ${returned} 件已单独退回）` : ''}` : '暂无有效待入库件'),
+      sub: st === 'stocked'
+        ? (active ? `全部 ${active} 项已入库${returned ? `（另有 ${returned} 件已单独退回）` : ''}${lastStockWhen ? ` (${lastStockWhen})` : ''}` : '全部物料已拍照验收归档')
+        : inOrderPhase
+          ? `${stocked > 0 && actorsText ? `已入库人：${actorsText} · ` : ''}还有 ${Math.max(0, active - stocked)} 项待到货拍照验收`
+          : '包裹到货领件后拍照入库',
+      bar: active > 0 && inOrderPhase ? `<progress class="pc-stock-bar" value="${stocked}" max="${active}"></progress>` : '',
+    },
+  ];
+
+  const unplacedState = isOrderReject
+    ? 'rejected'
+    : !inOrderPhase
+      ? 'pending'
+      : logStage === 'unplaced'
+        ? 'current'
+        : 'done';
+  const orderFlowStrip = `<div class="pc-order-flow-strip" aria-label="订单发货总流程">
+    <span class="pc-order-flow-title">${icon('truck')}订单发货总流程：</span>
+    <ol class="pc-order-flow-nodes">
+      <li class="pc-order-flow-node" data-state="${unplacedState}">
+        <span class="pc-order-flow-dot">${unplacedState === 'done' ? icon('check') : '0'}</span>
+        <span>${isOrderReject ? '未下单退回' : '未下单'}</span>
+      </li>
+      ${ORDER_FLOW_STAGES.map(([key, label], idx) => {
+        const count = log?.counts?.[key] || 0;
+        const nodeState = !inOrderPhase || logStage === 'unplaced'
+          ? 'pending'
+          : (allArrived || idx < logStageIdx)
+            ? 'done'
+            : idx === logStageIdx
+              ? 'current'
+              : 'pending';
+        return `<li class="pc-order-flow-node" data-state="${nodeState}">
+          <span class="pc-order-flow-dot">${nodeState === 'done' ? icon('check') : (idx + 1)}</span>
+          <span>${esc(label)}</span>
+          ${count > 0 ? `<em class="pc-order-flow-count">${count}包</em>` : ''}
+        </li>`;
+      }).join('')}
+    </ol>
+  </div>`;
+
+  const pickupCallout = (log?.pickupList?.length && st !== 'stocked')
+    ? `<div class="pc-pickup-callout" role="region" aria-label="菜鸟驿站到货取件码">
+        <div class="pc-pickup-callout-main">
+          <strong>📦 包裹已到达驿站 · 请凭以下取件码取件并拍照入库：</strong>
+          <div class="pc-pickup-cards">
+            ${log.pickupList.map(p => `<div class="pc-pickup-card-item">
+              ${p.pickupCode ? `<span class="pc-pickup-code-hero">取件码：<b>${esc(p.pickupCode)}</b></span>` : '<span class="badge green">已到货</span>'}
+              ${p.pickupStation ? `<span class="pc-pickup-station">📍 ${esc(p.pickupStation)}</span>` : ''}
+              ${(p.carrier || p.trackingNumber) ? `<span class="muted">${esc([p.carrier, p.trackingNumber].filter(Boolean).join(' '))}</span>` : ''}
+              ${p.pickupCode ? `<button type="button" class="btn compact" data-copy-code="${esc(p.pickupCode)}">${icon('copy')}复制</button>` : ''}
+            </div>`).join('')}
+          </div>
+        </div>
+        <a class="btn primary compact" href="/warehouse/#pending">${icon('stock')}去入库管理拍照入库</a>
+      </div>`
+    : '';
+
+  return `<section class="panel pc-tracker-banner" aria-label="本批采购进度追踪">
+    <div class="pc-tracker-grid pc-tracker-grid-5">
+      ${steps.map(step => `<div class="pc-tracker-card" data-state="${step.state}">
+        <div class="pc-tracker-top">
+          <span class="pc-tracker-dot">${step.state === 'done' ? icon('check') : step.num}</span>
+          <strong>${esc(step.title)}</strong>
+        </div>
+        <div class="pc-tracker-who">${esc(step.detail)}</div>
+        <div class="pc-tracker-sub">${esc(step.sub)}</div>
+        ${step.bar || ''}
+      </div>`).join('')}
+    </div>
+    ${orderFlowStrip}
+    ${pickupCallout}
+  </section>`;
+}
+
+// 渲染批次行内含物料摘要（让批次列表不点进去也能直接看到这批买的是什么东西）
+export function renderBatchItemsDigest(row, { esc }) {
+  const previews = row.previewItems || [];
+  if (!previews.length) return '';
+  const chips = previews.map(p => {
+    const thumb = p.fileId
+      ? (p.hasThumb
+          ? `<img src="/api/procurement/files/${encodeURIComponent(p.fileId)}/thumb" alt="" loading="lazy">`
+          : `<img data-step-thumb="${esc(p.fileId)}" alt="" hidden>`)
+      : p.coverImageId
+        ? `<img src="/api/procurement/files/${encodeURIComponent(p.coverImageId)}" alt="" loading="lazy">`
+        : '';
+    return `<span class="pc-digest-chip">${thumb}<span>${esc(p.name)}</span><small>×${p.quantity}</small></span>`;
+  }).join('');
+  const rest = Math.max(0, Number(row.itemCount || 0) - previews.length);
+  return `<div class="pc-batch-digest">${chips}${rest > 0 ? `<span class="pc-digest-more">等共 ${row.itemCount} 项</span>` : ''}</div>`;
+}
+
+// 异步按视口懒加载渲染尚未生成缩略图的 STEP 零件，并自动回存到 NAS 机械盘缓存
+let activeObserver = null;
+export function hydrateStepThumbnails(root, { fetchChecked, viewerFactory, fileUrl }) {
+  activeObserver?.disconnect();
+  const targets = [...root.querySelectorAll('img[data-step-thumb]')];
+  if (!targets.length) return;
+
+  async function processImg(img) {
+    const fileId = img.dataset.stepThumb;
+    if (!fileId || !img.isConnected) return;
+    img.removeAttribute('data-step-thumb');
+
+    if (thumbMemCache.has(fileId)) {
+      applyThumb(img, fileId, thumbMemCache.get(fileId), dimMemCache.get(fileId));
+      return;
+    }
+
+    let task = inflightThumbs.get(fileId);
+    if (!task) {
+      task = (async () => {
+        const [res, factory] = await Promise.all([
+          fetchChecked(fileUrl(fileId)),
+          viewerFactory(),
+        ]);
+        const bytes = await res.arrayBuffer();
+        const rendered = await factory.renderThumbnail(bytes, { marks: [], width: 176, height: 132 });
+        const dimsCsv = rendered.dimensions.map(n => Number(n).toFixed(2)).join(',');
+        thumbMemCache.set(fileId, rendered.dataUrl);
+        dimMemCache.set(fileId, dimsCsv);
+        // 异步上传 PNG 缩略图与三维包络尺寸到 NAS 机械盘顺序缓存，后续所有成员秒开
+        if (rendered.blob) {
+          fetch(`/api/procurement/files/${encodeURIComponent(fileId)}/thumb?dims=${encodeURIComponent(dimsCsv)}`, {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'image/png' },
+            body: rendered.blob,
+          }).catch(() => {});
+        }
+        return { url: rendered.dataUrl, dimsCsv };
+      })();
+      inflightThumbs.set(fileId, task);
+      task.finally(() => inflightThumbs.delete(fileId)).catch(() => {});
+    }
+
+    try {
+      const { url, dimsCsv } = await task;
+      applyThumb(img, fileId, url, dimsCsv);
+    } catch {
+      // 模型解析异常时保留默认立方体占位符，不打断页面浏览
+    }
+  }
+
+  function applyThumb(img, fileId, url, dimsCsv) {
+    if (img.isConnected && url) {
+      img.src = url;
+      img.hidden = false;
+      img.parentElement?.querySelector('.pc-thumb-placeholder')?.remove();
+    }
+    if (dimsCsv) {
+      const text = formatDimsText(dimsCsv);
+      for (const pill of document.querySelectorAll(`[data-dims-for="${CSS.escape(fileId)}"]`)) {
+        pill.textContent = text;
+        pill.hidden = !text;
+      }
+    }
+  }
+
+  if ('IntersectionObserver' in window && !document.hidden) {
+    const byHost = new Map();
+    activeObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          activeObserver.unobserve(entry.target);
+          const targetImg = byHost.get(entry.target);
+          if (targetImg) processImg(targetImg);
+        }
+      }
+    }, { rootMargin: '260px 0px' });
+    for (const img of targets) {
+      const host = img.parentElement || img;
+      byHost.set(host, img);
+      activeObserver.observe(host);
+    }
+  } else {
+    for (const img of targets.slice(0, 24)) processImg(img);
+  }
+}

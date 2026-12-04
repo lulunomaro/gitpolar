@@ -11,10 +11,10 @@ const inventoryDefaults = {name:'物料名称',spec:'规格型号',unit:'单位'
 ensureColumn('pc_stock_receipts', 'feishu_attempts', 'INTEGER NOT NULL DEFAULT 0');
 function mapping(name,defaults) {
   let custom;
-  try { custom=JSON.parse(process.env[name] || '{}'); } catch { fail(503,'Invalid '+name+' JSON field mapping.'); }
-  if (!custom || Array.isArray(custom) || typeof custom !== 'object' || Object.keys(custom).some(key=>!(key in defaults))) fail(503,'Invalid '+name+' field mapping.');
+  try { custom=JSON.parse(process.env[name] || '{}'); } catch { fail(503,name+' 的JSON 字段映射无效。'); }
+  if (!custom || Array.isArray(custom) || typeof custom !== 'object' || Object.keys(custom).some(key=>!(key in defaults))) fail(503,name+' 的字段映射无效。');
   const fields={...defaults,...custom};
-  if (Object.values(fields).some(value=>typeof value!=='string'||!value.trim()||value.length>100)||new Set(Object.values(fields)).size!==Object.keys(fields).length) fail(503,'Invalid '+name+' field names.');
+  if (Object.values(fields).some(value=>typeof value!=='string'||!value.trim()||value.length>100)||new Set(Object.values(fields)).size!==Object.keys(fields).length) fail(503,name+' 的字段名称无效。');
   return fields;
 }
 const validId=value=>/^[a-zA-Z0-9_-]+$/.test(value);
@@ -34,7 +34,7 @@ function status() {
 function tablePath(table) { return 'bitable/v1/apps/'+encodeURIComponent(baseToken)+'/tables/'+encodeURIComponent(table)+'/records'; }
 let syncing;
 async function syncReceipts() {
-  if (!configured(ledgerTable)) fail(503,'Configure FEISHU_APP_ID, FEISHU_APP_SECRET, FEISHU_WAREHOUSE_BASE_TOKEN and FEISHU_WAREHOUSE_TABLE_ID on the NAS first.');
+  if (!configured(ledgerTable)) fail(503,'请先在 NAS 上配置 FEISHU_APP_ID、FEISHU_APP_SECRET、FEISHU_WAREHOUSE_BASE_TOKEN 和 FEISHU_WAREHOUSE_TABLE_ID。');
   const fields=mapping('FEISHU_WAREHOUSE_FIELDS',ledgerDefaults);
   let synced=0,failed=0;
   const receipts=db.prepare("SELECT * FROM pc_stock_receipts WHERE feishu_status IN ('pending','failed') ORDER BY feishu_attempts,created_at,id LIMIT 20").all();
@@ -54,10 +54,10 @@ async function syncReceipts() {
         });
         recordId=response?.record?.record_id;
       }
-      if(typeof recordId !== 'string' || !recordId) throw new Error('Feishu did not return a warehouse record ID.');
+      if(typeof recordId !== 'string' || !recordId) throw new Error('飞书未返回仓库记录 ID。');
       synced += db.prepare("UPDATE pc_stock_receipts SET feishu_status='synced',feishu_record_id=?,feishu_error=NULL,feishu_synced_at=? WHERE id=? AND feishu_status<>'synced'").run(recordId,new Date().toISOString(),receipt.id).changes;
     } catch(error) {
-      const message=error.status?error.message:'Feishu warehouse is temporarily unavailable. Retry after checking the network.';
+      const message=error.status?error.message:'飞书仓储服务暂不可用，请检查网络后重试。';
       failed += db.prepare("UPDATE pc_stock_receipts SET feishu_status='failed',feishu_error=?,feishu_attempts=feishu_attempts+1 WHERE id=? AND feishu_status<>'synced'").run(message.slice(0,500),receipt.id).changes;
     }
   }
@@ -74,10 +74,10 @@ function cellText(value) {
   return value==null?'':String(value);
 }
 async function remoteInventory(params) {
-  if(!configured(inventoryTable))fail(503,'Configure FEISHU_INVENTORY_TABLE_ID to query the existing Feishu stock balance table.');
+  if(!configured(inventoryTable))fail(503,'请配置 FEISHU_INVENTORY_TABLE_ID，以查询飞书的现有库存余额表。');
   const fields=mapping('FEISHU_INVENTORY_FIELDS',inventoryDefaults),query=(params.get('q')||'').trim();
   const pageToken=params.get('pageToken')||'';
-  if(query.length>200||pageToken.length>2000)fail(400,'Inventory search is too long.');
+  if(query.length>200||pageToken.length>2000)fail(400,'库存搜索内容过长。');
   const search=new URLSearchParams({page_size:'100',...(pageToken?{page_token:pageToken}:{})});
   const data=await feishuRequest(tablePath(inventoryTable)+'/search?'+search,'POST',{
     field_names:Object.values(fields),...(query?{filter:{conjunction:'or',conditions:['name','spec'].map(key=>({field_name:fields[key],operator:'contains',value:[query]}))}}:{})
@@ -87,15 +87,15 @@ async function remoteInventory(params) {
     hasMore:Boolean(data?.has_more),nextPageToken:data?.page_token||''};
 }
 export async function warehouseApi(req,res,pathname,params) {
-  const auth=authenticate(req);if(!auth?.user)fail(401,'Sign in to gitpolar first.');
+  const auth=authenticate(req);if(!auth?.user)fail(401,'请先登录 gitpolar。');
   if(req.method !== 'GET' && !auth.token)requireOrigin(req);
   if(pathname==='/api/procurement/feishu/status'&&req.method==='GET')return json(res,status());
   if(pathname==='/api/procurement/feishu/inventory'&&req.method==='GET')return json(res,await remoteInventory(params));
   if(pathname==='/api/procurement/feishu/sync'&&req.method==='POST'){
-    if(!canManageWarehouse(auth.user))fail(403,'Only a project manager or storekeeper can sync warehouse receipts.');
+    if(!canManageWarehouse(auth.user))fail(403,'只有项目经理或库管员可以同步入库记录。');
     return json(res,await syncWarehouse());
   }
-  fail(404,'Unknown Feishu warehouse endpoint.');
+  fail(404,'找不到该飞书仓储接口。');
 }
 export function startWarehouseSync() {
   if(process.env.FEISHU_WAREHOUSE_AUTO_SYNC!=='true'||!configured(ledgerTable))return;

@@ -9,20 +9,25 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
-    "test": "node --test --test-concurrency=1 tests/integration.test.mjs tests/compare-navigation.test.mjs tests/graph.test.mjs tests/firmware.test.mjs tests/procurement.test.mjs tests/procurement-workbench.test.mjs tests/feishu.test.mjs tests/feishu-cli.test.mjs tests/runtime.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/integration.test.mjs tests/compare-navigation.test.mjs tests/graph.test.mjs tests/firmware.test.mjs tests/procurement.test.mjs tests/procurement-workbench.test.mjs tests/procurement-quotes.test.mjs tests/procurement-disciplines-storage.test.mjs tests/procurement-images-trash.test.mjs tests/procurement-cainiao-mcp.test.mjs tests/issues-hub.test.mjs tests/feishu.test.mjs tests/feishu-cli.test.mjs tests/runtime.test.mjs tests/album.test.mjs tests/album-ai.test.mjs tests/album-pulls.test.mjs tests/interface.test.mjs tests/github-preset-audit.test.mjs tests/collaboration.test.mjs tests/repo-groups.test.mjs",
+    "import:album": "node scripts/import-photo-album.mjs",
     "build:viewer": "node scripts/build-viewer.mjs",
+    "build:firmware": "node scripts/build-firmware.mjs",
     "package:nas": "node scripts/package-nas.mjs",
     "build:solidworks": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File solidworks-addin/Build.ps1",
     "package:solidworks": "node scripts/package-solidworks.mjs"
   },
   "dependencies": {
+    "docx": "9.16.2",
     "fflate": "0.8.3",
     "occt-import-js": "0.0.23",
     "read-excel-file": "9.3.20",
     "three": "0.187.0",
+    "write-excel-file": "4.1.1",
     "yazl": "3.3.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0"
   }
 }

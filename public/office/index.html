@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>文档 · gitpolar</title>
+    <link rel="icon" href="/assets/favicon.png" />
+    <link rel="stylesheet" href="/office/shell.css" />
+  </head>
+  <body class="office-page">
+    <header class="office-header">
+      <a id="back" href="/" class="office-brand"
+        ><img src="/assets/gitpolar-logo.png" width="25" height="25" alt="" />gitpolar</a
+      ><span class="office-sep">/</span>
+      <div class="office-title">
+        <strong id="file-title">正在打开文档…</strong><small id="revision"></small>
+      </div>
+      <span class="office-spacer"></span>
+      <span id="state" role="status"></span>
+      <button id="people" hidden aria-label="在线成员" aria-haspopup="dialog"></button>
+      <button id="local" hidden>下载 Word</button>
+      <button id="save" hidden>提交到 Git</button>
+      <button id="share" class="primary" hidden>分享</button>
+    </header>
+    <main id="workspace" aria-label="文档工作区"></main>
+    <dialog id="create-dialog">
+      <form id="create-form">
+        <h2>新建协作文档</h2>
+        <label
+          >文档名称<input id="new-name" required maxlength="240" autocomplete="off" value="未命名文档.docx"
+        /></label>
+        <p id="create-info"></p>
+        <p class="office-error" id="create-error" role="alert"></p>
+        <div class="office-actions">
+          <button type="button" id="exit-create">返回仓库</button
+          ><button type="submit" id="create" class="primary">创建并编辑</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="share-dialog">
+      <h2>分享文档</h2>
+      <label>协作链接<input id="share-link" readonly /></label>
+      <p>队友通过飞书登录后，按仓库权限编辑或查看。</p>
+      <h3>正在查看</h3>
+      <ul id="member-list"></ul>
+      <p id="copy-result" role="status"></p>
+      <div class="office-actions">
+        <button id="close-share">关闭</button><button id="copy" class="primary">复制链接</button>
+      </div>
+    </dialog>
+    <dialog id="commit-dialog">
+      <form id="commit-form">
+        <h2>提交 Word 文档</h2>
+        <label>文件路径<input id="target" required maxlength="500" /></label
+        ><label>提交说明<input id="message" required maxlength="240" autocomplete="off" /></label>
+        <p id="commit-info"></p>
+        <p class="office-error" id="commit-error" role="alert"></p>
+        <div class="office-actions">
+          <button type="button" id="cancel">取消</button
+          ><button class="primary" id="confirm" type="submit">确认提交</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/office/page.js"></script>
+  </body>
+</html>

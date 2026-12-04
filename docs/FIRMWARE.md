@@ -1,10 +1,18 @@
-# 电控工作区后端
+# 上位机
 
-gitpolar 提供同源 HTTP API，沿用现有登录 Cookie、Origin 校验及个人访问令牌。源代码保存在指定的 Gitee 或 GitHub 仓库。NAS 保存 Git 对象缓存、工位、操作结果和实机验证记录。Windows 工位主动连接 NAS，负责访问该电脑的串口、CubeMX 和 Keil。前端可以通过同一个 NAS 地址完成全部操作。
+在工作台或全站菜单打开「上位机」(`/firmware/`)。选择 C 板或妙板、开发分支和提交。「固件概览」从该版本的源文件、Keil 工程与 .ioc 显示功能入口、芯片、目标和外设。「源码」使用随站点发布的 VS Code Monaco 编辑器。写入开发分支时须填写提交说明，历史版本保持只读。
+
+在「连接工位」下载 Windows 工位程序，生成个人配对密钥，并按页面上的命令运行 connect.ps1。需要 Python 3.11+、Git、pyserial 3.5、Keil 和 STM32CubeMX。配对信息保存在当前 Windows 账号的本机加密存储，路径配置位于 `%LOCALAPPDATA%\gitpolar\stations`。可在 station.json 设置 vscode 为 VS Code 的 bin/code.cmd。打开源文件后，「在 VS Code 中编辑」可唤起该工位的桌面编辑器。保存并关闭文件后，在「编译与烧录」点击该编辑记录载入结果，再提交到分支。
+
+选择「编译固件」在工位上运行 Keil。勾选 STM32CubeMX 时先在独立目录按该版 .ioc 生成代码。页面显示工位日志和镜像 SHA-256。烧录时将目标板和调试器接在选定工位，只能选择该分支、版本、目标与生成方式相符的成功构建。串口监视器显示实际接收的数据及板卡主动上报的版本。
+
+本实例使用 NAS 独立仓库。服务变量 `FIRMWARE_NAS_REPO=engineer-firmware` 对应数据目录下的 `repositories/.firmware/engineer-firmware.git`。来源为工程车提交 `35e5a1f` 中两个板卡目录的工程车目标。站内编辑写入 NAS 的车组分支。工位凭个人工位密钥在构建或桌面编辑任务期间通过站内 Git 只读接口取回指定提交。使用外部 GitHub 或 Gitee 托管的实例可沿用下面的配置。
+
+gitpolar 提供同源 HTTP API，沿用现有登录 Cookie、Origin 校验及个人访问令牌。NAS 保存工位、操作结果及实机验证记录。Windows 工位主动连接 NAS，负责访问该电脑的串口、CubeMX 和 Keil。
 
 ## 代码仓库与车组
 
-在 NAS 的 .env 配置 FIRMWARE_GIT_URL。当前工程使用 https://gitee.com/cambridge-linker/27_Reinstall_RoboticArm.git，原始分支为 engineer。私有仓库在 NAS 配置有读写权限的服务凭据 FIRMWARE_GIT_USER、FIRMWARE_GIT_TOKEN，或使用本机已有 Git 凭据管理器。GitHub 使用同样的 HTTPS Git 接口。只让服务账号及受信任的托管管理员在上游直接写入，其他网页成员使用 gitpolar 授权。上游已获得写权限的用户另外受 Gitee/GitHub 自身的分支规则约束。
+使用外部仓库时，在 NAS 的 .env 配置 `FIRMWARE_GIT_URL`。Gitee 和 GitHub 均使用 HTTPS Git 接口。私有仓库可使用 `FIRMWARE_GIT_USER`、`FIRMWARE_GIT_TOKEN` 或服务账号已有的 Git 凭据。网页成员的权限由 gitpolar 管理，直接写入外部仓库的用户还受托管服务的分支规则约束。
 
 主线 main 与各车组分支由同一个远端托管，网页没有主线权限向车组的自动继承。站点 Admin 初始管理 main，可委派主线 manager/writer。车组 manager 管理本组授权并可写入，writer 可提交。站点 Reader 保持只读。主线 manager 创建、删除车组并汇总，汇总会产生含两个父提交的 Git 提交。managers 和 writers 的授权随仓库保存在控制分支 gitpolar/firmware-access。车组创建、删除以及权限登记使用一次带旧版本校验的原子推送。
 
@@ -92,5 +100,7 @@ python tests/firmware_station_test.py -v
 ```
 
 Node 测试通过实际 HTTP、SQLite、临时 Git 远端和真实 Git 合并验证权限、并发保存、文件比较、车组生命周期和工位接口。Python 测试覆盖串口回环、完整性校验、固件身份、工位目标与映像绑定，烧录测试使用替身。
+
+本实例的 NAS 工程车版本 `7a01b015` 已通过网页触发四次构建。C 板和妙板均已验证直接 Keil 编译，以及按该板的 .ioc 用 STM32CubeMX 重新生成后编译。四次 Keil 构建均为 0 错误、0 警告。实机烧录和串口版本回读需要将板卡与调试器接入 Windows 工位。
 
 在工程车 `engineer@56ccc62` 上，Windows 工位通过 NAS 接口分别构建了 DJI 和 DM 的仓库工程，两份 HEX 均携带所选分支、提交和构建编号，Keil 均报告 0 错误、0 警告。打开 CubeMX 重新生成选项后，DJI 也通过编译。DM 的 .ioc 保留了 UART5_RX 的 DMA 请求，生成的串口驱动没有对应的 `hdma_uart5_rx`，Keil 在中断文件报错。该提交的 DM 可使用默认构建，调整 .ioc 和板级驱动后可再选择重新生成。只有成功的构建会进入烧录流程。

@@ -10,12 +10,18 @@
 | /opt/gitpolar/current | 指向当前发布的符号链接 |
 | /opt/gitpolar/runtime/node | 校验 SHA-256 后安装的 Node.js 24 和飞书 CLI |
 | /etc/gitpolar/gitpolar.env | 服务器配置、飞书配置和服务密钥；权限 0600 |
-| /var/lib/gitpolar/gitpolar.sqlite | SSD ext4 上的账号、采购、库存数据库 |
-| /var/lib/gitpolar/lark-cli | 飞书专用应用配置，不包含工作站缓存的用户令牌 |
-| /mnt/hdd1/gitpolar/repositories | 第一块盘：Git bare 仓库 |
-| /mnt/hdd1/gitpolar/lfs | 第一块盘：Git LFS 和 CAD 大文件 |
-| /mnt/hdd1/gitpolar/procurement | 第一块盘：采购附件 |
-| /mnt/hdd2/gitpolar/backups | 第二块盘：迁移快照与备份文件 |
+| /var/lib/gitpolar/gitpolar.sqlite | SSD ext4：仅存账号、采购关系索引、库存数值与随机查询表（不含图片/附件二进制） |
+| /var/lib/gitpolar/tmp | SSD ext4：Git 临时索引与文档渲染随机读写工作区（用完即删） |
+| /var/lib/gitpolar/lark-cli | SSD ext4：飞书专用应用鉴权配置（0600 权限） |
+| /mnt/hdd1/gitpolar/repositories | 第一块机械盘：Git bare 仓库包文件（顺序读写） |
+| /mnt/hdd1/gitpolar/lfs | 第一块机械盘：Git LFS 与 CAD / 原图大文件（顺序读写） |
+| /mnt/hdd1/gitpolar/procurement | 第一块机械盘：采购附件（STEP/DWG/Gerber）与入库验收照片（顺序读写） |
+| /mnt/hdd1/gitpolar/album-previews | 第一块机械盘：活动相册缩略图与预览图（顺序读写） |
+| /mnt/hdd1/gitpolar/office-preview | 第一块机械盘：Office 转换后的成品文档与分页预览图（顺序读写） |
+| /mnt/hdd1/gitpolar/firmware | 第一块机械盘：固件仓库裸镜像包文件（顺序读写） |
+| /mnt/hdd1/gitpolar/avatars | 第一块机械盘：用户头像图片文件（顺序读写） |
+| /mnt/hdd1/gitpolar/workspaces | 第一块机械盘：个人云盘上传文件（顺序读写） |
+| /mnt/hdd2/gitpolar/backups | 第二块机械盘：迁移快照与备份文件 |
 | journalctl -u gitpolar | 服务运行日志 |
 | /var/log/gitpolar | 发布记录和人工导出的诊断日志 |
 
@@ -37,3 +43,31 @@ repositories、lfs、procurement 通过 bind mount 映射进 /var/lib/gitpolar�
 新提交放入新的 releases 目录并安装依赖，保留配置和数据，再执行 install.sh。回退时针对原发布目录执行同一脚本。数据库有结构迁移时先保留与该发布配套的一致性备份。
 
 运行日志用 journalctl -u gitpolar --no-pager -n 100 查看。下载、运行时缓存和临时传输文件放在用户 .cache/gitpolar 中，应用目录中不放正式配置和业务数据。
+
+## 局域网域名与内网 HTTPS（sslip.io / 10.24.4.208）
+
+当前服务器同时支持 `http://10.24.4.208`、`https://10.24.4.208` 与 `gitpolar.10-24-4-208.sslip.io` 作为校园网入口。sslip.io 将域名中的 IP 解析为 10.24.4.208，浏览器和 Git 客户端直接访问局域网服务器；公网服务器不参与文件传输。
+
+同一地址部署时，先运行 `sudo bash deploy/ubuntu/generate-lan-tls.sh` 在 `/etc/gitpolar/tls` 生成内网根证书与服务器证书（涵盖 `IP:10.24.4.208` 与 `DNS:gitpolar.10-24-4-208.sslip.io`），再将本目录 `gitpolar.nginx.conf` 复制到 `/etc/nginx/sites-available/gitpolar` 并在 `sites-enabled` 下启用，执行 `nginx -t && systemctl reload nginx`。80 端口保留 HTTP 访问与 Git/飞书回调兼容，访问 `/serial/`（`standrobot串口`）时自动跳转至 443 端口 HTTPS 以满足浏览器 Web Serial API 安全上下文要求；客户端也可从 `http://10.24.4.208/serial/gitpolar-lan-ca.crt` 下载内网根证书。
+
+将 /etc/gitpolar/gitpolar.env 中的 APP_ORIGIN 设置为：
+
+```dotenv
+APP_ORIGIN=http://gitpolar.10-24-4-208.sslip.io
+```
+
+先确认客户端能解析、访问新域名，再重启 gitpolar.service。从新域名重新使用飞书扫码登录；旧 IP 的浏览器 Cookie 不会迁移到新域名。网页登录仍只使用飞书 CLI 扫码，备用 OAuth 未启用时不需要配置回调。已有 Git 工作区通过 git remote set-url origin 更新到新域名，仓库相对路径保持原值。
+
+客户端使用 Clash/Mihomo 的 fake-ip 模式时，可在其全局合并配置中加入以下规则。若已有 hosts、dns 或 tun 字段，应合并条目并保留其他设置：
+
+```yaml
+hosts:
+  gitpolar.10-24-4-208.sslip.io: 10.24.4.208
+dns:
+  use-hosts: true
+tun:
+  route-exclude-address:
+    - 10.24.4.208/32
+```
+
+配置后校验 DNS 返回 10.24.4.208，访问 /api/session 检查 origin 为新域名，并检查登录二维码、Git/LFS 鉴权、采购和管理页面。这里使用 HTTP；更换服务器 IP 时，同步更新域名、Nginx 的 server_name/跳转地址、APP_ORIGIN 和客户端代理规则。

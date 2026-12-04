@@ -1,0 +1,27 @@
+{
+  "name": "gitpolar-office-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@arbidocs/coedit": "0.5.200",
+    "@docx-editor.dev/core": "2.41.1",
+    "@docx-editor.dev/i18n": "2.41.1",
+    "@docx-editor.dev/react": "2.41.1",
+    "lib0": "0.2.120",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "@arbidocs/coedit": {
+      "@docx-editor.dev/core": "$@docx-editor.dev/core"
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { receivePhoto } from './warehouse-photo-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -9,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
+import { registerHooks } from 'node:module';
+import { unzipSync } from 'fflate';
 
 const password = 'procurement-integration-test-only';
 const base = '/api/procurement';
@@ -111,18 +114,22 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
   auditDb = new DatabaseSync(join(directory, 'gitpolar.sqlite'));
   auditDb.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
 
-  await t.test('team delegation, fallback membership and Git-independent role checks', async () => {
+  await t.test('team delegation, verified membership and Git-independent role checks', async () => {
     for (const path of ['/meta', '/requests', '/inventory']) await get(path, null, 401);
     const initial = await get('/meta', member);
     assert.equal(initial.projectManager, false);
     assert.deepEqual(initial.users, []);
-    assert.deepEqual(initial.myRoles, [{teamId: mechanical, role: 'member'}]);
+    assert.deepEqual(initial.myRoles, []);
     assert.deepEqual(initial.teams, [{id: mechanical, name: '机械组'}]);
     const team = {id: electronics, name: '电气组'};
     await post('/teams', lead, team, 403);
     assert.deepEqual(await post('/teams', pm, team, 201), {team});
     await post('/teams', pm, team, 409);
     await assign(lead, mechanical, 'lead', member, 403);
+    await assign(member, mechanical, 'member');
+    await assign(peer, mechanical, 'member');
+    await assign(pm, mechanical, 'member');
+    await assign(pm, electronics, 'member');
     await assign(lead, mechanical, 'lead');
     await assign(otherLead, electronics, 'lead');
     await assign(buyer, electronics, 'buyer');
@@ -137,8 +144,8 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     for (const [who, allowed] of [[pm, true], [keeper, true], [buyer, false], [lead, false], [null, false]]) {
       assert.equal(await server.checkWarehouse(who?.id ?? -1), allowed);
     }
-    await create(otherLead, [standard], {}, 403);
     await create(member, [standard], {teamId: electronics}, 403);
+    await create(member, [standard], {teamId: 'missing-team'}, 403);
     expect(await api('/requests', member, {method: 'POST', input: {title: '跨站请求'}, headers: {origin: 'https://other.invalid'}}), 403);
     const token = expect(await http(server, '/api/tokens', {method: 'POST', who: member, input: {name: 'procurement-test'}}), 201).token;
     const result = expect(await api('/requests', null, {method: 'POST', input: {title: 'Token 草稿', teamId: mechanical, items: [standard]},
@@ -197,7 +204,6 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     assert.equal(request.items[0].url, shopUrl);
     assert.deepEqual(request.items[1].threads, [annotation]);
     await create(pm, [machining], {}, 409); // Explicitly privileged uploader access still respects other people's drafts.
-    assert.deepEqual(expect(await http(server, model.url, {who: lead})), modelBytes);
     for (const who of [peer, otherLead, buyer, keeper]) {
       await get(`/requests/${requestId}`, who, 404);
       expect(await http(server, drawing.url, {who}), 404);
@@ -205,13 +211,25 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     }
     const found = await get('/requests?q=' + encodeURIComponent('M3×8') + '&state=draft', lead);
     assert.ok(found.requests.some(r => r.id === requestId));
+    assert.deepEqual(expect(await http(server,drawing.url,{who:lead})),drawingBytes);
     assert.deepEqual((await get('/requests?mine=1', lead)).requests, []);
-    await patch(requestId, lead, {title: '替别人改'}, 403);
-    await patch(requestId, member, {teamId: electronics, title: '换组'}, 400);
+    await patch(requestId, lead, {teamId: electronics}, 403);
+    await patch(requestId, member, {teamId: electronics, title: '换组'}, 403);
     await patch(requestId, member, {title: '不应写入', items: [standard, {...standard, quantity: 0}]}, 400);
     const after = (await get(`/requests/${requestId}`, member)).request;
     assert.deepEqual(after, request);
     assert.equal(probeHits, 0);
+  });
+
+  await t.test('supplier selects tap depth without encoding a blind or through hole', async () => {
+    const {meshIndex,faceIndex,point,thread} = annotation;
+    const supplierTap = {meshIndex,faceIndex,point,thread,depthMode:'supplier'};
+    const {request} = await create(member, [{...machining, threads:[supplierTap]}]);
+    const item = (await get('/requests/'+request.id, member)).request.items[0];
+    assert.deepEqual(item.threads,[supplierTap]);
+    for (const extra of [{through:true},{depthMm:7},{depthMode:'guess'}]) {
+      await patch(request.id, member, {items:[{...item,threads:[{...supplierTap,...extra}]}]}, 400);
+    }
   });
 
   await t.test('reject with reason, edit and resubmit, then authorize each handoff', async () => {
@@ -256,43 +274,65 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     const ordered = (await act(id, buyer, 'order', order)).request;
     for (const key of Object.keys(order)) assert.equal(ordered[key], order[key]);
     await act(id, keeper, 'stock', {location: 'A-01'}, 409);
-    await act(id, lead, 'receive', {}, 403);
+    await act(id, otherLead, 'receive', {}, 404);
     await act(id, buyer, 'receive', {}, 403);
     assert.equal((await act(id, member, 'receive', {note: '清点齐全'})).request.state, 'received');
-    await act(id, member, 'stock', {location: 'A-01'}, 403);
-    await act(id, keeper, 'stock', {}, 400);
+    await act(id, member, 'stock', {location: 'A-01'}, 409);
+    const line = ordered.items[0].id;
+    expect(await receivePhoto(server,null,line),401);
+    expect(await receivePhoto(server,peer.cookie,line,'',Buffer.alloc(0)),400);
+    expect(await receivePhoto(server,peer.cookie,line,'',Buffer.from('not a photo')),422);
     assert.deepEqual(await get('/inventory', member), {items: [], receipts: []});
   });
 
   await t.test('stock and receipt snapshots commit together, with one winner across two servers', async () => {
     const id = requestId;
-    // A failing second insert must roll back the first receipt, balance, request state and audit event.
-    auditDb.exec(`CREATE TRIGGER test_receipt_failure BEFORE INSERT ON pc_stock_receipts WHEN NEW.kind='machining'
+    const before = (await get(`/requests/${id}`, member)).request;
+    // 库存写入失败时，当次凭证、照片和流水须一起回滚。
+    auditDb.exec(`CREATE TRIGGER test_receipt_failure BEFORE INSERT ON pc_inventory WHEN NEW.kind='machining'
       BEGIN SELECT RAISE(ABORT,'test stock failure'); END`);
-    try { await act(id, keeper, 'stock', {location: 'A-01'}, 500); }
+    try { expect(await receivePhoto(server,peer.cookie,before.items.find(i=>i.kind==='machining').id,'A-01'),500); }
     finally { auditDb.exec('DROP TRIGGER test_receipt_failure'); }
     assert.deepEqual(await get('/inventory', peer), {items: [], receipts: []});
-    const before = (await get(`/requests/${id}`, member)).request;
+    assert.equal(auditDb.prepare('SELECT COUNT(*) AS n FROM warehouse_photos').get().n,0);
+    const receiptDir = join(directory,'procurement','receipt-photos');
+    assert.deepEqual(await readdir(receiptDir),[]);
     assert.equal(before.state, 'received');
     assert.equal(before.events.at(-1).action, 'receive');
     const second = await launch(directory);
     workers.push(second);
-    const attempts = Array.from({length: 8}, (_, idx) => http(idx % 2 ? server : second, `${base}/requests/${id}/actions`, {
-      who: keeper, method: 'POST', input: {action: 'stock', location: 'A-01', note: '已放入零件柜'}
-    }));
+    const attempts = Array.from({length: 3}, (_,idx) => receivePhoto(idx % 2 ? server : second,peer.cookie,before.items[0].id,'A-01'));
     const answers = await Promise.all(attempts);
-    assert.deepEqual(answers.map(v => v.status).sort(), [200, 409, 409, 409, 409, 409, 409, 409]);
-    finalRequest = answers.find(answer => answer.status === 200).value.request;
+    assert.deepEqual(answers.map(v => v.status).sort(),[201,409,409]);
+    const first = answers.find(answer => answer.status===201).value.receiptId;
+    const proofPath = '/api/warehouse/receipts/'+first+'/photo';
+    expect(await http(server,proofPath),401);
+    const proof = await http(server,proofPath,{who:otherLead});
+    assert.equal(proof.headers.get('content-type'),'image/jpeg');
+    assert.equal(expect(proof).subarray(0,3).toString('hex'),'ffd8ff');
+    const diskPhoto = await readFile(join(receiptDir, first + '.jpg'));
+    assert.deepEqual(diskPhoto,expect(proof));
+    assert.deepEqual(await readdir(receiptDir),[first + '.jpg']);
+    assert.equal(auditDb.prepare('SELECT COUNT(*) AS n FROM warehouse_photos').get().n,0);
+    // Older receipts can be opened before and after an upgrade.
+    auditDb.prepare('DELETE FROM warehouse_photo_files WHERE receipt_id=?').run(first);
+    auditDb.prepare('INSERT INTO warehouse_photos(receipt_id,jpeg) VALUES(?,?)').run(first,diskPhoto);
+    assert.deepEqual(expect(await http(server,proofPath,{who:otherLead})),diskPhoto);
+    const partial = expect(await http(server,'/api/warehouse',{who:peer}));
+    assert.equal(partial.pending.length,2);assert.equal(partial.received.length,1);
+    assert.equal(partial.received[0].actorName,peer.name);assert.equal(partial.received[0].hasPhoto,1);
+    for (const item of before.items.slice(1)) expect(await receivePhoto(server,keeper.cookie,item.id,'A-01'),201);
+    finalRequest = (await get(`/requests/${id}`, member)).request;
     assert.deepEqual(finalRequest.items, before.items);
     assert.equal(finalRequest.state, 'stocked');
     assert.deepEqual(finalRequest.events.map(event => event.action),
-      ['create', 'edit', 'submit', 'reject', 'edit', 'submit', 'approve', 'order', 'receive', 'stock']);
+      ['create', 'edit', 'submit', 'reject', 'edit', 'submit', 'approve', 'order', 'receive', 'stockItem', 'stockItem', 'stockItem', 'stock']);
     assert.equal(finalRequest.events.at(-1).actorName, keeper.name);
     assert.ok(finalRequest.events.every(event => !event.adminOverride && Number.isFinite(Date.parse(event.createdAt))));
     const inventory = await get('/inventory', peer);
     assert.equal(inventory.receipts.length, 3);
     assert.equal(new Set(inventory.receipts.map(r => r.id)).size, 3);
-    assert.ok(inventory.receipts.every(r => r.requestId === id && r.location === 'A-01' && r.actorName === keeper.name && r.feishuStatus === 'pending'));
+    assert.ok(inventory.receipts.every(r => r.requestId === id && r.location === 'A-01' && [peer.name,keeper.name].includes(r.actorName) && r.feishuStatus === 'pending'));
     assert.deepEqual(inventory.items.map(i => [i.name, i.spec, i.unit, i.quantity]).sort(),
       [['内六角螺钉', 'M3×8', '颗', 13], ['支撑板', 'R2', '块', 2]].sort());
     const matches = await get('/inventory?q=' + encodeURIComponent('m3×8') + '&kind=standard', otherLead);
@@ -319,14 +359,21 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     assert.equal(probeHits, 0);
   });
 
-  await t.test('self-approval is blocked; manager overrides are explicit and actor-attributed', async () => {
+  await t.test('appointed team leads review their own requests; other applicants cannot self-approve', async () => {
+    // A former lead remains a team member after the appointment is withdrawn.
+    await assign(peer, mechanical, 'lead');
+    await assign(peer, mechanical, 'member');
     const {request} = await create(lead, [standard]);
+    assert.deepEqual(request.leads,[lead.name]);
     await act(request.id, lead, 'submit');
-    await act(request.id, lead, 'approve', {}, 403);
-    await act(request.id, lead, 'reject', {note: '自己退回'}, 403);
-    const approved = (await act(request.id, pm, 'approve', {note: '代审组长申请', actorName: '其他用户', adminOverride: false})).request;
-    assert.equal(approved.events.at(-1).adminOverride, true);
-    assert.equal(approved.events.at(-1).actorName, pm.name);
+    assert.ok((await get('/inbox',lead)).requests.some(row=>row.id===request.id));
+    assert.ok(!(await get('/inbox',peer)).requests.some(row=>row.id===request.id));
+    await act(request.id, peer, 'approve', {}, 404);
+    await act(request.id, pm, 'approve', {}, 403);
+    const approved = (await act(request.id, lead, 'approve', {actorName:'其他用户'})).request;
+    assert.equal(approved.events.at(-1).adminOverride, false);
+    assert.equal(approved.events.at(-1).actorName, lead.name);
+    await get(`/requests/${request.id}`, peer, 404);
     await act(request.id, buyer, 'order', {orderReference: 'PO-LAB-28'});
     const received = (await act(request.id, pm, 'receive')).request;
     assert.equal(received.events.at(-1).adminOverride, true);
@@ -334,12 +381,13 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     assert.equal(await server.checkWarehouse(keeper.id), false);
     await get(`/requests/${request.id}`, keeper, 404);
     await assign(keeper, electronics, 'storekeeper');
-    await act(request.id, keeper, 'stock', {location: 'B-02'});
+    expect(await receivePhoto(server,keeper.cookie,request.items[0].id,'B-02'),201);
     const found = await get('/inventory?q=' + encodeURIComponent('内六角螺钉'), member);
     assert.deepEqual(found.items.map(i => [i.location, i.quantity]), [['A-01', 13], ['B-02', 10]]);
     const self = (await create(pm, [standard], {teamId: electronics})).request;
     await act(self.id, pm, 'submit');
-    assert.equal((await act(self.id, pm, 'approve')).request.events.at(-1).adminOverride, true);
+    await act(self.id, pm, 'approve', {}, 403);
+    assert.equal((await act(self.id, otherLead, 'approve')).request.events.at(-1).actorName, otherLead.name);
   });
 
   await t.test('64 MiB streaming boundary including chunked uploads, rejected bodies leave no files', async () => {
@@ -388,12 +436,12 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     const line = {...standard, name: '库存精度上限测试', spec: 'MAX-SAFE', quantity: 1};
     const draft = (await create(member, [line], {title: '库存累加上限'})).request;
     await act(draft.id, member, 'submit');
-    await act(draft.id, pm, 'approve');
+    await act(draft.id, lead, 'approve');
     await act(draft.id, buyer, 'order', {orderReference: 'OVERFLOW-TEST'});
     const received = (await act(draft.id, member, 'receive')).request;
-    auditDb.prepare('INSERT INTO pc_inventory(id,kind,name,spec,unit,location,quantity,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-      .run('overflow-fixture', line.kind, line.name, line.spec, line.unit, 'LIMIT-TEST', Number.MAX_SAFE_INTEGER, new Date().toISOString());
-    await act(draft.id, keeper, 'stock', {location: 'LIMIT-TEST'}, 409);
+    auditDb.prepare('INSERT INTO pc_inventory(id,kind,name,spec,unit,location,quantity,updated_at,category) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run('overflow-fixture', line.kind, line.name, line.spec, line.unit, 'LIMIT-TEST', Number.MAX_SAFE_INTEGER, new Date().toISOString(), '标准件');
+    expect(await receivePhoto(server,keeper.cookie,draft.items[0].id,'LIMIT-TEST'),409);
     assert.deepEqual((await get('/requests/' + draft.id, member)).request, received);
     assert.equal(auditDb.prepare('SELECT COUNT(*) AS n FROM pc_stock_receipts WHERE request_id=?').get(draft.id).n, 0);
     assert.equal(auditDb.prepare('SELECT quantity FROM pc_inventory WHERE id=?').get('overflow-fixture').quantity, Number.MAX_SAFE_INTEGER);
@@ -414,4 +462,424 @@ test('procurement from cart to warehouse with real HTTP, sessions, SQLite and st
     expect(await http(server, model.url, {who: otherLead}), 404);
     assert.equal(probeHits, 0);
   });
+});
+
+test('single-item notes across workbench/reports/exports/warehouse and single-item approval return workflow', {timeout: 90_000}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gitpolar-procurement-notes-return-'));
+  const server = await launch(directory);
+  t.after(async () => {
+    await server.stop();
+    await rm(directory, {recursive: true, force: true, maxRetries: 3});
+  });
+  const pc = (who, path, method = 'GET', input) =>
+    http(server, base + path, {who, method, ...(input !== undefined ? {input} : {})});
+
+  const setupResp = await http(server, '/api/setup', {method: 'POST', input: {username: 'superadmin', name: '超管', password}});
+  const superAdmin = {...expect(setupResp, 201).user, cookie: setupResp.cookie};
+  const users = {};
+  for (const [username, name, role] of [
+    ['member', '机械申请人', 'reader'],
+    ['lead', '机械组长', 'writer'],
+    ['chief', '采购负责人', 'writer'],
+    ['pmadmin', '普通项管', 'admin'],
+  ]) {
+    const created = expect(await http(server, '/api/users', {who: superAdmin, method: 'POST', input: {username, name, role, password}}), 201).user;
+    const login = await http(server, '/api/login', {method: 'POST', input: {username, password}});
+    expect(login);
+    users[username] = {...created, cookie: login.cookie};
+  }
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.member.id, teamId: mechanical, role: 'member'}));
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.lead.id, teamId: mechanical, role: 'lead'}));
+  expect(await pc(superAdmin, '/chiefs', 'POST', {userId: users.chief.id}), 201);
+
+  // 1. BOM paste import maps 单件备注 to item.note cleanly
+  const pasted = expect(await pc(users.member, '/imports?format=paste', 'POST', {
+    text: '名称\t规格\t单件备注\t数量\t单位\t单价\n导入轴承\t6704ZZ\t导入备注三号工位\t4\t个\t12.50',
+  }), 201);
+  assert.equal(pasted.items.length, 1);
+  assert.equal(pasted.items[0].note, '导入备注三号工位');
+
+  // 2. Create request with per-item notes, edit & verify clear works, then restore note
+  const items = [
+    {kind: 'standard', discipline: 'mechanical', name: '单件备注货品 A', spec: 'M3×12', note: 'A件发往三号工位', quantity: 2, unit: '颗', unitPriceCents: 150},
+    {kind: 'standard', discipline: 'mechanical', name: '单件备注货品 B', spec: 'M4×16', note: 'B件需配套发黑垫片', quantity: 5, unit: '颗', unitPriceCents: 200},
+  ];
+  const created = expect(await pc(users.member, '/requests', 'POST', {title: '单件备注与退回测试单', teamId: mechanical, items}), 201).request;
+  assert.equal(created.items[0].note, 'A件发往三号工位');
+  assert.equal(created.items[1].note, 'B件需配套发黑垫片');
+
+  const cleared = expect(await pc(users.member, `/requests/${created.id}`, 'PATCH', {
+    items: [
+      {...created.items[0], note: ''},
+      created.items[1],
+    ],
+  })).request;
+  assert.equal(cleared.items[0].note, '');
+  const restoredNote = expect(await pc(users.member, `/requests/${created.id}`, 'PATCH', {
+    items: [
+      {...cleared.items[0], note: 'A件更新后备注'},
+      cleared.items[1],
+    ],
+  })).request;
+  assert.equal(restoredNote.items[0].note, 'A件更新后备注');
+
+  // 3. Submit and check permission boundaries for returnItem
+  expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'submit'}));
+  assert.equal((await pc(users.chief, `/requests/${created.id}/actions`, 'POST', {action: 'returnItem', itemId: restoredNote.items[0].id, reason: '采购不能提前退'})).status, 403);
+  assert.equal((await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'returnItem', itemId: restoredNote.items[0].id, reason: '申请人不能自退'})).status, 403);
+  assert.equal((await pc(users.pmadmin, `/requests/${created.id}/actions`, 'POST', {action: 'returnItem', itemId: restoredNote.items[0].id, reason: '普通管理员不能代组长退'})).status, 403);
+
+  // Workbench search finds items by 单件备注
+  const wbSearch = expect(await pc(users.lead, `/workbench?q=${encodeURIComponent('配套发黑垫片')}`));
+  assert.equal(wbSearch.items.length, 1);
+  assert.equal(wbSearch.items[0].note, 'B件需配套发黑垫片');
+
+  // 4. Lead returns item A individually; parent stays submitted with 1 active item (B) and 1 returned (A)
+  const retRes = expect(await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {
+    action: 'returnItem',
+    itemId: restoredNote.items[0].id,
+    reason: 'A件长度需改为 M3×16',
+  }));
+  assert.equal(retRes.itemReturn.parentSuperseded, false);
+  const parentAfter = retRes.request;
+  assert.equal(parentAfter.state, 'submitted');
+  assert.equal(parentAfter.activeItemCount, 1);
+  assert.equal(parentAfter.returnedItemCount, 1);
+  assert.equal(parentAfter.totalCents, 1000); // Only item B (5 * 200)
+  const itemA = parentAfter.items.find(it => it.id === restoredNote.items[0].id);
+  const itemB = parentAfter.items.find(it => it.id === restoredNote.items[1].id);
+  assert.equal(itemA.returnReason, 'A件长度需改为 M3×16');
+  assert.equal(itemA.returnActorName, '机械组长');
+  assert.equal(itemA.returnSourceState, 'submitted');
+  assert.equal(itemA.returnRevisionState, 'rejected');
+  assert.equal(itemA.note, 'A件更新后备注');
+  assert.ok(itemA.returnRevisionId);
+  // Cannot return the same item twice
+  assert.equal((await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'returnItem', itemId: itemA.id, reason: '重复退回'})).status, 409);
+
+  // Check revision request created for item A
+  const revReq = expect(await pc(users.member, `/requests/${itemA.returnRevisionId}`)).request;
+  assert.equal(revReq.state, 'rejected');
+  assert.equal(revReq.notes, ''); // notes not polluted by return reason
+  assert.equal(revReq.returnedFrom.reason, 'A件长度需改为 M3×16');
+  assert.equal(revReq.returnedFrom.actorName, '机械组长');
+  assert.equal(revReq.returnedFrom.sourceState, 'submitted');
+  assert.equal(revReq.returnedFrom.requestId, created.id);
+  assert.equal(revReq.items.length, 1);
+  assert.equal(revReq.items[0].note, 'A件更新后备注');
+
+  // Applicant edits & resubmits revision request; parent reflects live revision state
+  expect(await pc(users.member, `/requests/${revReq.id}`, 'PATCH', {
+    items: [{...revReq.items[0], spec: 'M3×16', note: '已按组长要求改长'}],
+  }));
+  expect(await pc(users.member, `/requests/${revReq.id}/actions`, 'POST', {action: 'submit'}));
+  const parentRefreshed = expect(await pc(users.lead, `/requests/${created.id}`)).request;
+  assert.equal(parentRefreshed.items.find(it => it.id === itemA.id).returnRevisionState, 'submitted');
+
+  // 5. Parent continues smoothly through lead approve -> chief approve -> reports/export -> warehouse stock
+  expect(await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'approve'}));
+  // Lead cannot return in approved stage
+  assert.equal((await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'returnItem', itemId: itemB.id, reason: '组长已无权退回'})).status, 403);
+  expect(await pc(users.chief, `/requests/${created.id}/actions`, 'POST', {action: 'chiefApprove'}));
+
+  // Reports API & exports include 单件备注 and exclude returned item A from parent
+  const reports = expect(await pc(users.chief, `/reports?teamId=${mechanical}`));
+  const parentReportItems = reports.items.filter(it => it.requestId === created.id);
+  assert.equal(parentReportItems.length, 1);
+  assert.equal(parentReportItems[0].name, '单件备注货品 B');
+  assert.equal(parentReportItems[0].note, 'B件需配套发黑垫片');
+  for (const format of ['xlsx', 'docx']) {
+    const file = expect(await pc(users.chief, `/reports/export?teamId=${mechanical}&format=${format}`));
+    const xml = Object.entries(unzipSync(new Uint8Array(file)))
+      .filter(([name]) => name.endsWith('.xml'))
+      .map(([, buf]) => Buffer.from(buf).toString('utf8'))
+      .join('');
+    assert.match(xml, /单件备注/);
+    assert.match(xml, /B件需配套发黑垫片/);
+  }
+  const exportedZip = expect(await pc(users.chief, '/export', 'POST', {itemIds: [itemB.id]}));
+  const bomCsv = Buffer.from(unzipSync(new Uint8Array(exportedZip))['BOM.csv']).toString('utf8');
+  assert.match(bomCsv, /单件备注/);
+  assert.match(bomCsv, /B件需配套发黑垫片/);
+
+  // Progress overview carries item notes & return fields
+  const overview = expect(await pc(users.chief, '/progress-overview'));
+  const ovParent = overview.requests.find(r => r.id === created.id);
+  assert.equal(ovParent.items.find(it => it.id === itemB.id).note, 'B件需配套发黑垫片');
+  assert.equal(ovParent.items.find(it => it.id === itemA.id).returnReason, 'A件长度需改为 M3×16');
+
+  // Warehouse pending only shows active item B with its note; stocking B finishes parent
+  const whBefore = expect(await http(server, '/api/warehouse', {who: users.chief}));
+  const pendingForParent = whBefore.pending.filter(p => p.requestId === created.id);
+  assert.equal(pendingForParent.length, 1);
+  assert.equal(pendingForParent[0].id, itemB.id);
+  assert.equal(pendingForParent[0].note, 'B件需配套发黑垫片');
+  expect(await receivePhoto(server, users.chief.cookie, itemB.id, 'B-02'), 201);
+  assert.equal(expect(await pc(users.chief, `/requests/${created.id}`)).request.state, 'stocked');
+  const whAfter = expect(await http(server, '/api/warehouse', {who: users.chief}));
+  assert.equal(whAfter.received.find(r => r.itemId === itemB.id).note, 'B件需配套发黑垫片');
+
+  // 6. Returning the last active item supersedes parent into trash and protects against premature purge/restore
+  const single = expect(await pc(users.member, '/requests', 'POST', {
+    title: '单件全退替代测试',
+    teamId: mechanical,
+    items: [{kind: 'standard', discipline: 'mechanical', name: '唯一货品', spec: '608ZZ', note: '紧急装车', quantity: 2, unit: '个', unitPriceCents: 300}],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${single.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${single.id}/actions`, 'POST', {action: 'approve'}));
+  const lastRet = expect(await pc(users.chief, `/requests/${single.id}/actions`, 'POST', {
+    action: 'returnItem',
+    itemId: single.items[0].id,
+    reason: '供应商停产，请换型号',
+  }));
+  assert.equal(lastRet.itemReturn.parentSuperseded, true);
+  assert.ok(lastRet.request.trashedAt);
+  assert.equal(lastRet.request.trashType, 'superseded');
+  assert.equal(lastRet.request.supersededById, lastRet.itemReturn.revisionId);
+  assert.equal((await pc(users.chief, `/requests/${single.id}/restore`, 'POST', {})).status, 409);
+  assert.equal((await pc(users.chief, `/trash/${single.id}`, 'DELETE')).status, 409);
+  const singleRev = expect(await pc(users.member, `/requests/${lastRet.itemReturn.revisionId}`)).request;
+  assert.equal(singleRev.state, 'rejected');
+  assert.equal(singleRev.returnedFrom.sourceState, 'approved');
+  assert.equal(singleRev.items[0].note, '紧急装车');
+
+  // 7. Unplaced ordered request allows single-item return; once parcel attached, returnItem is blocked (409)
+  const unplaced = expect(await pc(users.member, '/requests', 'POST', {
+    title: '未下单单件退回测试',
+    teamId: mechanical,
+    items: [
+      {kind: 'standard', discipline: 'mechanical', name: '未下单件 1', spec: 'S1', note: '备注1', quantity: 1, unit: '件', unitPriceCents: 100},
+      {kind: 'standard', discipline: 'mechanical', name: '未下单件 2', spec: 'S2', note: '备注2', quantity: 1, unit: '件', unitPriceCents: 200},
+    ],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${unplaced.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${unplaced.id}/actions`, 'POST', {action: 'approve'}));
+  expect(await pc(users.chief, `/requests/${unplaced.id}/actions`, 'POST', {action: 'chiefApprove'}));
+  const ordRet = expect(await pc(users.chief, `/requests/${unplaced.id}/actions`, 'POST', {
+    action: 'returnItem',
+    itemId: unplaced.items[0].id,
+    reason: '未下单件 1 缺货',
+  }));
+  assert.equal(ordRet.request.state, 'ordered');
+  assert.equal(ordRet.request.activeItemCount, 1);
+  assert.equal(ordRet.itemReturn.sourceState, 'ordered');
+  expect(await pc(users.chief, `/requests/${unplaced.id}/parcels`, 'POST', {
+    stage: 'ordered',
+    carrier: '顺丰',
+    trackingNumber: 'SF1234567890',
+  }), 201);
+  assert.equal((await pc(users.chief, `/requests/${unplaced.id}/actions`, 'POST', {
+    action: 'returnItem',
+    itemId: unplaced.items[1].id,
+    reason: '已关联包裹不能退回',
+  })).status, 409);
+
+  // 8. Cannot send an approval-returned machining STEP item into a Quanzhou quote batch
+  const stepFile = expect(await http(server, `${base}/files?name=bracket.step`, {
+    method: 'POST', who: users.member, raw: Buffer.from('ISO-10303-21; bracket;'),
+  }), 201).file;
+  const machReq = expect(await pc(users.member, '/requests', 'POST', {
+    title: '加工件单件退回防送报测试',
+    teamId: mechanical,
+    items: [
+      {kind: 'machining', discipline: 'mechanical', category: 'CNC', name: '加工件 1', spec: '6061', note: '加工备注 1', quantity: 1, unit: '件', fileId: stepFile.id, threads: []},
+      {kind: 'machining', discipline: 'mechanical', category: 'CNC', name: '加工件 2', spec: '6061', note: '加工备注 2', quantity: 1, unit: '件', fileId: stepFile.id, threads: []},
+    ],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${machReq.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${machReq.id}/actions`, 'POST', {action: 'returnItem', itemId: machReq.items[0].id, reason: '孔位需改'}));
+  expect(await pc(users.lead, `/requests/${machReq.id}/actions`, 'POST', {action: 'approve'}));
+  assert.equal((await pc(users.chief, '/quotes', 'POST', {itemIds: [machReq.items[0].id]})).status, 409);
+  const qBatch = expect(await pc(users.chief, '/quotes', 'POST', {itemIds: [machReq.items[1].id]}), 201).batch;
+  assert.equal(qBatch.lines[0].note, '加工备注 2');
+});
+
+test('frontend discipline forms and item progress helpers handle itemNote and single-item returns across all disciplines', async () => {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === './categories.js' && context.parentURL?.includes('/procurement/')) {
+        return nextResolve('../backend/procurement-categories.mjs', context);
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  const { renderDisciplineForm, buildDisciplineItem } = await import('../procurement/disciplines.js');
+  const { describeItemProgress } = await import('../procurement/progress.js');
+  const esc = v => String(v ?? '');
+  const icon = () => '';
+  const field = (label, control) => `<label>${label}${control}</label>`;
+  const option = (v, t) => `<option value="${v}">${t}</option>`;
+  const priceInput = () => '';
+  const categories = ['标准件', 'PCB打样', '电子元器件', '开发板与模块', '线材', '宣传物料', '其他'];
+
+  const modes = [
+    ['mechanical', 'standard'],
+    ['hardware', 'pcb'],
+    ['hardware', 'component'],
+    ['embedded', 'simple'],
+    ['publicity', 'simple'],
+    ['algorithm', 'simple'],
+  ];
+  for (const [discipline, mode] of modes) {
+    const html = renderDisciplineForm({
+      discipline, mode, item: { name: '测试件', spec: 'S', note: '初始单件备注', quantity: 2, unit: '件' },
+      gerberState: null, itemImages: [], esc, icon, field, option, priceInput, categories,
+    });
+    assert.match(html, /name="itemNote"/, `${discipline}/${mode} missing itemNote field`);
+    assert.match(html, /初始单件备注/, `${discipline}/${mode} did not prefill item.note`);
+
+    const makeForm = itemNote => ({ dataset: { discipline, mode }, _values: {
+      name: '测试件', unit: '件', quantity: '2', price: '10.00', spec: 'S', package: '0603', itemNote,
+    } });
+    const built = buildDisciplineItem({
+      form: makeForm('新备注'),
+      inputs: f => f._values,
+      safeUrl: () => '',
+      cents: () => 1000,
+      original: { note: '旧备注' },
+      gerberState: null,
+      itemImages: [],
+    });
+    assert.equal(built.note, '新备注', `${discipline}/${mode} did not save note`);
+    const cleared = buildDisciplineItem({
+      form: makeForm(''),
+      inputs: f => f._values,
+      safeUrl: () => '',
+      cents: () => 1000,
+      original: { note: '旧备注' },
+      gerberState: null,
+      itemImages: [],
+    });
+    assert.equal(cleared.note, '', `${discipline}/${mode} failed to clear original note`);
+  }
+
+  const retProgress = describeItemProgress({
+    returnReason: '规格错误',
+    returnActorName: '机械组长',
+    returnSourceState: 'submitted',
+    returnRevisionId: 'rev-1',
+    returnRevisionState: 'rejected',
+  }, { state: 'submitted' });
+  assert.equal(retProgress.headline, '单件已单独退回');
+  assert.equal(retProgress.revisionId, 'rev-1');
+  assert.match(retProgress.approver, /机械组长.*规格错误/);
+
+  const revProgress = describeItemProgress({}, {
+    state: 'rejected',
+    lastEventAction: 'item_return',
+    lastEventActor: '采购负责人',
+    returnedFrom: { sourceState: 'approved', actorName: '采购负责人' },
+  });
+  assert.equal(revProgress.headline, '单件退回待修订');
+  assert.equal(revProgress.stepIndex, 2);
+});
+
+test('applicant can withdraw submitted/approved requests back to draft before purchase confirmation, edit and resubmit', {timeout: 90_000}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gitpolar-procurement-withdraw-'));
+  const server = await launch(directory);
+  t.after(async () => {
+    await server.stop();
+    await rm(directory, {recursive: true, force: true, maxRetries: 3});
+  });
+  const pc = (who, path, method = 'GET', input) =>
+    http(server, base + path, {who, method, ...(input !== undefined ? {input} : {})});
+
+  const setupResp = await http(server, '/api/setup', {method: 'POST', input: {username: 'superadmin', name: '超管', password}});
+  const superAdmin = {...expect(setupResp, 201).user, cookie: setupResp.cookie};
+  const users = {};
+  for (const [username, name, role] of [
+    ['member', '申请人甲', 'reader'],
+    ['peer', '同组组员乙', 'reader'],
+    ['lead', '机械组长', 'writer'],
+    ['chief', '采购负责人', 'writer'],
+  ]) {
+    const created = expect(await http(server, '/api/users', {who: superAdmin, method: 'POST', input: {username, name, role, password}}), 201).user;
+    const login = await http(server, '/api/login', {method: 'POST', input: {username, password}});
+    expect(login);
+    users[username] = {...created, cookie: login.cookie};
+  }
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.member.id, teamId: mechanical, role: 'member'}));
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.peer.id, teamId: mechanical, role: 'member'}));
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.lead.id, teamId: mechanical, role: 'lead'}));
+  expect(await pc(superAdmin, '/chiefs', 'POST', {userId: users.chief.id}), 201);
+
+  const created = expect(await pc(users.member, '/requests', 'POST', {
+    title: '主动撤回修改测试单',
+    teamId: mechanical,
+    items: [{kind: 'standard', discipline: 'mechanical', name: '深沟球轴承', spec: '6704ZZ', note: '原备注', quantity: 2, unit: '个', unitPriceCents: 500}],
+  }), 201).request;
+  // Draft cannot be withdrawn again
+  assert.equal((await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'withdraw'})).status, 409);
+
+  // 1. Withdraw while submitted (待组长审批)
+  expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'submit'}));
+  assert.ok(expect(await pc(users.lead, '/inbox')).requests.some(r => r.id === created.id));
+  assert.equal((await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'withdraw'})).status, 403);
+  assert.equal((await pc(users.chief, `/requests/${created.id}/actions`, 'POST', {action: 'withdraw'})).status, 403);
+  assert.equal((await pc(users.peer, `/requests/${created.id}/actions`, 'POST', {action: 'withdraw'})).status, 404);
+
+  const withdrawnSub = expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {
+    action: 'withdraw',
+    note: '漏填了垫片，撤回补上',
+  })).request;
+  assert.equal(withdrawnSub.state, 'draft');
+  assert.equal(withdrawnSub.events.at(-1).action, 'withdraw');
+  assert.equal(withdrawnSub.events.at(-1).note, '漏填了垫片，撤回补上');
+  assert.ok(!expect(await pc(users.lead, '/inbox')).requests.some(r => r.id === created.id));
+
+  // Edit withdrawn draft & resubmit
+  const edited1 = expect(await pc(users.member, `/requests/${created.id}`, 'PATCH', {
+    items: [
+      {...withdrawnSub.items[0], quantity: 6, note: '修改为6个'},
+      {kind: 'standard', discipline: 'mechanical', name: '配套垫片', spec: 'M4', note: '补加垫片', quantity: 10, unit: '片', unitPriceCents: 20},
+    ],
+  })).request;
+  assert.equal(edited1.items.length, 2);
+  expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'approve'}));
+  assert.ok(expect(await pc(users.chief, '/inbox')).requests.some(r => r.id === created.id));
+
+  // 2. Withdraw while approved (待采购审批, before chiefApprove)
+  const withdrawnApp = expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {
+    action: 'withdraw',
+    note: '采购前再改一下数量',
+  })).request;
+  assert.equal(withdrawnApp.state, 'draft');
+  assert.ok(!expect(await pc(users.chief, '/inbox')).requests.some(r => r.id === created.id));
+  // Modify and go through full lead -> chief approval again
+  expect(await pc(users.member, `/requests/${created.id}`, 'PATCH', {
+    items: [{...withdrawnApp.items[0], quantity: 8, note: '最终确定8个'}],
+  }));
+  expect(await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${created.id}/actions`, 'POST', {action: 'approve'}));
+  expect(await pc(users.chief, `/requests/${created.id}/actions`, 'POST', {action: 'chiefApprove'}));
+
+  // 3. After purchase confirmation (ordered), applicant can NO LONGER withdraw (409)
+  assert.equal((await pc(users.member, `/requests/${created.id}/actions`, 'POST', {action: 'withdraw'})).status, 409);
+
+  // 4. Quanzhou quote guard: blocked while pending quote; allowed after pass quote & cleanly releases FK for editing
+  const stepFile = expect(await http(server, `${base}/files?name=arm.step`, {
+    method: 'POST', who: users.member, raw: Buffer.from('ISO-10303-21; arm;'),
+  }), 201).file;
+  const mach = expect(await pc(users.member, '/requests', 'POST', {
+    title: '报价前撤回测试',
+    teamId: mechanical,
+    items: [{kind: 'machining', discipline: 'mechanical', category: 'CNC', name: '摇臂', spec: '6061', note: '先打样', quantity: 1, unit: '件', fileId: stepFile.id, threads: []}],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${mach.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${mach.id}/actions`, 'POST', {action: 'approve'}));
+  const batch = expect(await pc(users.chief, '/quotes', 'POST', {itemIds: [mach.items[0].id]}), 201).batch;
+  assert.equal((await pc(users.member, `/requests/${mach.id}/actions`, 'POST', {action: 'withdraw'})).status, 409);
+  expect(await pc(users.chief, `/quotes/${batch.id}/results`, 'POST', {
+    returnIssues: false,
+    results: [{itemId: mach.items[0].id, expectedState: 'pending', activityPrice: '6.80'}],
+  }));
+  const withdrawnQuoted = expect(await pc(users.member, `/requests/${mach.id}/actions`, 'POST', {action: 'withdraw'})).request;
+  assert.equal(withdrawnQuoted.state, 'draft');
+  // Editing items must succeed without FK constraint errors
+  const patchedQuoted = expect(await pc(users.member, `/requests/${mach.id}`, 'PATCH', {
+    items: [{...withdrawnQuoted.items[0], quantity: 3, note: '撤回后改数量'}],
+  })).request;
+  assert.equal(patchedQuoted.items[0].quantity, 3);
+  assert.equal(patchedQuoted.items[0].note, '撤回后改数量');
 });

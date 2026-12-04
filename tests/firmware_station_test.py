@@ -11,11 +11,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'tools' / 'firmware'
 import serial
 from station import Console
 from telemetry import Receiver, checksum, version_frame
-from toolchain import run_flash, digest, check_tree, generate, git
+from toolchain import run_flash, digest, check_tree, generate, git, stamp
 
 SOURCE = {'repository':'gitee.com/example/bench','ref':'teams/lab/dm','oid':'2'*40,'family':'dm','tree':'1'*40}
 
 class StationTests(unittest.TestCase):
+    def test_nas_identity_survives_keil_rw_compression_and_uses_ram_for_usb(self):
+        source={**SOURCE,'repository':'gitpolar.local/polar-lab/engineer-firmware'}
+        build=str(uuid.uuid4())
+        frame=version_frame(source,build)
+        self.assertEqual(Receiver().feed(frame)['events'][0]['buildId'],build)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            unit=root/'usb_task.c'
+            unit.write_bytes(b'#include "usb_task.h"\nvoid task(void) {\n    MX_USB_DEVICE_Init();\n        UsbSendData();\n}')
+            stamp(root,{'identityMode':'srpp','usbSource':unit.name},source,build)
+            self.assertIn('static const unsigned char gitpolar_identity_frame', (root/'gitpolar_build.h').read_text())
+            text=unit.read_text()
+            self.assertLess(text.index('memcpy(gitpolar_tx_frame'),text.index('MX_USB_DEVICE_Init();'))
+            self.assertIn('USB_Transmit(gitpolar_tx_frame',text)
+
     def test_srpp_chunking_corrupt_and_legacy(self):
         self.assertEqual(checksum(b'123456789',8),0x0b)
         self.assertEqual(checksum(b'123456789',16),0x6f91)
@@ -48,7 +63,11 @@ class StationTests(unittest.TestCase):
         try:
             with console.lock:
                 console.device = serial.serial_for_url('loop://',timeout=0)
-                console.device.write(version_frame(SOURCE))
+                console.connection = str(uuid.uuid4())
+            packet = version_frame(SOURCE)
+            with self.assertRaises(ValueError):
+                console.write(str(uuid.uuid4()),packet)
+            self.assertEqual(console.write(console.connection,packet),len(packet))
             until = time.monotonic()+2
             while time.monotonic()<until:
                 status,samples = console.collect()
@@ -56,6 +75,7 @@ class StationTests(unittest.TestCase):
                     break
                 time.sleep(.02)
             self.assertTrue(samples)
+            self.assertEqual(samples[-1]['connection'],console.connection)
             self.assertEqual(status['identity']['oid'],SOURCE['oid'])
             console.close()
             self.assertIsNone(console.collect()[0]['identity'])

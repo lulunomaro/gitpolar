@@ -17,12 +17,12 @@ export async function finishOAuth(req,res,params) {
   attempts.delete(state);res.setHeader('Set-Cookie',setCookie(stateName,'',0));
   if(params.get('error')==='access_denied')return redirect('/?auth=cancelled');
   try {
-    if(!params.get('code')||params.has('error'))throw new Error('No authorization code.');
+    if(!params.get('code')||params.has('error'))throw new Error('未收到授权码。');
     const exchange=await fetch('https://github.com/login/oauth/access_token',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,code:params.get('code'),redirect_uri:callbackUrl,code_verifier:attempt.verifier}),signal:AbortSignal.timeout(10000),redirect:'error'});
-    const token=await exchange.json();if(!exchange.ok||!token.access_token)throw new Error('Token exchange failed.');
+    const token=await exchange.json();if(!exchange.ok||!token.access_token)throw new Error('令牌交换失败。');
     const response=await fetch('https://api.github.com/user',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token.access_token}`,'User-Agent':'gitpolar'},signal:AbortSignal.timeout(10000),redirect:'error'});
     const profile=await response.json();
-    if(!response.ok||!Number.isSafeInteger(profile.id)||typeof profile.login!=='string')throw new Error('Invalid GitHub profile.');
+    if(!response.ok||!Number.isSafeInteger(profile.id)||typeof profile.login!=='string')throw new Error('GitHub 个人资料无效。');
     let user=db.prepare('SELECT id FROM users WHERE github_id=?').get(profile.id);
     if(!user) {
       const allowed=(process.env.GITHUB_ALLOWED_USERS||'').toLowerCase().split(',').map(s=>s.trim());
@@ -34,5 +34,5 @@ export async function finishOAuth(req,res,params) {
     newSession(res,getUser(user.id));
     res.setHeader('Set-Cookie',[res.getHeader('Set-Cookie'),setCookie(stateName,'',0)]);
     return redirect('/');
-  }catch{console.error('GitHub sign-in failed. Check OAuth configuration and network access.');return redirect('/?auth=failed');}
+  }catch{console.error('GitHub 登录失败，请检查 OAuth 配置和网络连接。');return redirect('/?auth=failed');}
 }

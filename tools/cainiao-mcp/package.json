@@ -1,0 +1,58 @@
+{
+  "name": "parcel-pilot-mcp",
+  "version": "0.1.0",
+  "description": "Local-first MCP server that uses personal browser sessions to query Taobao and JD package progress.",
+  "type": "module",
+  "bin": {
+    "parcel-pilot-mcp": "./dist/server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "call-tool": "tsx src/cli/call-tool.ts",
+    "dev": "tsx src/server.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js",
+    "start:http": "node dist/http-server.js",
+    "login": "node dist/cli/open-login-browser.js cainiao",
+    "install:browser": "playwright install chromium"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.en.md",
+    ".env.example"
+  ],
+  "keywords": [
+    "ai-agent",
+    "browser-automation",
+    "local-first",
+    "mcp",
+    "model-context-protocol",
+    "package-tracking",
+    "packages",
+    "playwright",
+    "taobao",
+    "jd"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "cheerio": "^1.2.0",
+    "playwright": "^1.44.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.5"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "overrides": {
+    "ip-address": "10.2.0"
+  }
+}

@@ -160,7 +160,8 @@ test('real CLI success envelope binds QR and polling to the browser, isolates pe
   assert.equal((await request(server, '/api/session', {cookie: authorized.cookie})).value.user.id, session.value.user.id);
   const memberMeta = await request(server, '/api/procurement/meta', {cookie: memberAuth.cookie});
   assert.equal(memberMeta.value.projectManager, false);
-  assert.deepEqual(memberMeta.value.myRoles, [{teamId: 'mechanical', role: 'member'}]);
+  // 登录账号只有取得所属组后才可向相应组长提交申请。
+  assert.deepEqual(memberMeta.value.myRoles, []);
   inspect(server, db => db.prepare('DELETE FROM sessions WHERE user_id=?').run(memberSession.value.user.id));
   const revoked = await poll(server, memberFlow);
   assert.equal(revoked.value.status, 'expired');

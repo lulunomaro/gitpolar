@@ -24,7 +24,7 @@ async function pointers(repo, files) {
       const end = bytes.indexOf(10,offset);
       const [oid,type,length] = bytes.subarray(offset,end).toString().split(' ');
       const size = Number(length);
-      if (end<0 || oid!==id || type!=='blob' || !Number.isSafeInteger(size) || size<0 || end+size+2>bytes.length) throw new Error('Cannot inspect Git snapshot.');
+      if (end<0 || oid!==id || type!=='blob' || !Number.isSafeInteger(size) || size<0 || end+size+2>bytes.length) throw new Error('无法检查 Git 快照。');
       const pointer = lfsPointer(bytes.subarray(end+1,end+1+size));
       if (pointer) result.set(id,pointer);
       offset = end+size+2;

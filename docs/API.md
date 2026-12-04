@@ -14,7 +14,7 @@
 | `GET/POST /api/tokens` | 查看令牌元数据/创建一个仅返回一次明文的令牌。 |
 | `DELETE /api/tokens/ID` | 撤销当前用户自己的令牌。 |
 | `GET /api/events` | 已登录用户的 SSE 仓库更新事件。 |
-| `GET/POST /api/repos` | 列出真实仓库/创建 bare 仓库。 |
+| `GET/POST /api/repos` | 列出真实仓库/创建 bare 仓库。仓库名可用汉字、小写字母、数字、短横线和下划线，最多 48 个字符，须以汉字、字母或数字开头。 在 URL 中按 UTF-8 对仓库名进行百分号编码。 |
 | `GET/PATCH /api/repos/NAME` | 仓库信息/修改描述。 |
 | `POST /api/repository-context/resolve` | 通过远端或持久仓库 ID 识别当前图纸归属，显式报告多远端歧义。 |
 | `GET /api/repos/NAME/context?ref=main&path=...` | 仓库身份、账号权限、固定版本与图纸在该版本中的状态。 |
@@ -109,3 +109,5 @@ Git Smart HTTP 与 Git LFS 协议接口只接受有效的 gitpolar 访问令牌�
 采购附件允许申请人在同一张可编辑申请中保留项管代传的既有附件，不允许借此引用其他申请的私有附件。库存数量累加溢出返回 409，入库状态、流水、库存及操作记录在同一事务回滚。
 
 采购工作台新增日期/提交人目录、分页明细、BOM.zip / Excel / CSV / 粘贴表格导入与选中原文件打包导出，接口和交互规则见 [采购工作台交互](PROCUREMENT_WORKBENCH.md)。
+
+仓库文件页提供 PPT 逐页预览与 Word 编辑。`GET /api/repos/NAME/office/preview` 返回处理状态和页数，`office/slide` 用 `page` 选页。两者都接受 `ref` 和 `path`。`GET office/document` 读取固定版本，`PUT office/document` 以原始 DOCX 字节提交，必须传 `branch`、打开时的 `base`、`path` 及 `message`，新建时加 `new=1`。在线写入遵循仓库角色、文件锁和 Git LFS 规则。Linux 服务器的幻灯片和 DOC 转换需要 LibreOffice Impress/Writer、Poppler、bubblewrap 及中文字体。

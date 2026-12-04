@@ -1,3 +1,4 @@
+import { receivePhoto } from './warehouse-photo-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -30,7 +31,7 @@ async function launch(t) {
     return {status:response.status,value:response.headers.get('content-type')?.includes('application/json')?await response.json():Buffer.from(await response.arrayBuffer()),cookie:response.headers.get('set-cookie')?.split(';')[0]};
   }
   const pc=(path,options)=>request('/api/procurement'+path,options);
-  return {request,pc,directory};
+  return {origin,request,pc,directory};
 }
 const expect=(result,status=200)=>{assert.equal(result.status,status,JSON.stringify(result.value));return result.value;};
 
@@ -92,4 +93,49 @@ test('procurement workbench imports whole BOM batches, filters by date/person an
     const bad=await server.pc('/imports?format=paste',{method:'POST',who:alice,data:{text:'名称\t数量\n螺钉\t1.5'}});assert.equal(bad.status,400);assert.match(bad.value.error,/第 2 行/);
     assert.equal((await server.pc('/imports?format=paste',{method:'POST',data:{text:'名称\t数量\n螺钉\t1'}})).status,401);
   });
+  await t.test('通用类别可混合无图申请，库存、导出及换负责人按真实明细交接',async()=>{
+    const categories=['CNC','碳纤维','玻璃纤维','线材','板材','其他'];
+    const text='物料名称\t采购类别\t规格\t数量\t单位\t单价\n'+categories.map(c=>
+      ['同名物料',c,'规格 A',2,c==='线材'?'米':'件','1.50'].join('\t')).join('\n');
+    const imported=expect(await server.pc('/imports?format=paste',{method:'POST',who:alice,data:{text}}),201);
+    assert.deepEqual(imported.warnings,[]);
+    assert.deepEqual(imported.items.map(i=>i.category),categories);
+    const {request}=expect(await server.pc('/requests',{method:'POST',who:alice,data:{title:'通用物料采购',items:imported.items}}),201);
+    assert.equal(request.teamId,'mechanical');
+    const action=(who,action,fields={})=>server.pc('/requests/'+request.id+'/actions',{method:'POST',who,data:{action,...fields}});
+    const inbox=async who=>expect(await server.pc('/inbox',{who})).requests.map(row=>row.id);
+    const appoint=who=>server.pc('/chief',{method:'PUT',who:pm,data:{userId:who.id}});
+    expect(await server.pc('/assignments',{method:'PUT',who:pm,data:{userId:bob.id,teamId:'mechanical',role:'lead'}}));
+    expect(await appoint(outsider));
+    expect(await action(alice,'submit'));
+    assert.ok((await inbox(bob)).includes(request.id));
+    assert.ok(!(await inbox(outsider)).includes(request.id));
+    expect(await action(bob,'approve'));
+    assert.ok((await inbox(outsider)).includes(request.id));
+    expect(await appoint(pm));
+    assert.ok(!(await inbox(outsider)).includes(request.id));
+    assert.equal((await server.pc('/reports',{who:outsider})).status,403);
+    const filter='?teamId=mechanical&category='+encodeURIComponent('线材');
+    const report=expect(await server.pc('/reports'+filter,{who:pm})).requests.find(row=>row.id===request.id);
+    assert.equal(report.itemCount,1);assert.equal(report.totalCents,300);
+    for(const format of ['xlsx','docx']){
+      const file=expect(await server.pc('/reports/export'+filter+'&format='+format,{who:pm}));
+      const xml=Object.entries(unzipSync(file)).filter(([name])=>name.endsWith('.xml')).map(([,b])=>Buffer.from(b).toString('utf8')).join('');
+      assert.match(xml,/线材/);assert.match(xml,/通用物料采购/);assert.match(xml,/机械组/);assert.doesNotMatch(xml,/玻璃纤维/);
+    }
+    const queue=async()=>expect(await server.request('/api/warehouse',{who:outsider}));
+    assert.ok(!(await queue()).pending.some(row=>row.requestId===request.id));
+    expect(await action(bob,'chiefApprove'),403);
+    expect(await action(pm,'chiefReject',{note:'请补全规格'}));
+    expect(await action(alice,'submit'));expect(await action(bob,'approve'));
+    expect(await action(pm,'chiefApprove'));
+    assert.equal((await queue()).pending.filter(row=>row.requestId===request.id).length,request.items.length);
+    for (const item of request.items) expect(await receivePhoto(server,outsider.cookie,item.id,'A1'),201);
+    assert.ok(!(await queue()).pending.some(row=>row.requestId===request.id));
+    const stock=expect(await server.pc('/inventory?q='+encodeURIComponent('同名物料'),{who:pm}));
+    assert.deepEqual(new Set(stock.items.map(i=>i.category)),new Set(categories));
+    const wire=expect(await server.pc('/inventory?category='+encodeURIComponent('线材'),{who:pm}));
+    assert.deepEqual(wire.items.map(i=>[i.quantity,i.unit]),[[2,'米']]);assert.equal(wire.receipts.length,1);
+  });
+
 });

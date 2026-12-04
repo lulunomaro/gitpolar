@@ -2,7 +2,7 @@
 Description=Gitpolar LAN Git and procurement service
 Wants=network-online.target
 After=network-online.target
-RequiresMountsFor=/var/lib/gitpolar /var/lib/gitpolar/repositories /var/lib/gitpolar/lfs /var/lib/gitpolar/procurement /mnt/hdd1
+RequiresMountsFor=/var/lib/gitpolar /var/lib/gitpolar/repositories /var/lib/gitpolar/lfs /var/lib/gitpolar/procurement /var/lib/gitpolar/album-previews /var/lib/gitpolar/office-preview /var/lib/gitpolar/firmware /var/lib/gitpolar/avatars /mnt/hdd1
 
 [Service]
 Type=simple

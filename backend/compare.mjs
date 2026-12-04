@@ -36,17 +36,17 @@ export async function compareVersions(repo,baseRef,headRef,path='') {
     changes.push({path:name,status:!before?'added':!after?'removed':'modified',kind:(after||before).kind,previewable:supported(name),before:before?{oid:before.oid,size:before.size,lfs:before.lfs,available:before.available}:null,after:after?{oid:after.oid,size:after.size,lfs:after.lfs,available:after.available}:null});
   }
   const oldObjects=new Set(old.data.files.map(identity)),seen=new Set();
-  const storage={newContentBytes:0,reusedContentBytes:0,newNativeBytes:0,newPreviewBytes:0,newMetadataBytes:0,newObjects:0,changedFiles:changes.length,scope:'Unique contents in head that are absent from base; this is not measured NAS disk usage.'};
+  const storage={newContentBytes:0,reusedContentBytes:0,newNativeBytes:0,newPreviewBytes:0,newMetadataBytes:0,newObjects:0,changedFiles:changes.length,scope:'统计的是源版本独有、基准版本中没有的内容。NAS 实际磁盘用量请查看存储统计。'};
   for(const file of next.data.files){const key=identity(file);if(seen.has(key))continue;seen.add(key);if(oldObjects.has(key)){storage.reusedContentBytes+=file.size;continue;}storage.newObjects++;storage.newContentBytes+=file.size;if(nativeFile(file))storage.newNativeBytes+=file.size;else if(file.path.startsWith('.gitpolar/previews/'))storage.newPreviewBytes+=file.size;else storage.newMetadataBytes+=file.size;}
-  if(path&&!a.has(path)&&!b.has(path))fail(404,'The selected file does not exist in either version.');
+  if(path&&!a.has(path)&&!b.has(path))fail(404,'两个版本中均不存在所选文件。');
   const selected=path||changes.find(c=>/\.sldasm$/i.test(c.path))?.path||changes.find(c=>c.previewable)?.path||next.data.files.find(f=>supported(f.path))?.path||old.data.files.find(f=>supported(f.path))?.path||'';
   const scopes=selected?[dependencyScope(old.data,old.manifest,selected),dependencyScope(next.data,next.manifest,selected)]:[];
   const dependencyPaths=new Set(scopes.flatMap(s=>s.paths));
-  const previews=selected?await Promise.all([previewInfo(repo,old.data.oid,selected,old),previewInfo(repo,next.data.oid,selected,next)]):[{available:false,reason:'unsupported',message:'Select a CAD file to preview.'},{available:false,reason:'unsupported',message:'Select a CAD file to preview.'}];
+  const previews=selected?await Promise.all([previewInfo(repo,old.data.oid,selected,old),previewInfo(repo,next.data.oid,selected,next)]):[{available:false,reason:'unsupported',message:'请选择要预览的 CAD 文件。'},{available:false,reason:'unsupported',message:'请选择要预览的 CAD 文件。'}];
   return {base:await commitInfo(repo,old.data.oid),head:await commitInfo(repo,next.data.oid),same:old.data.oid===next.data.oid,path:selected,changes:changes.map(c=>({...c,dependency:dependencyPaths.has(c.path)})),storage,dependencyScope:scopes.length&&scopes.every(s=>s.verified)?'explicit':'project-fallback',previews:{base:previews[0],head:previews[1]},components:componentChanges(...previews,old.data,next.data)};
 }
 export async function dependencyHistory(repo,ref,path,cursor='0'){
-  filePath(path);if(!/^\d{1,7}$/.test(cursor))fail(400,'Invalid history cursor.');
+  filePath(path);if(!/^\d{1,7}$/.test(cursor))fail(400,'历史记录游标无效。');
   const oid=await resolveRef(repo,ref),skip=Number(cursor),scan=60,limit=25;
   const output=await git(repo.name,['log','--first-parent','-z','--format=%H%x00%an%x00%aI%x00%s%x00%P','--max-count='+String(scan+1),'--skip='+skip,oid]);
   const fields=output.split('\0');if(fields.at(-1)==='')fields.pop();const rows=[];for(let i=0;i+4<fields.length;i+=5)rows.push({oid:fields[i],author:fields[i+1],date:fields[i+2],message:fields[i+3],parent:fields[i+4].split(' ')[0]});
@@ -61,7 +61,7 @@ export async function dependencyHistory(repo,ref,path,cursor='0'){
     const after=current,before=row.parent?await state(row.parent):null;
     current=before;consumed++;
     if(!after.source&&!before?.source)continue;
-    if(!after.verified)scope='project-fallback';
+    if ((after.source && !after.verified) || (before?.source && !before.verified)) scope='project-fallback';
     const sameSource=after.source===before?.source;
     const dependenciesChanged=after.dependencies!==before?.dependencies;
     if(!sameSource||dependenciesChanged||after.preview!==before?.preview){

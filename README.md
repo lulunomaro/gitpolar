@@ -1,5 +1,8 @@
 # gitpolar · NAS Git 服务
 
+[仓库协作、PR 审核、装配体人工合并与 NAS 自动检查](docs/REPOSITORY-COLLABORATION.md)
+
+
 gitpolar 现在使用真实后端：Git 官方 `git-http-backend` 提供 Smart HTTP，仓库以标准 bare repository 保存；账号、令牌、议题与锁信息使用 SQLite；SolidWorks 等大文件通过 Git LFS 存储。网页会在 Git push 后自动刷新提交、分支和文件。
 
 ## 本机运行
@@ -13,7 +16,7 @@ npm ci
 node server.mjs
 ```
 
-已安装且配置飞书 CLI 时，直接打开 `.env` 中的 `APP_ORIGIN` 地址，点击 **使用飞书登录 → 生成飞书登录二维码**，用手机飞书扫码确认即可。NAS 首次配置和项管归属见 [扫码登录说明](docs/LOGIN.md)。成员通过飞书首次登录加入，项管在 **管理后台 → 用户** 和 **采购与库存 → 团队权限** 分配权限。`APP_ORIGIN` 必须填写团队实际使用的地址，例如 `http://192.168.1.20:4317`，不要在给队友使用时仍填写 `127.0.0.1`。
+已安装且配置飞书 CLI 时，直接打开 `.env` 中的 `APP_ORIGIN` 地址，点击 **使用飞书登录**，在飞书官方页面用本人的账号确认授权。NAS 首次配置和项管归属见 [飞书登录说明](docs/LOGIN.md)。成员通过飞书首次登录加入，在 **管理后台 → 超级管理员** 管理全站权限，在 **采购 → 负责人设置** 指定组长和采购总负责人。`APP_ORIGIN` 必须填写团队实际使用的地址，例如 `http://192.168.1.20:4317`，不要在给队友使用时仍填写 `127.0.0.1`。
 
 完整工程 ZIP 使用固定版本的 yazl，三维预览使用本地 Three.js 和 OCCT WebAssembly 资源；本机首次启动前执行 `npm ci`。运行 `npm test` 会启动独立临时服务，并使用真实 Git / Git LFS 客户端执行集成测试，不会修改正式数据目录。
 
@@ -81,11 +84,11 @@ Git LFS 使用标准 Batch、Basic Transfer 和 Locking API。服务端验证上
 
 ## 飞书唯一登录
 
-**推荐使用 CLI 扫码登录**：打开 `/login/`，生成二维码、飞书扫码、自动返回原页面。Docker 已包含 CLI，配置保存在 NAS 数据卷中；普通成员不需要填写应用参数。详细操作见 [LOGIN.md](docs/LOGIN.md)。
+打开 `/login/`，点击 **使用飞书登录**。用手机飞书扫描网页上的二维码并确认后，原标签会自动进入个人工作台。Docker 包含 CLI，应用配置保存在 NAS 数据卷中。详细操作见 [LOGIN.md](docs/LOGIN.md)。
 
 网页及 NAS 正常运行只允许飞书登录。GitHub 登录、本地密码登录和密码初始化接口均禁用；旧密码会话不能继续登录。Git 客户端使用飞书账号下生成的 gitpolar 访问令牌。
 
-如使用备用网页 OAuth：
+使用网页 OAuth 时按以下步骤配置。
 
 1. 配置自建飞书应用的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`，回调设置为 `APP_ORIGIN/auth/feishu/callback`。
 2. 配置 `FEISHU_ALLOWED_TENANTS` 或 `FEISHU_ALLOWED_OPEN_IDS`；用 `FEISHU_ADMIN_OPEN_IDS` 指定项管的应用内 open_id。初次部署应先指定项管。
@@ -95,9 +98,9 @@ Git LFS 使用标准 Batch、Basic Transfer 和 Locking API。服务端验证上
 
 ## 采购、发加工与库存
 
-从主站导航进入 **采购与库存**（`/procurement/`）。标准件填写规格、数量和商品链接；加工件导入 STEP、在三维模型上人工标注螺纹面，可配同名 DWG，然后加入购物车，组成申请单。
+从主站进入 **采购**。在 **添加物料** 中选择 CNC、碳纤维、玻璃纤维、线材、板材、标准件或其他，填写规格、数量和单位。购买链接与预算单价可选。批量导入支持 Excel、CSV、粘贴表格及 BOM.zip。需要提供图纸时可附 STEP / DWG，STEP 支持人工螺纹标注。
 
-流程为 **组员提交 → 同组组长审批 → 采购登记订单 → 申请人确认到货 → 库管入库**。项管分配团队与职责。数据、附件、操作记录和入库流水持久化在 NAS；飞书入库流水同步和现有库存查询可按真实表结构配置。
+成员登录后可创建草稿。本站按飞书 CLI 通讯录识别成员归属，只有一个所属组时自动填入。组长在 **我的待办** 审核本组申请，通过后自动转交采购总负责人。管理员在 **负责人设置** 指定各组组长和一位全队采购总负责人。总负责人可按所属组、类别、状态及日期筛选，导出 Excel（.xlsx）或 Word（.docx）。总负责人审批通过后，每项物料进入侧边栏的 **入库管理**。所有已登录成员均可上传照片或用手机拍照确认入库，在 **已入库** 查看凭证、经手人和时间。
 
 使用、接口及飞书字段说明见 [采购系统说明](docs/PROCUREMENT.md)，协作者入口见 [协作交接](docs/COLLABORATION.md)。
 

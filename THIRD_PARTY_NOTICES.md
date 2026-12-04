@@ -1,3 +1,15 @@
+# standrobot串口
+
+`standrobot串口`（`/serial/`）基于 [Polarbear_SerialWeb](https://github.com/zici233/Polarbear_SerialWeb)（上游基座为 [Conductance-lab / SerialWeb](https://github.com/Conductance-lab/SerialWeb)）适配集成至 gitpolar（修改日期：2026-12-03），采用 GNU Affero General Public License v3.0（AGPL-3.0）许可，许可全文随附于 [serial/LICENSE](serial/LICENSE)，完整单文件对应源码可通过页面菜单「下载离线版到本地」（`/serial/offline.html`）直接获取。StandardRobot++ 串口帧、调试通道与姿态协议参考自 [Serial_Port_Assistant](https://gitee.com/y19zhc/Serial_Port_Assistant/tree/4cf8689b90e005ec2e7d0b728b8534e5af7de1d8)（原项目版权归是小企鹅呀及其贡献者，MIT 许可）。
+
+# Monaco Editor
+
+The firmware source editor uses Microsoft Monaco Editor under the MIT license. The distribution includes its license and third-party notices in public/firmware.
+
+# Feishu sign-in artwork
+
+The Feishu button icon and the static frame of the sign-in illustration come from [Feishu’s official sign-in page](https://accounts.feishu.cn/accounts/page/login).
+
 # Octicons
 
 Source: https://github.com/primer/octicons
@@ -646,11 +658,44 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
+# Mona Sans
+
+Copyright 2022 The Mona Sans Project Authors. Source: https://github.com/github/mona-sans.
+The bundled variable webfont is distributed under the SIL Open Font License 1.1.
+Full copyright and license text: `assets/fonts/MonaSans-OFL.txt`.
+
 # read-excel-file
 
 MIT License
 
 Copyright (c) 2018 gitlab.com/catamphetamine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+# parcel-pilot-mcp (tools/cainiao-mcp)
+
+Source: https://github.com/jieyangxchen/parcel-pilot-mcp
+
+MIT License
+
+Copyright (c) 2026
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

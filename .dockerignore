@@ -8,6 +8,11 @@ assets/gitpolar-original.png
 *.zip
 **/__pycache__
 tools/firmware/station.json
+tools/cainiao-mcp/node_modules
+tools/cainiao-mcp/data
+tools/cainiao-mcp/var
+tools/cainiao-mcp/browser-profiles
+tools/cainiao-mcp/tmp-login
 
 artifacts/
 solidworks-addin/bin*/

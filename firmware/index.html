@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>上位机 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script><script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css"><link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/firmware/styles.css"><link rel="stylesheet" href="/firmware/editor.css">
+  <script type="module" src="/ui/shell.js"></script><script type="module" src="/firmware/app.js"></script>
+</head>
+<body data-ui-page="firmware">
+  <a class="fw-skip" href="#fw-main">跳到上位机</a>
+  <main id="fw-main">
+    <header class="fw-heading">
+      <div><a class="fw-back" href="/#/">返回工作台</a><h1><span data-fw-icon="terminal"></span>上位机</h1><p id="repository" class="fw-muted" role="status">正在读取固件仓库…</p></div>
+      <div class="fw-station-choice"><label for="station">我的工位</label><select id="station"><option value="">正在读取…</option></select><button type="button" id="pair-open">连接工位</button></div>
+    </header>
+    <div class="fw-selectors">
+      <div class="fw-boards" role="group" aria-label="板卡"><button type="button" data-board="dji" aria-pressed="true">C 板</button><button type="button" data-board="dm" aria-pressed="false">妙板</button></div>
+      <label>分支<select id="branch" disabled></select></label><label>版本<select id="revision" disabled></select></label>
+    </div>
+    <nav class="fw-tabs" aria-label="上位机功能">
+      <button type="button" data-tab="overview" aria-current="page"><span data-fw-icon="book"></span>固件概览</button>
+      <button type="button" data-tab="code"><span data-fw-icon="code"></span>源码</button>
+      <button type="button" data-tab="build"><span data-fw-icon="play"></span>编译与烧录</button>
+      <button type="button" data-tab="serial"><span data-fw-icon="terminal"></span>串口监视器</button>
+    </nav>
+    <p id="notice" class="fw-notice" role="status" hidden></p>
+    <section data-panel="overview" aria-label="固件概览">
+      <div class="fw-overview"><section class="fw-box"><h2>固件功能</h2><div id="features"></div></section>
+      <aside class="fw-box fw-properties"><h2>工程配置</h2><dl id="properties"></dl></aside></div>
+    </section>
+    <section data-panel="code" aria-label="源码" hidden>
+      <div class="fw-code-layout"><aside class="fw-box fw-files"><h2>文件</h2><input type="search" id="find-file" placeholder="查找板卡文件…" aria-label="查找板卡文件">
+        <div id="tree" aria-label="文件列表"></div></aside>
+      <section class="fw-box fw-code"><div class="fw-box-head"><h2 id="file-name">选择文件</h2><span class="fw-muted" id="edit-state"></span></div>
+        <div id="editor"></div><p id="file-note" class="fw-muted"></p>
+        <form id="commit-form" class="fw-commit"><label>提交说明<input id="commit-message" required maxlength="300" placeholder="简述本次修改"></label>
+          <button id="save" class="fw-primary" disabled>提交修改</button><button type="button" id="desktop-edit" disabled>在 VS Code 中编辑</button></form>
+      </section></div>
+    </section>
+    <section data-panel="build" aria-label="编译与烧录" hidden>
+      <div class="fw-build-layout"><section class="fw-box fw-controls"><h2>工具链</h2>
+        <label>Keil 目标<select id="profile"></select></label>
+        <label class="fw-check"><input type="checkbox" id="generate">编译前用 STM32CubeMX 重新生成</label>
+        <button id="build" type="button" class="fw-primary" disabled>编译固件</button>
+        <hr><label>可烧录的构建<select id="image"></select></label><p id="hash" class="fw-muted"></p>
+        <button id="flash" type="button" disabled>烧录到开发板</button>
+      </section><section class="fw-box"><h2>工位记录</h2><div id="jobs"></div><pre id="log" aria-label="操作日志" hidden></pre></section></div>
+    </section>
+    <section data-panel="serial" aria-label="串口监视器" hidden>
+      <section class="fw-box"><h2>串口监视器</h2><div class="fw-serial-controls">
+        <label>串口<select id="port"></select></label><label>波特率<input type="number" id="baud" min="300" max="4000000" value="115200"></label>
+        <button type="button" id="serial-open" disabled>打开串口</button><button type="button" id="serial-close" disabled>关闭串口</button>
+      </div><p id="device-identity"></p><pre id="samples" aria-label="串口接收记录">等待串口数据…</pre></section>
+    </section>
+  </main>
+  <dialog id="pair-dialog" aria-labelledby="pair-title"><form method="dialog" class="fw-box-head"><h2 id="pair-title">连接 Windows 工位</h2><button aria-label="关闭" value="close">关闭</button></form>
+    <p>在安装了 Keil、STM32CubeMX 和 VS Code 的 Windows 电脑上运行工位程序。调试器和开发板连接到这台电脑。</p>
+    <p><a href="/firmware/station.zip" download="gitpolar-firmware-station.zip">下载 Windows 工位程序</a></p>
+    <form id="pair-form"><label>工位名称<input id="station-label" required maxlength="80" placeholder="例如：实验室电脑"></label><button class="fw-primary">生成配对密钥</button></form>
+    <p id="pair-result" role="status"></p><output id="pair-key" hidden></output>
+    <p>解压后在该目录运行下列命令，按提示输入配对密钥。</p><code id="pair-command"></code>
+  </dialog>
+</body></html>
