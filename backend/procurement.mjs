@@ -307,8 +307,8 @@ export function transaction(work, write = true) {
   }
 }
 
-export function account(req) {
-  const auth = authenticate(req, {includePersonal:true});
+export function account(req, {recordUsage = true} = {}) {
+  const auth = authenticate(req, {includePersonal:true, recordUsage});
   if (!auth?.user) fail(401, '请先登录 gitpolar。');
   if (req.method !== 'GET' && !auth.token) requireOrigin(req);
   const membership = req.procurementIdentity?.id === auth.user.id ? req.procurementIdentity.membership : null;

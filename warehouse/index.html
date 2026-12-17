@@ -32,7 +32,7 @@
         </div>
       </div>
       <section class="list" aria-labelledby="list-title">
-        <header class="list-head"><h2 id="list-title">待入库物料</h2><div class="list-actions"><button type="button" id="ai-entry-open" class="ai-button">AI 拍照快录</button><button type="button" id="refresh">刷新</button></div></header>
+        <header class="list-head"><h2 id="list-title">待入库物料</h2><div class="list-actions"><button type="button" id="ai-entry-open" hidden class="ai-button">AI 拍照快录</button><button type="button" id="refresh">刷新</button></div></header>
         <div id="actor-summary" class="actor-summary" hidden></div>
         <div id="rows"></div>
       </section>
@@ -62,18 +62,24 @@
     <div class="dialog-head"><h2 id="ai-entry-title">AI 拍照快速识别入库</h2><button type="button" id="ai-close" aria-label="关闭"><span data-icon="x"></span></button></div>
     <div class="dialog-body ai-body">
       <div class="ai-modes" role="group" aria-label="识别场景"><button type="button" data-ai-mode="auto" aria-pressed="true">自动识别（碳板 + 快递盒）</button><button type="button" data-ai-mode="carbon" aria-pressed="false">桌面多块碳板（CAD外形比对）</button><button type="button" data-ai-mode="express" aria-pressed="false">快递盒 / 标准件面单</button></div>
+      <p class="muted">照片和待入库参考资料将发送至 OpenCode 识别。请遮住面单上的收件人、地址和电话。</p>
       <div id="ai-drop" class="ai-drop"><strong>拖入照片或粘贴截图</strong><span>支持手机拍照、选择照片、Ctrl+V 粘贴</span></div>
       <div class="photo-actions"><button type="button" id="ai-take">手机拍照</button><button type="button" id="ai-select">选择照片</button><input type="file" id="ai-camera-file" accept="image/*" capture="environment" hidden><input type="file" id="ai-upload-file" accept="image/*" hidden></div>
       <div id="ai-progress" class="ai-progress" role="status" hidden></div>
-      <section id="ai-result" hidden>
+      <button type="button" id="ai-stop" hidden>取消识别</button>
+      <button type="button" id="ai-retry" hidden>重新识别</button>
+      <p id="ai-error" role="alert" hidden></p>
+      <div id="ai-overview" hidden>
         <div class="ai-overview"><img id="ai-preview" alt="AI 识别现场照片"><div><span id="ai-scene" class="ai-scene"></span><p id="ai-summary"></p><div id="ai-chips" class="ai-chips"></div><p id="ai-cad-note" class="ai-cad-note" hidden></p></div></div>
+      </div>
+      <section id="ai-result" hidden>
         <div id="ai-detected" class="ai-detected" hidden></div>
         <div class="ai-selection-head"><strong>匹配待入库清单</strong><div><button type="button" id="ai-select-high">全选高置信度</button><button type="button" id="ai-clear">清空选择</button></div></div>
         <div id="ai-matches" class="ai-matches"></div>
         <label class="field">手动搜索补选其他待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label>
         <div id="ai-manual" class="ai-manual"></div>
         <label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label>
-        <p id="ai-error" role="alert" hidden></p>
+        <p class="muted">请逐项核对实物、厚度和订单。确认后按每项完整待入库数量登记，目测数量仅供参考。</p>
         <div class="dialog-foot"><button type="button" id="ai-cancel">取消</button><button type="button" id="ai-continue" class="primary">入库并继续连拍</button><button type="button" id="ai-submit" class="primary" disabled>确认一键入库（已选 0 项）</button></div>
       </section>
     </div>

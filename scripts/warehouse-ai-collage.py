@@ -1,58 +1,61 @@
-"""Build a clean CAD reference contact sheet from cached procurement thumbs."""
+"""Render up to two numbered 4×4 reference sheets in memory."""
+import base64
 import io
 import json
 import sys
-from pathlib import Path
+import warnings
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
-def font(size, bold=False):
-    candidates = [
-        "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    for name in candidates:
+def font(size):
+    for path in ("C:/Windows/Fonts/msyhbd.ttc",
+                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+                 "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                 "DejaVuSans.ttf"):
         try:
-            return ImageFont.truetype(name, size)
+            return ImageFont.truetype(path, size), "DejaVu" not in path
         except OSError:
-            pass
-    return ImageFont.load_default()
+            continue
+    return ImageFont.load_default(), False
 
 
 def main():
-    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-    refs = payload.get("refs", [])[:32]
-    width, cell_w, cell_h, gap = 1280, 300, 270, 20
-    rows = max(1, (len(refs) + 3) // 4)
-    image = Image.new("RGB", (width, 70 + rows * (cell_h + gap) + gap), "#f5f7fa")
-    draw = ImageDraw.Draw(image)
-    draw.text((gap, 18), "采购待入库 CAD 碳板参考图鉴", fill="#17202a", font=font(28, True))
-    title_font, badge_font, small_font = font(20, True), font(22, True), font(17)
-    for index, ref in enumerate(refs):
-        row, col = divmod(index, 4)
-        x, y = gap + col * (cell_w + gap), 70 + gap + row * (cell_h + gap)
-        draw.rounded_rectangle((x, y, x + cell_w, y + cell_h), radius=12, fill="white", outline="#ccd5df", width=2)
-        draw.rounded_rectangle((x + 10, y + 10, x + 64, y + 47), radius=8, fill="#c62828")
-        draw.text((x + 22, y + 15), str(ref.get("ref", "C?")), fill="white", font=badge_font)
+    warnings.simplefilter("error", Image.DecompressionBombWarning)
+    badge, _ = font(29)
+    caption, chinese = font(17)
+    sheets, indices = [], []
+    for index, ref in enumerate(json.load(sys.stdin.buffer)):
         try:
-            with Image.open(Path(ref["path"])) as thumb:
-                thumb = thumb.convert("RGBA")
-                thumb.thumbnail((cell_w - 30, 150))
-                px = x + (cell_w - thumb.width) // 2
-                py = y + 58 + (145 - thumb.height) // 2
-                image.paste(thumb, (px, py), thumb)
-        except (OSError, KeyError):
-            draw.text((x + 80, y + 105), "缩略图不可用", fill="#8b949e", font=small_font)
-        dims = str(ref.get("dimensions") or "尺寸未知")[:80]
-        count = int(ref.get("itemCount") or 1)
-        draw.text((x + 12, y + cell_h - 54), f"{dims} mm · ×{count}件", fill="#17202a", font=small_font)
-        name = str(ref.get("name") or "")[:22]
-        draw.text((x + 12, y + cell_h - 29), name, fill="#57606a", font=title_font)
-    output = io.BytesIO()
-    image.save(output, "PNG", optimize=True)
-    sys.stdout.buffer.write(output.getvalue())
+            with Image.open(ref["path"], formats=["PNG", "JPEG", "WEBP"]) as source:
+                source.thumbnail((356, 265))
+                thumb = ImageOps.exif_transpose(source).convert("RGBA")
+        except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            continue
+        slot = len(indices) % 16
+        if not slot:
+            sheets.append(Image.new("RGB", (1600, 1480), "#eff2f5"))
+        sheet = sheets[-1]
+        indices.append(index)
+        x, y = slot % 4 * 400, slot // 4 * 370
+        draw = ImageDraw.Draw(sheet)
+        draw.rectangle((x+4, y+4, x+395, y+365), fill="white")
+        draw.rounded_rectangle((x+12, y+10, x+99, y+50), radius=8, fill="#be1926")
+        draw.text((x+20, y+10), f"C{len(indices)}", fill="white", font=badge)
+        sheet.paste(thumb, (x+200-thumb.width//2, y+188-thumb.height//2), thumb)
+        dims = ref["dimensions"].split(",")
+        label = "×".join(dims) + " mm · " if len(dims) == 3 else ""
+        label += f'×{ref["quantity"]}' + ("件" if chinese else " pcs")
+        draw.text((x+14, y+329), label, fill="#17202a", font=caption)
+        if len(indices) == 32:
+            break
+    pages = []
+    for sheet in sheets:
+        stream = io.BytesIO()
+        sheet.save(stream, "JPEG", quality=91)
+        pages.append(base64.b64encode(stream.getvalue()).decode("ascii"))
+    json.dump({"indices": indices, "pages": pages}, sys.stdout)
 
 
 if __name__ == "__main__":

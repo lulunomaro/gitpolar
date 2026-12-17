@@ -14,7 +14,7 @@ import { isProjectManagerDuty } from './org-duties.mjs';
 import { account, canManageWarehouse, isCainiaoManager, isChief, isCncManager, logEvent, myRoles, procurementNavigation, transaction } from './procurement.mjs';
 import { procurementMembership } from './procurement-roster.mjs';
 import { attachLogisticsToWarehousePending } from './procurement-logistics.mjs';
-import { recognizeWarehousePhoto } from './warehouse-ai.mjs';
+import { recognizeWarehousePhoto, warehouseAiInfo } from './warehouse-ai.mjs';
 
 const photoDirectory = join(procurementRoot, 'receipt-photos');
 const thumbDirectory = join(procurementRoot, 'thumbs');
@@ -51,16 +51,18 @@ function migrateLegacyReceiptPhotos() {
 }
 migrateLegacyReceiptPhotos();
 
-const lineFields = `i.id,i.request_id AS requestId,i.kind,i.name,i.spec,i.note,i.unit,i.quantity,i.vendor,i.material,
+const lineFields = `i.id,i.request_id AS requestId,i.kind,i.name,i.spec,i.note,i.unit,i.quantity,i.vendor,i.material,i.process,
+  CASE WHEN json_valid(i.meta) THEN json_extract(i.meta,'$.lcscCode') END AS lcscCode,
+  (SELECT im.file_id FROM pc_item_images im WHERE im.item_id=i.id ORDER BY im.ordinal LIMIT 1) AS referenceImageId,
   i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,f.dimensions AS fileDimensions,
-  pc_category(i.category,i.kind,i.process) AS category,r.title AS requestTitle,r.notes AS requestNotes,r.tracking_number AS trackingNumber,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,
+  pc_category(i.category,i.kind,i.process) AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,
   COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName`;
 const pendingFrom = `FROM pc_items i JOIN pc_requests r ON r.id=i.request_id JOIN pc_teams t ON t.id=r.team_id
   JOIN users u ON u.id=r.applicant_id
   LEFT JOIN pc_files f ON f.id=i.file_id
   WHERE r.trashed_at IS NULL AND ((r.request_kind<>'cnc' AND r.state IN ('ordered','received')) OR (r.request_kind='cnc' AND r.state='received')) AND ${activeLine} AND NOT EXISTS (SELECT 1 FROM pc_stock_receipts s WHERE s.item_id=i.id)`;
 
-function warehouseLists(user) {
+function pendingLines(user, teamId = '') {
   const pending = db.prepare(`SELECT ${lineFields},COALESCE((SELECT MAX(e.created_at) FROM pc_events e
     WHERE e.request_id=r.id AND e.action IN ('order','chiefApprove','cncComplete')),r.updated_at) AS approvedAt
     ${pendingFrom} ORDER BY approvedAt,r.id,i.ordinal`).all();
@@ -72,6 +74,12 @@ function warehouseLists(user) {
     isCainiaoUser: isCainiaoManager(user),
     leadTeamIds: leadSet,
   });
+  const rows = pending.filter(row => teamId === '__lead__' ? leadSet.has(row.teamId) : !teamId || row.teamId === teamId);
+  return {pending:rows, leadTeamIds, leadSet};
+}
+
+function warehouseLists(user) {
+  const {pending, leadTeamIds, leadSet} = pendingLines(user);
   const isStorekeeper = Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND role='storekeeper' LIMIT 1").get(user.id));
   const isCncUser = isCncManager(user);
   const globalViewer = isProjectManagerDuty(user) || isChief(user) || isCainiaoManager(user);
@@ -99,7 +107,7 @@ function warehouseLists(user) {
   return {
     pending, received, teams, leadTeamIds,
     canSeeInventory:!user.personalOnly || canManageWarehouse(user),
-    aiRecognize: {enabled:Boolean(process.env.WAREHOUSE_AI_API_KEY || process.env.OPENCODE_API_KEY), modelLabel:process.env.WAREHOUSE_AI_MODEL_LABEL || 'DeepSeek V4.1 Flash 1214'},
+    aiRecognize: warehouseAiInfo(),
     procurement:procurementNavigation(user)
   };
 }
@@ -111,7 +119,7 @@ function pendingItem(id) {
   fail(404,'没有这项待入库物料。');
 }
 
-async function readPhoto(req) {
+async function readPhotoBytes(req) {
   if (Number(req.headers['content-length']) > photoLimit) fail(413,'每张入库照片最多 16 MiB。');
   let size = 0;
   const chunks = [];
@@ -121,11 +129,16 @@ async function readPhoto(req) {
     chunks.push(chunk);
   }
   if (!size) fail(400,'请上传照片或使用手机拍照。');
+  return Buffer.concat(chunks,size);
+}
+
+async function readPhoto(req) {
+  const bytes = await readPhotoBytes(req);
   const python = process.env.GITPOLAR_ALBUM_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const conversion = convertPhoto(python,[photoScript],{encoding:'buffer',windowsHide:true,timeout:30000,maxBuffer:photoLimit});
   // 解码进程提前退出时，由下方的进程结果统一报告原因。
   conversion.child.stdin.on('error', () => {});
-  conversion.child.stdin.end(Buffer.concat(chunks,size));
+  conversion.child.stdin.end(bytes);
   try {
     return (await conversion).stdout;
   } catch (error) {
@@ -160,7 +173,7 @@ function receiveItem(user, itemId, location, id) {
 
 async function servePendingThumb(res, itemId) {
   const item = pendingItem(itemId);
-  if (!item.fileId || !item.hasThumb) fail(404,'这项物料没有可用的 CAD 缩略图。');
+  if (!item.hasThumb || !/^[\w-]+$/.test(item.fileId || '')) fail(404,'这项物料没有可用的 CAD 缩略图。');
   let handle;
   try { handle = await open(join(thumbDirectory, `${item.fileId}.png`), 'r'); }
   catch (error) { if (error.code === 'ENOENT') fail(404,'这项物料没有可用的 CAD 缩略图。'); throw error; }
@@ -171,41 +184,64 @@ async function servePendingThumb(res, itemId) {
   } finally { await handle.close(); }
 }
 
+async function storeReceipt(req,user,itemId,location,photo) {
+  const id = randomUUID();
+  const path = join(photoDirectory, id + '.jpg');
+  await mkdir(photoDirectory, {recursive:true});
+  const file = await open(path, 'wx', 0o600);
+  let result;
+  try {
+    try {
+      await file.writeFile(photo);
+      await file.sync();
+    } finally { await file.close(); }
+    result = transaction(() => {
+      const actor = account(req);
+      if (actor.id !== user.id) fail(403,'登录账号已变更，请重新入库。');
+      return receiveItem(actor,itemId,location,id);
+    });
+  } catch (error) {
+    await rm(path, {force:true});
+    throw error;
+  }
+  return result;
+}
+
 async function batchReceive(user, req, itemIds, location) {
   const photo = await readPhoto(req);
   const received = [], skipped = [];
   for (const itemId of [...new Set(itemIds)]) {
-    const stillPending = db.prepare(`SELECT 1 ${pendingFrom} AND i.id=?`).get(itemId);
-    if (!stillPending) {
-      skipped.push({itemId,reason:db.prepare('SELECT 1 FROM pc_stock_receipts WHERE item_id=?').get(itemId) ? '这项物料已经入库。' : '没有这项待入库物料。'});
-      continue;
-    }
-    const id = randomUUID();
-    const filePath = join(photoDirectory, `${id}.jpg`);
-    await mkdir(photoDirectory, {recursive:true});
     try {
-      const file = await open(filePath, 'wx', 0o600);
-      try { await file.writeFile(photo); await file.sync(); } finally { await file.close(); }
-      const result = transaction(() => {
-        const actor = account(req);
-        if (actor.id !== user.id) fail(403,'登录账号已变更，请重新入库。');
-        return receiveItem(actor,itemId,location,id);
-      });
-      received.push(result);
+      pendingItem(itemId);
+      received.push(await storeReceipt(req,user,itemId,location,photo));
     } catch (error) {
-      if (error?.status === 404 || error?.status === 409) {
-        await rm(filePath,{force:true});
-        skipped.push({itemId,reason:error.message});
-        continue;
-      }
-      await rm(filePath,{force:true});
-      throw error;
+      if (![404,409].includes(error.status)) throw error;
+      skipped.push({itemId,reason:error.message});
     }
   }
   return {received,skipped};
 }
 
 export async function receivingApi(req,res,path,params) {
+  // 只读路径不触发飞书车组同步或令牌使用时间更新。
+  const thumb = /^\/api\/warehouse\/pending\/([\w-]+)\/thumb$/.exec(path);
+  if (thumb && req.method === 'GET') {
+    account(req,{recordUsage:false});
+    return servePendingThumb(res, thumb[1]);
+  }
+  if (path === '/api/warehouse/ai-recognize' && req.method === 'POST') {
+    const user = account(req,{recordUsage:false});
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    const result = await recognizeWarehousePhoto({
+      userId:user.id, mode:params.get('mode'), signal:controller.signal,
+      photo:() => readPhotoBytes(req),
+      pending:() => pendingLines(user, (params.get('teamId') || '').trim()).pending,
+    });
+    if (res.destroyed) return;
+    if (result.status) return json(res,{error:result.error},result.status);
+    return json(res,result);
+  }
   const signed = account(req);
   req.procurementIdentity = {id: signed.id, membership: await procurementMembership(signed)};
   const user = account(req);
@@ -230,18 +266,6 @@ export async function receivingApi(req,res,path,params) {
     return res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':bytes.length,
       'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}).end(bytes);
   }
-  const thumb = /^\/api\/warehouse\/pending\/([\w-]+)\/thumb$/.exec(path);
-  if (thumb && req.method === 'GET') return servePendingThumb(res, thumb[1]);
-  if (path === '/api/warehouse/ai-recognize' && req.method === 'POST') {
-    if (!String(process.env.WAREHOUSE_AI_API_KEY || process.env.OPENCODE_API_KEY || '').trim()) return json(res,{error:'仓库 AI 尚未配置。'},503);
-    const mode = params.get('mode') || 'auto';
-    const photo = await readPhoto(req);
-    const teamId = (params.get('teamId') || '').trim();
-    const data = warehouseLists(user).pending.filter(row => !teamId || row.teamId === teamId);
-    const result = await recognizeWarehousePhoto({photo,pending:data,mode,userId:user.id});
-    if (result.status) return json(res,{error:result.error},result.status);
-    return json(res,result);
-  }
   if (path === '/api/warehouse/pending/batch-receive' && req.method === 'POST') {
     const rawIds = (params.get('itemIds') || '').split(',').map(value => value.trim()).filter(Boolean);
     if (!rawIds.length || rawIds.length > 50 || rawIds.some(value => !/^[\w-]+$/.test(value))) fail(400,'请提供 1 至 50 个有效物料 ID。');
@@ -255,25 +279,7 @@ export async function receivingApi(req,res,path,params) {
     if (location.length > 160 || location.includes('\0')) fail(400,'库位最多 160 字。');
     pendingItem(incoming[1]);
     const photo = await readPhoto(req);
-    const id = randomUUID();
-    const path = join(photoDirectory, id + '.jpg');
-    await mkdir(photoDirectory, {recursive:true});
-    const file = await open(path, 'wx', 0o600);
-    let result;
-    try {
-      try {
-        await file.writeFile(photo);
-        await file.sync();
-      } finally { await file.close(); }
-      result = transaction(() => {
-        const actor = account(req);
-        if (actor.id !== user.id) fail(403,'登录账号已变更，请重新入库。');
-        return receiveItem(actor,incoming[1],location,id);
-      });
-    } catch (error) {
-      await rm(path, {force:true});
-      throw error;
-    }
+    const result = await storeReceipt(req,user,incoming[1],location,photo);
     return json(res,result,201);
   }
   fail(404,'找不到入库接口。');

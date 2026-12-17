@@ -83,7 +83,7 @@ function resolveCookieSession(req, {includePersonal = false} = {}) {
   }
   return null;
 }
-export function authenticate(req, {includePersonal = false} = {}) {
+export function authenticate(req, {includePersonal = false, recordUsage = true} = {}) {
   const authorization = req.headers.authorization || '';
   let token, username;
   if (authorization.startsWith('Bearer ')) token = authorization.slice(7);
@@ -97,7 +97,7 @@ export function authenticate(req, {includePersonal = false} = {}) {
     const account = record && getAccountAccess(record.user_id);
     const user = account?.user;
     if (user && (authProvider !== 'feishu' || account.feishuTeam) && (!username || user.username.toLowerCase() === username.toLowerCase())) {
-      db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(now(),record.id);
+      if (recordUsage) db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(now(),record.id);
       return { user, token: true };
     }
   }
