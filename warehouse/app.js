@@ -3,6 +3,7 @@ import { cartStorageKey, mountProcurementTabs, readStoredCart } from '/procureme
 
 const $ = selector => document.querySelector(selector);
 const dialog = $('#entry');
+const aiDialog = $('#ai-entry');
 const form = $('#receive');
 const navigation = mountProcurementTabs($('#tabs'), true);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -15,6 +16,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digi
 function time(value) { return dateFormat.format(new Date(value)); }
 
 let records, selected, file, previewUrl, picking = 0, loading = 0, saving = false, activeActor = '';
+let aiFile = null, aiPreviewUrl = null, aiMode = 'auto', aiResult = null, aiSelected = new Set(), aiBusy = false;
 const receivedView = () => location.hash === '#received';
 const feedback = message => { $('#feedback').textContent = message; $('#feedback').hidden = !message; };
 const photoError = message => { $('#photo-error').textContent = message; $('#photo-error').hidden = !message; };
@@ -175,6 +177,7 @@ async function load() {
     const data = await response.json();
     if (turn !== loading) return;
     records = data;
+    $('#ai-entry-open').hidden = !data.aiRecognize?.enabled;
     syncTeamControls();
     const cart = readStoredCart(cartStorageKey(data.procurement));
     const activeDraft = cart ? cart.drafts[cart.active] : null;
@@ -193,6 +196,102 @@ async function load() {
     $('#loading').hidden = Boolean(records);
     if (!records) $('#loading').innerHTML = '<button type="button" id="retry">重新加载</button>';
   } finally { if (turn === loading) $('#refresh').disabled = false; }
+}
+
+function formatDimensions(value) {
+  const nums = String(value || '').split(',').map(Number);
+  return nums.length === 3 && nums.every(Number.isFinite) ? nums.map(n => n.toFixed(1)).join(' × ') + ' mm' : '尺寸未记录';
+}
+
+function clearAiPhoto() {
+  aiFile = null;
+  if (aiPreviewUrl) URL.revokeObjectURL(aiPreviewUrl);
+  aiPreviewUrl = null;
+  $('#ai-preview').removeAttribute('src');
+  $('#ai-progress').hidden = true;
+  $('#ai-result').hidden = true;
+  $('#ai-error').hidden = true;
+  aiResult = null;
+  aiSelected = new Set();
+  renderAiSelection();
+}
+
+async function prepareAiPhoto(chosen) {
+  if (!chosen) return;
+  $('#ai-error').hidden = true;
+  try {
+    const url = URL.createObjectURL(chosen);
+    const image = new Image(); image.src = url; await image.decode();
+    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d'); context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const upload = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .88));
+    URL.revokeObjectURL(url);
+    if (!upload) throw new Error('无法压缩照片。');
+    aiFile = upload; aiPreviewUrl = URL.createObjectURL(upload); $('#ai-preview').src = aiPreviewUrl; $('#ai-preview').hidden = false;
+    await recognizeAi();
+  } catch (error) { $('#ai-error').textContent = error.message || '无法读取照片。'; $('#ai-error').hidden = false; }
+}
+
+async function recognizeAi() {
+  if (!aiFile || aiBusy) return;
+  aiBusy = true; $('#ai-progress').textContent = `正在使用 ${records.aiRecognize.modelLabel} 识别，请稍候…`; $('#ai-progress').hidden = false; $('#ai-result').hidden = true;
+  try {
+    const teamId = $('#team-filter').value && $('#team-filter').value !== '__lead__' ? $('#team-filter').value : '';
+    const response = await fetch(`/api/warehouse/ai-recognize?mode=${encodeURIComponent(aiMode)}&teamId=${encodeURIComponent(teamId)}`, {method:'POST', body:aiFile});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `识别失败（${response.status}）`);
+    aiResult = data; aiSelected = new Set((data.matches || []).filter(item => item.autoSelect).map(item => item.itemId)); renderAiResult();
+  } catch (error) { $('#ai-error').textContent = error.message; $('#ai-error').hidden = false; }
+  finally { aiBusy = false; $('#ai-progress').hidden = true; }
+}
+
+function aiRow(item, checked) {
+  const row = records.pending.find(candidate => candidate.id === item.itemId);
+  if (!row) return '';
+  const thumb = row.hasThumb ? `<img class="ai-thumb" src="/api/warehouse/pending/${encodeURIComponent(row.id)}/thumb" alt="" loading="lazy">` : '<span class="ai-thumb ai-thumb-empty">CAD</span>';
+  const confidence = Math.round(Number(item.confidence || 0) * 100);
+  return `<label class="ai-match"><input type="checkbox" data-ai-item="${escape(row.id)}" ${checked ? 'checked' : ''}><span>${thumb}</span><span class="ai-match-main"><strong>${escape(row.name)}</strong><small>${escape(formatDimensions(row.fileDimensions))} · 待入库 ${escape(row.quantity)} ${escape(row.unit)} · 目测 ${escape(item.observedCount || 0)} 件</small><small>${escape([row.teamName,row.applicantName,row.requestTitle].filter(Boolean).join(' · '))}</small><small>${escape(item.matchedRef ? `${item.matchedRef} · ` : '')}${escape(item.reason || '模型匹配')}</small></span><b class="ai-confidence">${confidence}%</b></label>`;
+}
+
+function renderAiSelection() {
+  if (!aiResult) { $('#ai-matches').innerHTML = ''; $('#ai-submit').textContent = '确认一键入库（已选 0 项）'; return; }
+  $('#ai-matches').innerHTML = (aiResult.matches || []).map(item => aiRow(item, aiSelected.has(item.itemId))).join('') || '<p class="empty">暂未找到可靠匹配，请用下方搜索补选。</p>';
+  const q = $('#ai-search').value.trim().toLocaleLowerCase();
+  const already = new Set((aiResult.matches || []).map(item => item.itemId));
+  const manual = records.pending.filter(row => !already.has(row.id) && [row.name,row.spec,row.teamName,row.applicantName,row.requestTitle].some(value => String(value || '').toLocaleLowerCase().includes(q))).slice(0, 30);
+  $('#ai-manual').innerHTML = manual.map(row => `<label class="ai-manual-row"><input type="checkbox" data-ai-item="${escape(row.id)}" ${aiSelected.has(row.id) ? 'checked' : ''}><span>${escape(row.name)} · ${escape(row.spec || '')}</span><small>${escape(row.teamName || '')}</small></label>`).join('') || '<small class="muted">没有其他匹配项</small>';
+  $('#ai-submit').disabled = aiBusy || aiSelected.size === 0;
+  $('#ai-submit').textContent = `确认一键入库（已选 ${aiSelected.size} 项）`;
+}
+
+function renderAiResult() {
+  const result = aiResult; $('#ai-result').hidden = false; $('#ai-scene').textContent = result.sceneLabel || '待确认场景'; $('#ai-summary').textContent = result.summary || '';
+  const extracted = result.extracted || {};
+  $('#ai-chips').innerHTML = [...(extracted.trackingNumbers || []), ...(extracted.specs || []), ...(extracted.keywords || [])].slice(0, 18).map(value => `<span>${escape(value)}</span>`).join('');
+  $('#ai-cad-note').hidden = !result.usedCadCollage; $('#ai-cad-note').textContent = result.usedCadCollage ? `已比对 ${result.cadRefCount} 件待入库碳板 3D 图` : '';
+  const detected = result.detectedItems || [];
+  $('#ai-detected').hidden = !detected.length; $('#ai-detected').innerHTML = detected.map(item => `<span>${escape([item.position, item.observedCount ? `目测 ${item.observedCount} 件` : '', item.shapeNote, item.matchedRef].filter(Boolean).join(' · '))}</span>`).join('');
+  renderAiSelection();
+}
+
+function openAiDialog() {
+  if (!records?.aiRecognize?.enabled) return;
+  clearAiPhoto(); aiMode = 'auto'; document.querySelectorAll('[data-ai-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.aiMode === aiMode))); aiDialog.showModal();
+}
+
+async function submitAiBatch(continueAfter = false) {
+  if (!aiFile || !aiSelected.size || aiBusy) return;
+  aiBusy = true; $('#ai-submit').disabled = $('#ai-continue').disabled = true; $('#ai-progress').textContent = '正在写入入库事务…'; $('#ai-progress').hidden = false;
+  try {
+    const params = new URLSearchParams({itemIds:[...aiSelected].join(','), location:$('#ai-location').value.trim()});
+    const response = await fetch(`/api/warehouse/pending/batch-receive?${params}`, {method:'POST', body:aiFile});
+    const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || `批量入库失败（${response.status}）`);
+    const count = data.received?.length || 0; const skipped = data.skipped?.length || 0; feedback(`已入库 ${count} 项${skipped ? `，跳过 ${skipped} 项` : ''}。`); await load();
+    if (continueAfter) { clearAiPhoto(); $('#ai-location').value = ''; } else aiDialog.close();
+  } catch (error) { $('#ai-error').textContent = error.message; $('#ai-error').hidden = false; }
+  finally { aiBusy = false; $('#ai-submit').disabled = aiSelected.size === 0; $('#ai-continue').disabled = false; $('#ai-progress').hidden = true; }
 }
 
 function openItem(id) {
@@ -325,5 +424,16 @@ $('#refresh').onclick = () => { feedback(''); load(); };
 $('#loading').onclick = event => { if (event.target.id === 'retry') { feedback(''); load(); } };
 window.addEventListener('hashchange',showRows);
 window.addEventListener('pageshow',event => { if (event.persisted) load(); });
+$('#ai-entry-open').onclick = openAiDialog;
+$('#ai-close').onclick = () => aiDialog.close(); $('#ai-cancel').onclick = () => aiDialog.close();
+$('#ai-take').onclick = () => $('#ai-camera-file').click(); $('#ai-select').onclick = () => $('#ai-upload-file').click();
+for (const field of [$('#ai-camera-file'), $('#ai-upload-file')]) field.onchange = () => { const chosen = field.files[0]; field.value = ''; prepareAiPhoto(chosen); };
+document.querySelectorAll('[data-ai-mode]').forEach(button => button.onclick = () => { aiMode = button.dataset.aiMode; document.querySelectorAll('[data-ai-mode]').forEach(node => node.setAttribute('aria-pressed', String(node === button))); if (aiFile) recognizeAi(); });
+$('#ai-drop').ondragover = event => { event.preventDefault(); $('#ai-drop').classList.add('dragging'); }; $('#ai-drop').ondragleave = () => $('#ai-drop').classList.remove('dragging'); $('#ai-drop').ondrop = event => { event.preventDefault(); $('#ai-drop').classList.remove('dragging'); prepareAiPhoto(event.dataTransfer.files[0]); };
+document.addEventListener('paste', event => { if (!aiDialog.open) return; const image = [...(event.clipboardData?.items || [])].find(item => item.type.startsWith('image/')); if (image) prepareAiPhoto(image.getAsFile()); });
+$('#ai-matches').onclick = $('#ai-manual').onclick = event => { const input = event.target.closest('[data-ai-item]'); if (!input) return; if (input.checked) aiSelected.add(input.dataset.aiItem); else aiSelected.delete(input.dataset.aiItem); renderAiSelection(); };
+$('#ai-select-high').onclick = () => { aiSelected = new Set((aiResult?.matches || []).filter(item => item.autoSelect).map(item => item.itemId)); renderAiSelection(); }; $('#ai-clear').onclick = () => { aiSelected.clear(); renderAiSelection(); }; $('#ai-search').oninput = renderAiSelection;
+$('#ai-submit').onclick = () => submitAiBatch(false); $('#ai-continue').onclick = () => submitAiBatch(true);
+aiDialog.addEventListener('close', () => { if (!aiBusy) clearAiPhoto(); }); aiDialog.addEventListener('cancel', event => { if (aiBusy) event.preventDefault(); });
 document.querySelectorAll('[data-icon]').forEach(node => { node.innerHTML = icon(node.dataset.icon,node.closest('h1') ? 22 : 16); });
 load();
