@@ -11,7 +11,17 @@ export class HttpError extends Error {
 }
 export const fail = (status, message) => { throw new HttpError(status, message); };
 export const cookie = (req, key) => req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith(`${key}=`))?.slice(key.length+1);
+export const cookies = (req, key) => (req.headers.cookie || '').split(';').map(s=>s.trim()).filter(s=>s.startsWith(`${key}=`)).map(s=>s.slice(key.length+1)).filter(Boolean);
 export const setCookie = (key, value, seconds) => `${key}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${requestOrigin().protocol === 'https:' && !sharesHttpHostname() ? '; Secure' : ''}`;
+export const encodeContentFilename = name => encodeURIComponent(String(name || 'download').replace(/[\r\n\0]/g, '').trim() || 'download')
+  .replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+export function contentDisposition(type, name, fallbackBase = 'download') {
+  const clean = String(name || fallbackBase).replace(/[\r\n\0]/g, '').trim() || fallbackBase;
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 ? clean.slice(dot).replace(/[^\w.-]/g, '') : '';
+  const ascii = clean.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || (fallbackBase + ext);
+  return `${type}; filename*=UTF-8''${encodeContentFilename(clean)}; filename="${ascii}"`;
+}
 export async function passwordHash(password) {
   if (typeof password !== 'string' || password.length < 10 || password.length > 1024) fail(400, '密码长度必须为 10 至 1024 个字符。');
   const salt = randomBytes(16).toString('hex');
@@ -47,6 +57,32 @@ export function redeliverFeishuSession(req, res, userId, secret) {
   if (cookie(req, cookieName) !== secret) res.setHeader('Set-Cookie', setCookie(cookieName, secret, Math.ceil((session.expires-Date.now())/1000)));
   return true;
 }
+function resolveCookieSession(req, {includePersonal = false} = {}) {
+  const nowMs = Date.now();
+  for (const secret of cookies(req, cookieName)) {
+    const record = db.prepare('SELECT user_id,provider FROM sessions WHERE hash=? AND expires>?').get(hash(secret), nowMs);
+    if (!record) continue;
+    if (record.provider === 'feishu' || record.provider === 'feishu-personal') {
+      const account = getAccountAccess(record.user_id);
+      if (!account) continue;
+      const {user} = account;
+      if (record.provider === 'feishu-personal' && !personalWorkspacesEnabled) continue;
+      // A personal cookie can enter the team only by a current directory match or a site appointment.
+      if (account.feishuTeam && (record.provider === 'feishu' || account.directoryEligible || user.superAdmin)) {
+        return {user, secret};
+      }
+      if (includePersonal && personalWorkspacesEnabled && account.hasWorkspace && account.feishuVerified) {
+        return {user:{...user, contributor:false, personalOnly:true}, secret};
+      }
+      continue;
+    }
+    if (authProvider !== 'feishu') {
+      const user = getUser(record.user_id);
+      if (user) return {user, secret};
+    }
+  }
+  return null;
+}
 export function authenticate(req, {includePersonal = false} = {}) {
   const authorization = req.headers.authorization || '';
   let token, username;
@@ -65,34 +101,21 @@ export function authenticate(req, {includePersonal = false} = {}) {
       return { user, token: true };
     }
   }
-  const secret = cookie(req,cookieName);
-  if (secret) {
-    const record = db.prepare('SELECT user_id,provider FROM sessions WHERE hash=? AND expires>?').get(hash(secret),Date.now());
-    if (record && (record.provider === 'feishu' || record.provider === 'feishu-personal')) {
-      const account = getAccountAccess(record.user_id);
-      if (!account) return null;
-      const {user} = account;
-      if (record.provider === 'feishu-personal' && !personalWorkspacesEnabled) return null;
-      // A personal cookie can enter the team only by a current directory match or a site appointment.
-      if (account.feishuTeam && (record.provider === 'feishu' || account.directoryEligible || user.superAdmin)) {
-        return {user, token:false};
-      }
-      if (includePersonal && personalWorkspacesEnabled && account.hasWorkspace && account.feishuVerified) {
-        return {user:{...user, contributor:false, personalOnly:true}, token:false};
-      }
-      return null;
-    }
-    if (record && authProvider !== 'feishu') return {user:getUser(record.user_id),token:false};
-  }
-  return null;
+  const found = resolveCookieSession(req, {includePersonal});
+  return found ? {user: found.user, token: false} : null;
 }
 // The web UI checks /api/session when a browser opens the site. Re-send the
 // cookie even on a read-only visit so a lost renewal response can be retried.
 export function restoreBrowserSession(req, res) {
-  const auth = authenticate(req, {includePersonal: true});
-  if (!auth?.user || auth.token) return auth;
+  const authorization = req.headers.authorization || '';
+  if (authorization.startsWith('Bearer ') || authorization.startsWith('Basic ')) {
+    const auth = authenticate(req, {includePersonal: true});
+    if (auth?.token) return auth;
+  }
+  const found = resolveCookieSession(req, {includePersonal: true});
+  if (!found?.user) return null;
 
-  const secret = cookie(req, cookieName);
+  const {user, secret} = found;
   const digest = hash(secret);
   const nowMs = Date.now();
   const nextExpiry = nowMs + sessionSeconds * 1000;
@@ -106,7 +129,7 @@ export function restoreBrowserSession(req, res) {
   }
   const secondsLeft = Math.ceil((session.expires - nowMs) / 1000);
   res.setHeader('Set-Cookie', setCookie(cookieName, secret, secondsLeft));
-  return auth;
+  return {user, token: false};
 }
 export function requireAuth(req, res, write = false, admin = false, git = false) {
   const auth = authenticate(req);

@@ -43,9 +43,7 @@ function dialogOpen() {
   $('target').value = path;
   $('target').readOnly = !isNew;
   $('message').value = (isNew ? '新建 ' : '更新 ') + (path.split('/').at(-1) || 'Word 文档');
-  $('commit-info').textContent = room
-    ? '将目前已同步的共同编辑成果保存到分支 ' + branch
-    : '目标分支 ' + branch;
+  $('commit-info').textContent = '目标分支 ' + branch;
   $('commit-error').textContent = '';
   dialog.showModal();
   $(isNew ? 'target' : 'message').select();

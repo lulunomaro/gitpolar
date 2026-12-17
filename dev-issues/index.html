@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>开发问题汇总 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/dev-issues/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/dev-issues/app.js"></script>
+</head>
+<body data-ui-page="dev-issues">
+  <a class="di-skip" href="#dev-issue-app">跳到开发问题汇总内容</a>
+  <main class="di-main" id="dev-issue-app" tabindex="-1">
+    <p class="di-loading" role="status">正在加载开发问题汇总…</p>
+  </main>
+  <dialog id="di-form-dialog" class="di-dialog" aria-labelledby="di-form-title"></dialog>
+  <dialog id="di-confirm-dialog" class="di-dialog di-confirm-dialog" aria-labelledby="di-confirm-title"></dialog>
+  <dialog id="di-lightbox" class="di-lightbox" aria-label="截图大图预览"></dialog>
+  <div id="di-toast" class="di-toast" role="status" hidden></div>
+</body>
+</html>

@@ -300,6 +300,7 @@ export async function launchInteractiveLoginIfAvailable(runtime, provider) {
     stdio: 'ignore',
     env: buildChildEnv(runtime, { dataDir, profileDir, artifactDir }),
   });
+  child.on('error', err => console.error('菜鸟登录进程启动失败:', err?.message || err));
   child.unref();
   return true;
 }

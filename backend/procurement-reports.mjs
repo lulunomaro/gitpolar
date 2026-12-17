@@ -10,6 +10,8 @@ export const reportTypes = {
 };
 
 const labels = {submitted:'待组长审核', approved:'待总负责人审批', rejected:'已退回', ordered:'待入库', received:'已到货待入库', stocked:'已入库'};
+const cncLabels = {submitted:'待组长批', approved:'待CNC负责人批', rejected:'已退回', ordered:'加工中', received:'待入库', stocked:'已入库'};
+const stateLabel = row => (row.requestKind === 'cnc' ? cncLabels[row.state] : labels[row.state]) || row.state;
 const date = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai'});
 const dateTime = new Intl.DateTimeFormat('zh-CN', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'Asia/Shanghai'
@@ -17,7 +19,11 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', {
 const money = cents => (cents / 100).toFixed(2);
 const amount = row => row.quantity * row.unitPriceCents;
 const inboundTime = value => value && Number.isFinite(Date.parse(value)) ? dateTime.format(new Date(value)) : '';
-const inboundStatus = row => row.receivedAt ? '已入库' : (['ordered', 'received'].includes(row.state) ? '待入库' : '未入库');
+const inboundStatus = row => row.receivedAt
+  ? '已入库'
+  : row.requestKind === 'cnc'
+    ? (row.state === 'received' ? '待入库' : row.state === 'ordered' ? '加工中' : '未入库')
+    : (['ordered', 'received'].includes(row.state) ? '待入库' : '未入库');
 const columns = [
   ['所属组',16], ['申请人',16], ['申请日期',15], ['采购批次',27], ['状态',20], ['物料',25],
   ['规格',31], ['单件备注',28], ['数量',12], ['单位',9], ['预算单价（元）',18], ['预算金额（元）',18],
@@ -29,7 +35,7 @@ async function spreadsheet(rows) {
   const heading = columns.map(([value]) => ({value, fontWeight:'bold', backgroundColor:'#244661', textColor:'#FFFFFF'}));
   const currency = value => ({type:Number, value:value / 100, format:'#,##0.00'});
   const data = rows.map(row => [
-    row.teamName, row.applicantName, date.format(new Date(row.createdAt)), row.title, labels[row.state],
+    row.teamName, row.applicantName, date.format(new Date(row.createdAt)), row.title, stateLabel(row),
     row.name, row.spec, row.note || '', row.quantity, row.unit, currency(row.unitPriceCents), currency(amount(row)),
     inboundStatus(row), row.receivedBy || '', inboundTime(row.receivedAt), row.stockLocation || '',
     row.url, row.category, row.vendor || '', row.process, row.material, row.notes, row.requestId
@@ -80,7 +86,7 @@ async function document(rows) {
       ? `已入库 ${stockedItems.length}/${items.length} 项${actors.length ? `（入库人：${actors.join('、')}）` : ''}`
       : '';
     children.push(paragraph(request.teamName + ' · ' + request.title, {heading:HeadingLevel.HEADING_2, keepNext:true}),
-      paragraph([request.applicantName, date.format(new Date(request.createdAt)), labels[request.state], stockSummary,
+      paragraph([request.applicantName, date.format(new Date(request.createdAt)), stateLabel(request), stockSummary,
         '小计 ' + money(items.reduce((sum,row) => sum + amount(row),0)) + ' 元'].filter(Boolean).join('   |   '), {keepNext:true}));
     if (request.notes) children.push(paragraph(request.notes));
     children.push(itemTable(items));

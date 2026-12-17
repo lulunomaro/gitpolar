@@ -1,5 +1,6 @@
 import {db} from './store.mjs';
 import {body, fail, json, requireAuth} from './auth.mjs';
+import {createNotification, getUserDisplayName} from './notifications.mjs';
 import {families, boardRef, region, repositoryName, withRepository, catalog, head, branchHeads, controlUpdate,
   publish, expectedOid, sourcePath, resolveVersion, run, entry, createCommit, writeTree, mergeIntoMain,
   comparison, knownCommit, sourceDirs, sourceRef, copyDirectory} from './firmware-git.mjs';
@@ -125,6 +126,37 @@ async function adminChange(user, current, action, input, method) {
   }
   const change = await controlUpdate(user,current);
   await publish([...updates,change]);
+  if (action === 'teams' && method === 'POST') {
+    const ownerRow = db.prepare('SELECT id FROM users WHERE username=?').get(input.manager);
+    if (ownerRow?.id) {
+      createNotification({
+        recipients: [ownerRow.id],
+        category: 'duty',
+        eventType: 'duty_firmware_role',
+        title: `你被任命为固件车组「${input.name.trim()}」管理员`,
+        body: `${getUserDisplayName(user)} 创建了固件车组「${input.name.trim()}」并指定你为管理员`,
+        linkUrl: '/firmware/',
+        actor: user,
+      });
+    }
+  } else if (action !== 'teams') {
+    const targetRow = db.prepare('SELECT id FROM users WHERE username=?').get(input.username);
+    if (targetRow?.id) {
+      const scopeName = input.scope === 'main' ? '汇总分支 (main)' : (current.access.groups[input.scope]?.name || input.scope);
+      const roleLabel = input.role === 'manager' ? '管理员' : input.role === 'writer' ? '协作者' : '';
+      createNotification({
+        recipients: [targetRow.id],
+        category: 'duty',
+        eventType: 'duty_firmware_role',
+        title: roleLabel ? `你被指派为固件「${scopeName}」${roleLabel}` : `你的固件「${scopeName}」权限已移除`,
+        body: roleLabel
+          ? `${getUserDisplayName(user)} 授予你固件「${scopeName}」的${roleLabel}权限`
+          : `${getUserDisplayName(user)} 移除了你在固件「${scopeName}」的角色权限`,
+        linkUrl: '/firmware/',
+        actor: user,
+      });
+    }
+  }
   return {accessVersion:change.after};
 }
 const diagramPath = path => {

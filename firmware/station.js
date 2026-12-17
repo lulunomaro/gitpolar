@@ -42,10 +42,10 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
   }
   function drawJobs() {
     $('jobs').innerHTML=jobs.length?jobs.map(j=>`<button type="button" class="fw-job" data-job="${escape(j.id)}"><span><strong>${escape(kinds[j.kind]||j.kind)} · ${escape(states[j.state]||j.state)}</strong><small>${escape(j.path||j.result?.target||j.source?.ref||'')} ${escape(j.source?.oid?.slice(0,8)||'')} · ${escape(new Date(j.created).toLocaleString('zh-CN',{hour12:false}))}</small></span></button>`).join('')
-      :`<p class="fw-empty">${current?'这台工位还没有操作记录。':'连接个人 Windows 工位后即可编译和烧录。'}</p>`;
+      :'<p class="fw-empty">暂无操作记录</p>';
     const job=jobs.find(j=>j.id===selectedJob)||jobs[0];
     $('log').hidden=!job;
-    $('log').textContent=job ? (job.result?.error || job.result?.log || [kinds[job.kind],states[job.state],job.id,job.result?.sha256,job.kind==='edit'&&job.state==='ok'?'点击此编辑记录可将修改载入对应源文件。':''].filter(Boolean).join('\n')) : '';
+    $('log').textContent=job ? (job.result?.error || job.result?.log || [kinds[job.kind],states[job.state],job.id,job.result?.sha256].filter(Boolean).join('\n')) : '';
   }
   function reset(id) {current=id;requestGeneration++;jobs=[];selectedJob='';after=0;received=[];$('samples').textContent='等待串口数据…';}
   async function refresh() {
@@ -99,7 +99,7 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
       const job=await api(prefix(id)+'/jobs',{method:'POST',body:{...data,id:pending.id}});
       pending=null;
       if(id===current){jobs=[job,...jobs.filter(j=>j.id!==job.id)];selectedJob=job.id;drawJobs();}
-      notice(kind==='edit'?'已通知工位打开 VS Code。保存并关闭文件后，可在「编译与烧录」点击该编辑记录载入修改。':kinds[kind]+'任务已提交 · '+job.id.slice(0,8));
+      notice(kind==='edit'?'已通知工位打开 VS Code':kinds[kind]+'任务已提交 · '+job.id.slice(0,8));
     } catch(error){if(error.status)pending=null;notice(error.message,true);}
     finally{working=false;controls();refresh();}
   }
@@ -112,14 +112,14 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
     const item=jobs.find(j=>j.id===selectedJob);
     if(item?.kind==='edit'&&item.state==='ok')try{await restoreDesktop(await api(prefix()+'/jobs/'+item.id));}catch(error){notice(error.message,true);}
   };
-  $('pair-open').onclick=()=>{ $('pair-key').textContent='';$('pair-key').hidden=true;$('pair-result').textContent='';$('pair-dialog').showModal(); };
+  $('pair-open').onclick=()=>{ $('pair-key').textContent='';$('pair-key').hidden=true;$('pair-result').textContent='';if(!$('pair-dialog').open)$('pair-dialog').showModal(); };
   $('pair-dialog').addEventListener('close',()=>{$('pair-key').textContent='';$('pair-key').hidden=true;});
   $('pair-command').textContent='.\\connect.ps1 -Server '+location.origin;
   $('pair-form').onsubmit=async e=>{
     e.preventDefault();const button=e.submitter||$('pair-form').querySelector('button');button.disabled=true;
     try {
       const info=await api('/stations',{method:'POST',body:{label:$('station-label').value.trim()}});
-      $('pair-result').textContent='本次配对密钥仅显示一次。';
+      $('pair-result').textContent='';
       $('pair-key').textContent=info.key;$('pair-key').hidden=false;reset(info.id);refresh();
     } catch(error){$('pair-result').textContent=error.message;}
     finally{button.disabled=false;}

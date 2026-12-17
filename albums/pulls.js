@@ -47,9 +47,11 @@ export function setupPulls({ api, getRepo, getActivity, afterChange }) {
   review.addEventListener('cancel', (e) => {
     if (deciding) e.preventDefault();
   });
+  let reviewClearTimer = null;
   review.addEventListener('close', () => {
     reviewToken++;
-    $('review-content').replaceChildren();
+    clearTimeout(reviewClearTimer);
+    reviewClearTimer = setTimeout(() => { if (!review.open) $('review-content').replaceChildren(); }, 240);
   });
   function addFiles(files) {
     const warning = queue.add(files);
@@ -95,7 +97,7 @@ export function setupPulls({ api, getRepo, getActivity, afterChange }) {
     activityFields();
     if (edits) $('pr-title').value = `整理 ${edits.ids.length} 张照片的标注`;
     if (files.length) addFiles(files);
-    compose.showModal();
+    if (!compose.open) compose.showModal();
     if (edits) $('pr-title').focus();
   }
   function upload(files = []) {
@@ -192,7 +194,8 @@ export function setupPulls({ api, getRepo, getActivity, afterChange }) {
     if (created) {
       if (!editing) { queue.clear(); draft = null; }
       compose.close();
-      await afterChange(false);
+      if (created.state === 'merged') tab = 'merged';
+      await afterChange(created.state === 'merged');
       showReview(created.number);
     }
   };
@@ -235,6 +238,7 @@ export function setupPulls({ api, getRepo, getActivity, afterChange }) {
     }
   }
   async function showReview(number) {
+    clearTimeout(reviewClearTimer);
     const token = ++reviewToken;
     if (!review.open) review.showModal();
     $('review-title').textContent = `相册投稿 #${number}`;
@@ -287,9 +291,9 @@ export function setupPulls({ api, getRepo, getActivity, afterChange }) {
           index++;
           photo();
         },
-        'secondary',
-        'right'
+        'secondary'
       );
+    next.append(icon('right'));
     paging.append(prev, indexLabel, next);
     group.append(paging, preview);
     root.append(group);

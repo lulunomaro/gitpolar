@@ -4,7 +4,7 @@ import { feishuPolicy } from './feishu-access.mjs';
 import { origin, originAliases, feishuLoginOrigins, personalWorkspacesEnabled } from './config.mjs';
 import { requestOrigin, sharesHttpHostname } from './request-origin.mjs';
 import { claimDirectorySubject, markDirectoryLogin } from './feishu-directory.mjs';
-import { authenticate, random, cookie, setCookie, newSession, fail } from './auth.mjs';
+import { authenticate, random, cookie, cookies, setCookie, newSession, fail } from './auth.mjs';
 
 const appId = process.env.FEISHU_APP_ID?.trim();
 const appSecret = process.env.FEISHU_APP_SECRET?.trim();
@@ -156,7 +156,7 @@ export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
 
 export async function finishFeishu(req,res,params) {
   const state = params.get('state');
-  const attempt = state === cookie(req,stateName) && attempts.get(state);
+  const attempt = Boolean(state && cookies(req,stateName).includes(state)) && attempts.get(state);
   const redirect = result => {
     const location = attempt?.returnTo ? '/login/?' + new URLSearchParams({auth:result,returnTo:attempt.returnTo}) : '/?auth=' + result;
     res.writeHead(302,{Location:location}).end();
@@ -217,7 +217,7 @@ export async function finishFeishu(req,res,params) {
     const landing = personalWorkspacesEnabled ? '/#/workbench' : '/procurement/';
     const destination = attempt.returnTo;
     const enteringHome = !destination || (personalWorkspacesEnabled && ['/', '/#/'].includes(destination));
-    const personalRoute = destination && (/^\/(?:procurement|warehouse|issues)\/(?:[?#]|$)/.test(destination) || /^\/#\/(?:files|workbench)(?:[/?]|$)/.test(destination));
+    const personalRoute = destination && (/^\/(?:procurement|warehouse|issues|tasks|exams|homework|dev-issues|links|notifications)\/(?:[?#]|$)/.test(destination) || /^\/#\/(?:files|workbench)(?:[/?]|$)/.test(destination));
     res.writeHead(302,{Location:enteringHome || (user.personalOnly && !personalRoute) ? landing : destination}).end();
   } catch {
     console.error('飞书登录失败，请检查应用配置和网络连接。');

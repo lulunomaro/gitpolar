@@ -1,7 +1,12 @@
 import { icons } from '/ui/icons.js';
 for (const node of document.querySelectorAll('[data-glyph]')) {
-  const [h,w,path]=icons[node.dataset.glyph];
+  const [h,w,path]=icons[node.dataset.glyph] || icons.info;
   node.innerHTML='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 '+w+' '+h+'">'+path+'</svg>';
+}
+{
+  const [h,w,path]=icons['arrow-up-right'] || icons['arrow-right'];
+  const arrowSvg='<svg aria-hidden="true" width="14" height="14" viewBox="0 0 '+w+' '+h+'">'+path+'</svg>';
+  for (const node of document.querySelectorAll('.out-arrow')) node.innerHTML=arrowSvg;
 }
 const search=document.getElementById('link-search');
 const categories=document.querySelector('.category-list');

@@ -5,8 +5,7 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
   openDialog(propose ? '上传文件并提 PR' : '上传文件', `<form id="repository-upload-form">
     <p class="dialog-note" data-destination aria-live="polite"></p>
     <label class="field">目标目录<input name="directory" value="${escape(directory)}" placeholder="仓库根目录" maxlength="1024"></label>
-    <label class="field">选择文件<input type="file" name="files" multiple required>
-      <small>最多 ${limits.files} 个文件，每个 ${mib(limits.fileBytes)} MiB，合计 ${mib(limits.totalBytes)} MiB。同名文件将更新为所选版本。</small></label>
+    <label class="field">选择文件<input type="file" name="files" multiple required></label>
     <label class="field">${propose ? '提交说明 / PR 标题' : '提交说明'}<input name="message" required maxlength="${propose ? 160 : 300}" placeholder="说明本次更改"></label>
     <p data-status role="status"></p><p class="field-error" role="alert" hidden></p>
     <div class="dialog-actions"><button class="button" type="button" data-action="close">关闭</button>
@@ -17,7 +16,7 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
   const {files, message} = form.elements;
   let target = propose ? null : {name:repo.name, branch, expectedHead};
   let saved;
-  destination.textContent = propose ? `提交到你的派生仓库后，向 ${repo.name} / ${branch} 发起 PR。` : `${repo.name} / ${branch}`;
+  destination.textContent = `${repo.name} / ${branch}`;
   submit.disabled = false;
   files.addEventListener('change', () => {
     if (!message.value.trim() && files.files.length) message.value = `上传 ${files.files[0].name}${files.files.length > 1 ? ` 等 ${files.files.length} 个文件` : ''}`.slice(0,message.maxLength);

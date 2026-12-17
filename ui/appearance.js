@@ -47,6 +47,7 @@
     return { ...value };
   }
   async function sync() {
+    if (document.body?.dataset.uiPage === 'login' || /^\/login(?:\/|$)/.test(location.pathname)) return;
     const current = revision;
     try {
       const response = await fetch('/api/me/appearance', { cache: 'no-store', credentials: 'same-origin' });

@@ -1,11 +1,19 @@
 import { deliver } from './collab-store.mjs';
 import { db, now } from './store.mjs';
 import { body, fail, json } from './auth.mjs';
-import { git, ZERO } from './git.mjs';
+import { git, ZERO, canContribute } from './git.mjs';
 import { loadAlbum } from './album.mjs';
 import { uploadPhoto } from './album-upload.mjs';
 import { proposedChanges, proposalCommit, authorEnv } from './album-proposal.mjs';
+import { ensureAlbumReviewersSchema, isAlbumReviewer, listAlbumReviewers } from './album-reviewers.mjs';
+import { getUserDisplayName, notifyRepoChange } from './notifications.mjs';
+import {
+  formatAutoApprovalNote,
+  registerAutoApprovalHandler,
+  resolveAlbumPullAutoApprover,
+} from './auto-approval.mjs';
 
+ensureAlbumReviewersSchema(db);
 db.exec(`CREATE TABLE IF NOT EXISTS album_uploads (
   id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), user_id INTEGER NOT NULL REFERENCES users(id),
   name TEXT NOT NULL, sha TEXT NOT NULL, info TEXT NOT NULL, UNIQUE(repo_id,user_id,name,sha));
@@ -56,7 +64,8 @@ async function publishBranch(repo, row) {
   fail(409, '投稿分支和审核记录的版本不一致。');
 }
 
-const albumReviewer = (repo,user) => user.superAdmin || (user.role !== 'reader' && user.id === repo.creator_id);
+const albumReviewer = (repo, user) =>
+  Boolean(user?.superAdmin || (canContribute(user) && isAlbumReviewer(db, repo, user.id)));
 
 function summary(row, status, user, repo) {
   return {
@@ -105,6 +114,7 @@ async function createPull(repo, user, input) {
       .prepare('SELECT number FROM album_pulls WHERE repo_id=? AND author_id=? AND request_key=?')
       .get(repo.id, user.id, input.key);
   let row = find();
+  let newlyCreated = false;
   if (!row) {
     const title = typeof input.title === 'string' && input.title.trim();
     const description = input.description || '';
@@ -120,7 +130,7 @@ async function createPull(repo, user, input) {
     if (input.expectedHead !== snap.oid) fail(409, 'main 已有新提交，请刷新后再投稿。');
     const delta = proposedChanges(repo, user, snap, input);
     const head = await proposalCommit(repo, user, snap, delta, [snap.oid], title);
-    db.prepare(
+    const ins = db.prepare(
       `INSERT INTO album_pulls(repo_id,number,author_id,request_key,title,description,created_at,base_oid,head_oid,added,edited,delta)
       SELECT ?,coalesce(max(number),0)+1,?,?,?,?,?,?,?,?,?,? FROM album_pulls WHERE repo_id=?
       ON CONFLICT(repo_id,author_id,request_key) DO NOTHING`
@@ -138,9 +148,35 @@ async function createPull(repo, user, input) {
       JSON.stringify(delta),
       repo.id
     );
+    newlyCreated = ins.changes > 0;
     row = find();
   }
-  return (await readPull(repo, user, row.number)).pr;
+  const pr = (await readPull(repo, user, row.number)).pr;
+  if (newlyCreated) {
+    const autoApprover = resolveAlbumPullAutoApprover({ repo });
+    if (autoApprover?.user?.id && albumReviewer(repo, autoApprover.user)) {
+      try {
+        const autoNote = formatAutoApprovalNote(autoApprover.note, '已按个人自动审批规则审核合并');
+        return await decide(repo, autoApprover.user, pr.number, 'merge', {
+          expectedHead: pr.head,
+          autoApprovalNote: autoNote,
+        });
+      } catch {
+        // 自动合并如遇并发冲突则保留为待审核，不影响投稿人提交成功。
+      }
+    }
+    notifyRepoChange({
+      repo,
+      actor: user,
+      eventType: 'repo_album_pr_opened',
+      title: `相册「${repo.name}」收到新照片投稿 #${pr.number}：${pr.title}`,
+      body: pr.description || `${getUserDisplayName(user)} 投稿了 ${pr.added || 0} 张新增、${pr.edited || 0} 张修改照片`,
+      linkUrl: `/albums/?repo=${encodeURIComponent(repo.name)}&pull=${pr.number}#/pulls`,
+      extraRecipients: [pr.authorId],
+      meta: { number: pr.number },
+    });
+  }
+  return pr;
 }
 
 async function decide(repo, user, number, action, input) {
@@ -159,13 +195,16 @@ async function decide(repo, user, number, action, input) {
   ];
   if (merge) {
     const snap = await loadAlbum(repo, 'main');
+    const commitTitle = input?.autoApprovalNote
+      ? `合并相册请求 #${number}：${pr.title}\n\n${input.autoApprovalNote}`
+      : `合并相册请求 #${number}：${pr.title}`;
     oid = await proposalCommit(
       repo,
       user,
       snap,
       delta,
       [snap.oid, pr.head],
-      `合并相册请求 #${number}：${pr.title}`
+      commitTitle
     );
     checks.push(`update refs/heads/main ${oid} ${snap.oid}`);
   } else {
@@ -190,7 +229,20 @@ async function decide(repo, user, number, action, input) {
     if (latest.state === state) return latest;
     fail(409, '分支或审核状态刚刚变化，请刷新后重试。');
   }
-  return (await readPull(repo, user, number)).pr;
+  const updatedPr = (await readPull(repo, user, number)).pr;
+  notifyRepoChange({
+    repo,
+    actor: user,
+    eventType: merge ? 'repo_album_pr_merged' : 'repo_album_pr_closed',
+    title: `相册「${repo.name}」投稿 #${number} ${merge ? '已审核合并' : '已关闭'}：${pr.title}`,
+    body: merge
+      ? `${getUserDisplayName(user)} 合并了相册投稿 #${number}${input?.autoApprovalNote ? ' · ' + input.autoApprovalNote : ''}`
+      : `${getUserDisplayName(user)} 关闭了相册投稿 #${number}${input.reason ? ' · ' + input.reason.trim() : ''}`,
+    linkUrl: `/albums/?repo=${encodeURIComponent(repo.name)}&pull=${number}#/pulls`,
+    extraRecipients: [pr.authorId],
+    meta: { number, state },
+  });
+  return updatedPr;
 }
 
 export async function albumPullApi(req, res, repo, user, action, params, changed) {
@@ -202,6 +254,7 @@ export async function albumPullApi(req, res, repo, user, action, params, changed
     return json(res, {
       pulls: rows.map((row) => summary(row, states.get(row.number), user, repo)),
       ownerId: repo.creator_id,
+      reviewers: listAlbumReviewers(db, repo),
     });
   }
   if (route === '/uploads' && req.method === 'PUT')
@@ -224,3 +277,55 @@ export async function albumPullApi(req, res, repo, user, action, params, changed
   }
   fail(405, '不支持的投稿操作。');
 }
+
+function targetAlbumRepos(user, scopeId) {
+  const rows = scopeId === '*'
+    ? db.prepare("SELECT * FROM repos WHERE status='ready' AND kind='album' ORDER BY name").all()
+    : db.prepare("SELECT * FROM repos WHERE status='ready' AND kind='album' AND id=?").all(scopeId);
+  return rows.filter((repo) => albumReviewer(repo, user));
+}
+
+registerAutoApprovalHandler('album_pull', {
+  countPending: async (user, scopeId) => {
+    const repos = targetAlbumRepos(user, scopeId);
+    let total = 0;
+    for (const repo of repos) {
+      const rows = db.prepare('SELECT number FROM album_pulls WHERE repo_id=?').all(repo.id);
+      if (!rows.length) continue;
+      const states = await decisions(repo);
+      for (const r of rows) {
+        if (!states.has(r.number)) total++;
+      }
+    }
+    return total;
+  },
+  applyPending: async (approver, scopeId, customNote) => {
+    const repos = targetAlbumRepos(approver, scopeId);
+    const autoNote = formatAutoApprovalNote(customNote, '已按个人自动审批规则审核合并');
+    let approvedCount = 0;
+    let skippedCount = 0;
+    for (const repo of repos) {
+      const rows = db.prepare('SELECT number, head_oid AS head FROM album_pulls WHERE repo_id=? ORDER BY number ASC').all(repo.id);
+      if (!rows.length) continue;
+      const states = await decisions(repo);
+      for (const r of rows) {
+        if (states.has(r.number)) continue;
+        try {
+          const merged = await decide(repo, approver, r.number, 'merge', {
+            expectedHead: r.head,
+            autoApprovalNote: autoNote,
+          });
+          if (merged.state === 'merged') {
+            deliver(repo, 'album', merged.number, merged.title, approver, [merged.authorId], merged.description || '');
+            approvedCount++;
+          } else {
+            skippedCount++;
+          }
+        } catch {
+          skippedCount++;
+        }
+      }
+    }
+    return { approvedCount, skippedCount };
+  },
+});

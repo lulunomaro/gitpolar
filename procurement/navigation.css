@@ -5,7 +5,7 @@
   width: 100%;
   padding: 0 24px;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
   background: var(--bg, var(--gp-bg, #fff));
   color: var(--text, var(--ink, var(--gp-text, #1f2328)));
 }
@@ -18,30 +18,40 @@
   gap: 8px;
   min-height: 44px;
   padding: 10px 8px;
+  border-radius: 6px 6px 0 0;
   color: inherit;
   font: inherit;
   white-space: nowrap;
   text-decoration: none;
 }
 .procurement-tabs a:hover { background: var(--hover, #818b981f); text-decoration: none; }
+.procurement-tabs a:hover .ico,
+.procurement-tabs a[aria-current='page'] .ico { color: var(--text, var(--ink, var(--gp-text, #1f2328))); }
 .procurement-tabs a[aria-current='page'] { font-weight: 600; }
 .procurement-tabs a[aria-current='page']::after {
   position: absolute;
   inset: auto 4px 0;
   height: 2px;
+  border-radius: 2px;
   content: '';
   background: var(--orange, #fd8c73);
 }
 .procurement-tabs .ico {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.7;
   stroke-linecap: round;
   stroke-linejoin: round;
   color: var(--muted, var(--gp-muted, #59636e));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .procurement-tabs a,
+  .procurement-tabs .ico {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
 }
 .procurement-tabs .counter {
   display: inline-flex;

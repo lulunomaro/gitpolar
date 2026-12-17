@@ -48,6 +48,11 @@ async function launch(directory,extra={},mock=false){
         if(address.pathname.includes('/tables/inventory/'))return response({code:0,data:{items:[{record_id:'rec_stock',fields:{'物料名称':[{text:'M3螺钉'}],'规格型号':'M3×12','单位':'个','库存数量':32,'库位':'A-02'}}],has_more:false}});
         const key=value.filter.conditions[0].value[0];return response({code:0,data:{items:records.has(key)?[{record_id:records.get(key)}]:[]}});
       }
+      if(address.pathname==='/open-apis/im/v1/messages'){
+        const idType=address.searchParams.get('receive_id_type');
+        if(!['union_id','open_id'].includes(idType)||!value.receive_id||!value.msg_type||!value.content||!value.uuid)throw new Error('Invalid Feishu IM message payload');
+        return response({code:0,data:{message_id:'om_'+value.uuid}});
+      }
       if(address.pathname.endsWith('/records')){
         const id=value.fields['gitpolar入库ID'];
         if(address.searchParams.get('client_token')!==id)throw new Error('Missing stable idempotency key');

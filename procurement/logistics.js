@@ -1,3 +1,4 @@
+import { renderComboInput } from './disciplines.js';
 import { ORDER_FLOW_STAGES } from './progress.js';
 
 const carriersList = ['顺丰速运', '圆通速递', '中通快递', '申通快递', '韵达快递', '极兔速递', '京东快递', '中国邮政', '德邦快递', '菜鸟速递', '丹鸟', '跨越速运'];
@@ -137,7 +138,7 @@ export function renderRequestLogisticsPanel(row, meta, { esc, icon, time, editin
           : [];
         const scopeLabel = p.itemIds.length
           ? `关联明细（${p.itemIds.length} 项）：${coveredNames.join('、')}`
-          : '整单关联（覆盖本单全部有效物料）';
+          : '整单关联';
 
         const quickStageSelect = canManage
           ? `<label class="pc-stage-quick"><span>状态</span><select data-parcel-quick-stage="${esc(p.id)}" aria-label="切换发货状态">
@@ -152,7 +153,7 @@ export function renderRequestLogisticsPanel(row, meta, { esc, icon, time, editin
                   <div>
                     <span class="pc-pickup-tag">菜鸟驿站已到货</span>
                     ${p.pickupCode ? `<strong class="pc-pickup-code-big">取件码：${esc(p.pickupCode)}</strong>` : '<strong>包裹已到达代收点 / 已签收</strong>'}
-                    ${p.pickupStation ? `<span class="pc-pickup-station">📍 ${esc(p.pickupStation)}</span>` : ''}
+                    ${p.pickupStation ? `<span class="pc-pickup-station">${icon('tag')}${esc(p.pickupStation)}</span>` : ''}
                   </div>
                   ${p.pickupCode ? `<button type="button" class="btn compact" data-copy-code="${esc(p.pickupCode)}">${icon('copy')}复制取件码</button>` : ''}
                 </div>`)
@@ -189,11 +190,11 @@ export function renderRequestLogisticsPanel(row, meta, { esc, icon, time, editin
           ${editForm}
         </article>`;
       }).join('')}</div>`
-    : `<p class="muted">${['ordered', 'received'].includes(row.state) ? '当前处于「未下单」状态：下单后菜鸟驿站负责人扫码同步会自动关联本单快递与取件码，也可在下方补充订单号或粘贴取件短信；若厂家不给做，组长或采购负责人可在右侧退回给发起人。' : '采购审批通过后进入「未下单」，下单后自动从菜鸟同步展示「已下单 → 待发货 → 已发货 → 运输中 → 到货（取件码）」。'}</p>`;
+    : `<p class="muted">${['ordered', 'received'].includes(row.state) ? '未下单' : '待审批'}</p>`;
 
   const addSection = canManage
     ? `<details class="pc-parcel-add">
-        <summary>${icon('plus')}补充订单号 / 粘贴菜鸟驿站取件短信自动识别</summary>
+        <summary>${icon('plus')}补充订单号 / 录入物流信息</summary>
         ${renderParcelForm(row, null, activeItems, { esc, icon })}
       </details>`
     : '';
@@ -215,7 +216,7 @@ function renderParcelForm(row, parcel, activeItems, { esc, icon }) {
   const selectedIds = new Set(p.itemIds || []);
   const itemCheckboxes = activeItems.length > 1
     ? `<div class="field full">
-        <span>此包裹包含的物料（不勾选默认代表整单全部物料）</span>
+        <span>关联物料</span>
         <div class="pc-chip-group">
           ${activeItems.map(it => `<label class="pc-chip"><input type="checkbox" name="parcelItemId" value="${esc(it.id)}"${selectedIds.has(it.id) ? ' checked' : ''}><span>${esc(it.name)} ×${esc(it.quantity)}</span></label>`).join('')}
         </div>
@@ -225,7 +226,7 @@ function renderParcelForm(row, parcel, activeItems, { esc, icon }) {
   return `<form class="pc-parcel-form" data-parcel-form="${esc(parcel?.id || 'new')}" data-request-id="${esc(row.id)}">
     <div class="fields">
       <label class="field full">
-        <span>粘贴菜鸟驿站短信 / 物流动态（选填，粘贴后自动提取取件码、驿站、快递公司与运单号）</span>
+        <span>菜鸟驿站短信 / 物流动态（选填）</span>
         <textarea name="smsText" rows="2" maxlength="1000" placeholder="例如：【菜鸟驿站】您的顺丰包裹(SF1528394012345)已到深圳北理莫斯科大学菜鸟驿站，请凭3-2-1048前往取件">${esc('')}</textarea>
       </label>
       <label class="field">
@@ -235,7 +236,7 @@ function renderParcelForm(row, parcel, activeItems, { esc, icon }) {
         </select>
       </label>
       <label class="field">
-        <span>取件码（到货时填写或自动同步）</span>
+        <span>取件码</span>
         <input name="pickupCode" maxlength="48" value="${esc(p.pickupCode || '')}" placeholder="如 3-2-1048 / A2-509">
       </label>
       <label class="field">
@@ -244,15 +245,14 @@ function renderParcelForm(row, parcel, activeItems, { esc, icon }) {
       </label>
       <label class="field">
         <span>快递公司</span>
-        <input name="carrier" list="dl-logistics-carriers" maxlength="80" value="${esc(p.carrier || '')}" placeholder="顺丰 / 圆通 / 中通…">
-        <datalist id="dl-logistics-carriers">${carriersList.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+        ${renderComboInput({ name: 'carrier', id: 'dl-logistics-carriers', values: carriersList, current: p.carrier || '', placeholder: '顺丰 / 圆通 / 中通…', maxlength: 80, esc })}
       </label>
       <label class="field">
         <span>快递运单号</span>
         <input name="trackingNumber" maxlength="120" value="${esc(p.trackingNumber || '')}" placeholder="如 SF1234567890">
       </label>
       <label class="field">
-        <span>电商订单号（淘宝 / 京东 / 立创等）</span>
+        <span>电商订单号</span>
         <input name="orderReference" maxlength="120" value="${esc(p.orderReference || '')}" placeholder="填订单号后可与菜鸟自动配对">
       </label>
       <label class="field">
@@ -266,7 +266,6 @@ function renderParcelForm(row, parcel, activeItems, { esc, icon }) {
       ${itemCheckboxes}
     </div>
     <div class="form-foot">
-      <small>提示：菜鸟驿站负责人扫码登录后会自动全量同步并按订单号、运单号、商品链接匹配；无站内采购记录的包裹将自动隐藏。</small>
       <div class="buttons">
         ${parcel ? `<button type="button" class="btn" data-do="parcel-cancel-edit">取消</button>` : ''}
         <button class="btn primary" type="submit">${icon('check')}${parcel ? '保存包裹更新' : '保存包裹'}</button>
@@ -294,8 +293,7 @@ export function renderQrSessionWidget(qrSession, { esc, icon }) {
     ${qrSession.qrDataUrl ? `<div class="pc-qr-img-wrap"><img class="pc-mcp-qr-live" src="${esc(qrSession.qrDataUrl)}" alt="菜鸟驿站扫码登录二维码"></div>` : ''}
     <div class="pc-qr-info">
       <div class="pc-track-Headline"><strong>${esc(providerTitle)}</strong>${statusPill}</div>
-      <p class="muted">${esc(qrSession.message || '请使用手机淘宝或菜鸟 App 扫描左侧二维码登录。')}</p>
-      <p class="subline">扫码并在手机确认后，服务端会自动在后台全量同步所有快递并匹配站内采购单（无需采购逐件查看，未发起采购的件自动隐藏）。</p>
+      ${qrSession.message ? `<p class="muted">${esc(qrSession.message)}</p>` : ''}
       <div class="buttons">
         <button type="button" class="btn compact primary" data-do="qr-login-start" data-provider="${esc(qrSession.provider || 'cainiao')}">${icon('refresh')}刷新二维码</button>
         <button type="button" class="btn compact" data-do="qr-login-cancel">关闭二维码</button>
@@ -304,7 +302,7 @@ export function renderQrSessionWidget(qrSession, { esc, icon }) {
   </div>`;
 }
 
-function renderMatchedExpressRows(packages, { esc, time, reqHash = id => `#request/${encodeURIComponent(id)}` }) {
+function renderMatchedExpressRows(packages, { esc, icon, time, reqHash = id => `#request/${encodeURIComponent(id)}` }) {
   return `<div class="table-wrap"><table>
     <thead><tr><th>快递包裹 / 最新物流动态</th><th>对应采购单 / 车组与发起人</th><th>发货状态与驿站取件码</th><th>运单号 / 订单号</th></tr></thead>
     <tbody>${packages.map(pkg => `<tr>
@@ -322,7 +320,7 @@ function renderMatchedExpressRows(packages, { esc, time, reqHash = id => `#reque
           <span class="badge ${stageTone(pkg.stage)}">${esc(pkg.stageLabel)}</span>
           ${pkg.pickupCode && pkg.requestState !== 'stocked' ? `<span class="pc-pickup-pill">取件码 <b>${esc(pkg.pickupCode)}</b></span><button type="button" class="btn compact" data-copy-code="${esc(pkg.pickupCode)}">复制</button>` : ''}
         </div>
-        ${pkg.pickupStation ? `<div class="subline">📍 ${esc(pkg.pickupStation)}</div>` : ''}
+        ${pkg.pickupStation ? `<div class="subline">${icon('tag')}${esc(pkg.pickupStation)}</div>` : ''}
       </td>
       <td class="num">
         ${pkg.trackingNumber ? `<div><strong>${esc(pkg.carrier ? pkg.carrier + ' ' : '')}${esc(pkg.trackingNumber)}</strong></div>` : ''}
@@ -337,18 +335,18 @@ export function renderChiefCainiaoRestrictedPanel({ status = null, cainiaoManage
   const managerList = cainiaoManagers.length ? cainiaoManagers : chiefs;
   const managerText = cainiaoManagers.length ? managerList.map(c => c.name).join('、') : '暂未指定';
   const syncMeta = status
-    ? `<div class="subline">当前全站已关联采购快递：<b>${esc(status.packageCount)}</b> 件 · 到货待取：<b>${esc(status.arrivedCount)}</b> 件 · 最近同步：${esc(status.lastSyncedAt ? time(status.lastSyncedAt) : '尚未同步')}（菜鸟中无网站发起记录的包裹已自动隐藏）</div>`
+    ? `<div class="subline">已关联采购快递：<b>${esc(status.packageCount)}</b> 件 · 到货待取：<b>${esc(status.arrivedCount)}</b> 件 · 最近同步：${esc(status.lastSyncedAt ? time(status.lastSyncedAt) : '尚未同步')}</div>`
     : '';
   return `<section class="panel" id="cainiao-chief-panel">
     <div class="panel-head">
-      <h2>${icon('truck')}菜鸟驿站登录与自动全量同步</h2>
+      <h2>${icon('truck')}菜鸟驿站同步</h2>
       <div class="buttons">
-        ${status?.hasSavedSession ? '<span class="badge green">驿站会话已授权 · 自动同步中</span>' : '<span class="badge amber">仅菜鸟驿站负责人扫码登录</span>'}
+        ${status?.hasSavedSession ? '<span class="badge green">驿站会话已授权</span>' : '<span class="badge amber">待授权</span>'}
         <a class="btn compact primary" href="#progress">${icon('truck')}查看全部采购流程与快递</a>
       </div>
     </div>
     <div class="panel-body stack">
-      <p class="muted">菜鸟驿站已与采购负责人解绑独立：菜鸟 / 淘宝 / 京东扫码登录由已任命的「菜鸟驿站负责人」（<strong>${esc(managerText)}</strong>）独立操作；登录后自动全量同步所有快递，无需人工逐件核对。管理员、采购负责人与菜鸟驿站负责人均可直接在「流程进度」查看全队全部已发起采购的快递与取件码。</p>
+      <div class="subline">菜鸟驿站负责人：<strong>${esc(managerText)}</strong></div>
       ${syncMeta}
     </div>
   </section>`;
@@ -380,7 +378,6 @@ export function renderChiefCainiaoPanel({ status, qrSession, managerName, chiefN
     <div class="panel-body stack">
       <div class="pc-chief-mcp-bar">
         <div class="pc-chief-mcp-meta">
-          <p class="muted">菜鸟驿站负责人扫码登录后，系统自动全量同步菜鸟 / 淘宝 / 京东全部包裹并自动关联站内采购单，<strong>无需逐件查看或手动绑定</strong>。发起人可见本人采购进度与快递，组长可见本组，管理员、采购负责人与菜鸟驿站负责人可见全部；菜鸟中有但网站无对应发起记录的包裹将同步后自动隐藏。</p>
           <div class="subline">已关联站内采购包裹：<b>${esc(status.packageCount)}</b> 件 · 到货待取：<b>${esc(status.arrivedCount)}</b> 件 · ${authSummary} · 最近同步：${esc(status.lastSyncedAt ? time(status.lastSyncedAt) : '尚未同步')}</div>
           ${status.lastSyncError ? `<div class="subline">最近同步提示：${esc(status.lastSyncError)}</div>` : ''}
         </div>
@@ -393,7 +390,7 @@ export function renderChiefCainiaoPanel({ status, qrSession, managerName, chiefN
       </div>
       <div id="cainiao-qr-slot">${activeQr ? renderQrSessionWidget(activeQr, { esc, icon }) : ''}</div>
       <form id="mcp-sms-ingest-form" class="pc-sms-bar">
-        <input name="smsText" maxlength="500" required placeholder="快捷录入：粘贴【菜鸟驿站】取件短信（自动识别取件码、驿站、运单号并匹配站内采购单，无对应采购单自动隐藏）">
+        <input name="smsText" maxlength="500" required placeholder="粘贴【菜鸟驿站】取件短信">
         <button class="btn" type="submit">${icon('plus')}解析短信同步</button>
       </form>
     </div>
@@ -402,14 +399,6 @@ export function renderChiefCainiaoPanel({ status, qrSession, managerName, chiefN
 
 export function renderCainiaoMcpPage({ status, packages, meta, loginResult, qrSession, esc, icon, time }) {
   const isCainiaoUser = Boolean(meta?.cainiaoManager);
-  const isChiefUser = Boolean(meta?.procurementChief);
-  const isAdmin = Boolean(meta?.user?.superAdmin || meta?.projectManager);
-  const isLead = Boolean(meta?.myRoles?.some(r => r.role === 'lead'));
-  const scopeHint = isAdmin || isChiefUser || isCainiaoUser
-    ? '当前权限：管理员 / 采购负责人 / 菜鸟驿站负责人 · 显示全部已关联站内采购单的快递（无站内发起记录的包裹已自动隐藏）'
-    : isLead
-      ? '当前权限：车组组长 · 显示本组内及本人发起采购的快递信息'
-      : '当前权限：采购发起人 · 显示本人发起采购的快递信息';
 
   const activeQr = isCainiaoUser
     ? (qrSession || status?.activeQrSession || (loginResult?.qrDataUrl ? loginResult : null))
@@ -425,7 +414,7 @@ export function renderCainiaoMcpPage({ status, packages, meta, loginResult, qrSe
           <div class="subline">已关联采购快递：<b>${esc(status.packageCount)}</b> 件 · 到站待取：<b>${esc(status.arrivedCount)}</b> 件 · 最近同步：${esc(status.lastSyncedAt ? time(status.lastSyncedAt) : '尚未同步')}</div>
           <div id="cainiao-qr-slot">${activeQr ? renderQrSessionWidget(activeQr, { esc, icon }) : ''}</div>
           <form id="mcp-sms-ingest-form" class="pc-sms-bar">
-            <input name="smsText" maxlength="500" required placeholder="快捷录入：直接粘贴【菜鸟驿站】取件短信（自动匹配对应采购单，无对应发起记录自动隐藏）">
+            <input name="smsText" maxlength="500" required placeholder="粘贴【菜鸟驿站】取件短信">
             <button class="btn" type="submit">${icon('plus')}解析短信同步</button>
           </form>
         </div>
@@ -433,8 +422,8 @@ export function renderCainiaoMcpPage({ status, packages, meta, loginResult, qrSe
     : '';
 
   const pkgList = packages.length
-    ? renderMatchedExpressRows(packages, { esc, time })
-    : `<div class="empty">${icon('truck')}<h2>当前范围内暂无已关联的采购快递</h2><p>菜鸟驿站负责人扫码登录菜鸟后会自动全量同步并匹配已发起采购单；菜鸟中存在但网站上无对应发起记录的包裹已自动隐藏。</p></div>`;
+    ? renderMatchedExpressRows(packages, { esc, icon, time })
+    : `<div class="empty">${icon('truck')}<h2>当前范围内暂无已关联的采购快递</h2></div>`;
 
   const topActions = isCainiaoUser
     ? `<div class="actions">
@@ -448,14 +437,13 @@ export function renderCainiaoMcpPage({ status, packages, meta, loginResult, qrSe
     <div class="heading">
       <div>
         <h1>采购快递同步汇总</h1>
-        <p>${esc(scopeHint)}</p>
       </div>
       ${topActions}
     </div>
     <div class="stack">
       ${chiefSyncPanel}
       <section class="panel">
-        <div class="panel-head"><h2>${icon('list')}已匹配采购快递列表（${packages.length}）</h2><span class="muted">自动关联站内采购单</span></div>
+        <div class="panel-head"><h2>${icon('list')}已匹配采购快递列表（${packages.length}）</h2></div>
         ${pkgList}
       </section>
     </div>`;

@@ -1,26 +1,31 @@
 const $ = (selector, root = document) => root.querySelector(selector);
+function clearShellSessionCache() {
+  try { sessionStorage.removeItem('gitpolar:shell-session:v1'); sessionStorage.removeItem('gitpolar:notify-unread:v1'); } catch {}
+  try { localStorage.setItem('gitpolar:session-uid:v1', ''); } catch {}
+  try { if (typeof CustomEvent === 'function') window.dispatchEvent?.(new CustomEvent('gitpolar:session-cleared')); } catch {}
+}
 const page = $('#page');
 const modal = $('#modal');
 const modalContent = $('#modal-content');
 const sections = new Map([
-  ['overview', {title: '实例概览', description: '查看工作空间的使用情况、存储占用和服务状态。', endpoint: 'overview'}],
-  ['repositories', {title: '仓库', description: '检查仓库状态、分支和 Git LFS 用量。', endpoint: 'repositories'}],
-  ['users', {title: '用户', description: '管理工作空间成员的角色、登录方式和访问凭据。', endpoint: 'users'}],
-  ['super-admins', {title: '超级管理员', description: '管理拥有全站权限的账号。', endpoint: 'super-admins'}],
-  ['locks', {title: '文件锁', description: '查看谁正在编辑文件，协调跨成员的 Git LFS 解锁。', endpoint: 'locks'}],
-  ['deployment', {title: '部署与诊断', description: '核对运行中的 NAS 配置和服务检查结果。', endpoint: 'overview'}],
+  ['overview', {title: '实例概览', description: '', endpoint: 'overview'}],
+  ['repositories', {title: '仓库', description: '', endpoint: 'repositories'}],
+  ['duties', {title: '职务管理', description: '', endpoint: 'duties'}],
+  ['users', {title: '用户', description: '', endpoint: 'users'}],
+  ['super-admins', {title: '超级管理员', description: '', endpoint: 'super-admins'}],
+  ['locks', {title: '文件锁', description: '', endpoint: 'locks'}],
+  ['deployment', {title: '部署与诊断', description: '', endpoint: 'overview'}],
 ]);
 const roles = new Map([['admin', '管理员'], ['writer', '全局可写'], ['reader', '指定团队只读']]);
 const accessLabels = new Map([['admin','管理员'], ['writer','全局可写'], ['contributor','可贡献'],
   ['pendingContributor','登录后可贡献'], ['readOnly','指定团队只读'], ['teamReader','团队只读（待匹配通讯录）'],
   ['personal','个人工作区'], ['unlinked','未绑定账号']]);
-const uploadGuide = '进入自己的仓库，在目标分支点「上传文件」。在其他人的仓库点「上传文件并提 PR」，在相册里可以提交相册 PR。私有文件可上传到「个人文件」。';
 const statuses = new Map([['ready', '就绪'], ['creating', '创建中'], ['error', '异常']]);
-const state = {session: null, strictFeishu: false, section: null, data: null, request: null, dialog: null, saving: false, toastTimer: null};
+const state = {session: null, strictFeishu: false, section: null, data: null, request: null, dialog: null, saving: false, toastTimer: null, dutyTeamId: '', dutyMemberQuery: '', dutyUnassignedQuery: ''};
 const filters = Object.fromEntries(['repositories', 'users', 'locks'].map(key => [key, {query: '', value: ''}]));
 const escapeMap = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => escapeMap[c]);
-const icon = name => `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
+const icon = (name, size = 16) => `<svg class="icon" width="${size}" height="${size}" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
 const repoHref = name => `/#/repos/${encodeURIComponent(name)}`;
 const byId = (rows, id) => rows.find(item => String(item.id) === String(id));
 const isSelf = user => String(user.id) === String(state.session?.user?.id);
@@ -99,20 +104,29 @@ function toast(message) {
   state.toastTimer = setTimeout(() => { el.hidden = true; }, 4800);
 }
 
+function isFullAdminSession(session = state.session) {
+  return Boolean(session?.user && session.user.role === 'admin' && !session.user.personalOnly);
+}
+
+function canUseAdminConsole(session = state.session) {
+  return Boolean(session?.user && (session.capabilities?.adminConsole ?? isFullAdminSession(session)));
+}
+
 function setAccount(user) {
   $('#account').hidden = !user;
-  $('#account-name').textContent = user?.username || '';
-  $('#account-avatar').textContent = (user?.username || '').slice(0, 1).toUpperCase();
+  const display = user?.name || user?.username || '';
+  $('#account-name').textContent = display;
+  $('#account-avatar').textContent = display.slice(0, 1).toUpperCase();
 }
 
 function gate(kind, note) {
   const messages = {
     signIn: state.strictFeishu
-      ? ['shield', '使用飞书登录 gitpolar', '请使用具备管理权限的飞书账号登录后台。', '飞书扫码登录']
-      : ['shield', '请登录 gitpolar', '使用管理员账号登录后，即可访问此后台。', '前往主站登录'],
-    setup: ['server', '初始化 gitpolar', '请先在主站创建此实例的首个管理员账号。', '前往主站初始化'],
-    denied: ['shield', '需要管理员权限', '当前账号可以访问主站。请联系工作空间管理员获取后台权限。', '返回主站'],
-    offline: ['warning', '无法连接管理后台', '请确认 NAS 上的 gitpolar 服务已启动。', '重试'],
+      ? ['shield', '使用飞书登录 gitpolar', '', '飞书扫码登录']
+      : ['shield', '请登录 gitpolar', '', '前往主站登录'],
+    setup: ['server', '初始化 gitpolar', '', '前往主站初始化'],
+    denied: ['shield', '需要管理员权限', '', '返回主站'],
+    offline: ['warning', '无法连接管理后台', '', '重试'],
   };
   const [symbol, title, fallback, button] = messages[kind];
   state.request?.abort();
@@ -120,6 +134,8 @@ function gate(kind, note) {
   state.section = null;
   state.data = null;
   if (modal.open) closeDialog();
+  state.dutyMemberQuery = '';
+  state.dutyUnassignedQuery = '';
   for (const filter of Object.values(filters)) { filter.query = ''; filter.value = ''; }
   page.replaceChildren();
   $('#workspace-name').textContent = '';
@@ -128,7 +144,8 @@ function gate(kind, note) {
   $('#announce').textContent = '';
   $('#toast').hidden = true;
   setAccount(kind === 'denied' ? state.session?.user : null);
-  $('#gate-panel').innerHTML = `<div class="gate-symbol">${icon(symbol)}</div><h1 tabindex="-1">${title}</h1><p>${escape(note || fallback)}</p>
+  const gateText = note || fallback;
+  $('#gate-panel').innerHTML = `<div class="gate-symbol">${icon(symbol)}</div><h1 tabindex="-1">${title}</h1>${gateText ? `<p>${escape(gateText)}</p>` : ''}
     ${kind === 'offline' ? `<button type="button" class="button" id="retry-session">${icon('refresh')}${button}</button>` : `<a class="button primary" href="${kind==='signIn'||kind==='setup'?'/login/?returnTo=%2Fadmin%2F':'/'}">${button}${icon('arrow-right')}</a>`}`;
   document.title = `${title} · gitpolar`;
   $('#gate-panel h1').focus({preventScroll: true});
@@ -138,6 +155,7 @@ function gate(kind, note) {
 function handleAccess(error) {
   if (error.status === 401) {
     state.session = null;
+    clearShellSessionCache();
     gate('signIn', '当前登录已失效。请重新登录后返回管理后台。');
     return true;
   }
@@ -157,9 +175,16 @@ async function start() {
     state.session = session;
     state.strictFeishu = session.authProvider === 'feishu';
     if (!session.user) { gate(session.setupRequired && !state.strictFeishu ? 'setup' : 'signIn'); return; }
-    if (session.user.role !== 'admin') { gate('denied'); return; }
+    if (!canUseAdminConsole(session)) { gate('denied'); return; }
+    const fullAdmin = isFullAdminSession(session);
     setAccount(session.user);
-    $('[data-section="super-admins"]').hidden = !session.user.superAdmin;
+    for (const sec of ['overview', 'repositories', 'users', 'locks', 'deployment']) {
+      const el = $(`[data-section="${sec}"]`);
+      if (el) el.hidden = !fullAdmin;
+    }
+    $('[data-section="super-admins"]').hidden = !fullAdmin || !session.user.superAdmin;
+    const sysGroup = $('[data-section="deployment"]')?.closest('.nav-group');
+    if (sysGroup) sysGroup.hidden = !fullAdmin;
     $('#workspace-name').textContent = session.namespace;
     $('#gate').hidden = true;
     $('#workspace').hidden = false;
@@ -176,16 +201,17 @@ function closeMobileNav() {
 }
 
 function selectedSection() {
+  if (!isFullAdminSession(state.session)) return 'duties';
   const name = location.hash.replace(/^#\/?/, '');
   return sections.has(name) ? name : 'overview';
 }
 
-function statePanel(symbol, title, detail, action = '') {
-  return `<div class="state-panel"><span class="state-icon">${icon(symbol)}</span><h2>${escape(title)}</h2><p>${escape(detail)}</p>${action}</div>`;
+function statePanel(symbol, title, detail = '', action = '') {
+  return `<div class="state-panel"><span class="state-icon">${icon(symbol)}</span><h2>${escape(title)}</h2>${detail ? `<p>${escape(detail)}</p>` : ''}${action}</div>`;
 }
 
 async function loadSection({refresh = false, focus = false} = {}) {
-  if (state.session?.user?.role !== 'admin') return;
+  if (!canUseAdminConsole(state.session)) return;
   const key = selectedSection();
   const section = sections.get(key);
   state.request?.abort();
@@ -200,11 +226,10 @@ async function loadSection({refresh = false, focus = false} = {}) {
     else link.removeAttribute('aria-current');
   }
   $('#page-title').textContent = section.title;
-  $('#page-description').textContent = key === 'users' && state.strictFeishu
-    ? '查看飞书通讯录预建账号、登录状态与实际团队权限。'
-    : section.description;
+  $('#page-description').textContent = '';
+  $('#page-description').hidden = true;
   $('#mobile-section').textContent = section.title;
-  $('#new-user').hidden = key !== 'users' || state.strictFeishu;
+  $('#new-user').hidden = key !== 'users' || state.strictFeishu || !isFullAdminSession(state.session);
   $('#new-user').disabled = true;
   $('#refresh').disabled = true;
   $('#refresh').classList.add('refreshing');
@@ -226,6 +251,7 @@ async function loadSection({refresh = false, focus = false} = {}) {
     if (key === 'overview') renderOverview(data);
     else if (key === 'deployment') renderDeployment(data);
     else if (key === 'super-admins') renderSuperAdmins(data);
+    else if (key === 'duties') renderDuties(data);
     else renderList(key, data);
     $('#new-user').disabled = $('#new-user').hidden;
     $('#announce').textContent = `${section.title}已${refresh ? '刷新' : '加载'}。`;
@@ -258,27 +284,101 @@ function metric(tile) {
   return target ? `<a class="metric" href="#${target}">${contents}<span class="metric-arrow">${icon('chevron-right')}</span></a>` : `<div class="metric">${contents}</div>`;
 }
 
-function storagePanel(storage) {
-  const parts = [
-    ['git', 'Git 仓库', storage.gitBytes], ['lfs', 'LFS 对象', storage.lfsBytes],
-    ['sqlite', 'SQLite', storage.databaseBytes], ['other', '其他文件', storage.otherBytes],
-  ];
-  const total = parts.reduce((sum, part) => sum + (Number.isFinite(part[2]) ? part[2] : 0), 0);
+function barSegments(entries, minShare = 0) {
+  const active = entries.filter(([, value]) => Number.isFinite(value) && value > 0);
+  const total = active.reduce((sum, [, value]) => sum + value, 0);
+  if (total <= 0) return '';
+  const floor = active.length > 1 ? minShare : 0;
+  const weighted = active.map(([key, value]) => [key, Math.max(floor, value / total * 100)]);
+  const scale = weighted.reduce((sum, [, width]) => sum + width, 0);
   let start = 0;
-  const segments = total > 0 ? parts.map(([key, , value]) => {
-    if (!Number.isFinite(value) || value <= 0) return '';
-    const length = value / total * 100;
+  return weighted.map(([key, width]) => {
+    const length = width / scale * 100;
     const rect = `<rect class="seg-${key}" x="${start}" y="0" width="${length}" height="1"/>`;
     start += length;
     return rect;
-  }).join('') : '';
+  }).join('');
+}
+
+function mediaBreakdownText(tier, emptyText) {
+  if (!tier || !(tier.totalBytes > 0)) return emptyText;
+  const primary = [
+    ['LFS', tier.lfsBytes], ['预览', tier.previewBytes],
+    ['Git', tier.gitBytes], ['SQLite', tier.databaseBytes],
+  ].filter(([, value]) => Number.isFinite(value) && value > 0)
+   .sort((a, b) => b[1] - a[1]);
+  if (Number.isFinite(tier.otherBytes) && tier.otherBytes > 0) primary.push(['其他', tier.otherBytes]);
+  return primary.map(([name, value]) => `${name} ${bytes(value)}`).join(' · ');
+}
+
+function volumeTitle(v) {
+  const labels = Array.isArray(v.labels) ? v.labels : [];
+  const base = labels.length <= 3 ? labels.join('、')
+    : ['顺序大文件存储', '机械盘顺序存储'].includes(labels[0]) ? `${labels[0]}（${labels.slice(1, 3).join('、')}等 ${labels.length - 1} 项）`
+    : `${labels.slice(0, 3).join('、')}等 ${labels.length} 项`;
+  const medium = v.medium === 'ssd' ? 'SSD' : v.medium === 'hdd' ? 'HDD' : '';
+  const meta = [medium, v.model].filter(Boolean).join(' · ');
+  return `<span>${escape(base)}${meta ? ` <small class="volume-meta">${escape(meta)}</small>` : ''}</span>`;
+}
+
+function volumeCapacityText(v) {
+  const site = Number.isFinite(v.siteBytes) ? `本站 <strong>${bytes(v.siteBytes)}</strong>` : '';
+  const cap = Number.isFinite(v.availableBytes) && Number.isFinite(v.totalBytes)
+    ? `可用 <strong>${bytes(v.availableBytes)}</strong> / ${bytes(v.totalBytes)}`
+    : site ? '容量未知' : '无法读取容量';
+  return site ? `${site} · ${cap}` : cap;
+}
+
+function storageMediaSection(storage) {
+  if (!storage.media && !Number.isFinite(storage.ssdBytes) && !Number.isFinite(storage.hddBytes)) return '';
+  const ssdBytes = Number.isFinite(storage.ssdBytes) ? storage.ssdBytes : 0;
+  const hddBytes = Number.isFinite(storage.hddBytes) ? storage.hddBytes : 0;
+  const unknownBytes = Number.isFinite(storage.unknownMediumBytes) ? storage.unknownMediumBytes : 0;
+  const unidentifiedOnly = ssdBytes === 0 && hddBytes === 0 && unknownBytes > 0;
+  const modeLabel = unidentifiedOnly ? '介质类型未识别'
+    : unknownBytes > 0 ? '含未识别介质'
+    : ssdBytes > 0 && hddBytes > 0 ? '固态 + 机械分层'
+    : ssdBytes > 0 ? '仅固态硬盘'
+    : hddBytes > 0 ? '仅机械硬盘' : '暂无数据';
+  const segments = unidentifiedOnly ? barSegments([['other', unknownBytes]])
+    : barSegments([['ssd', ssdBytes], ['hdd', hddBytes], ...(unknownBytes > 0 ? [['other', unknownBytes]] : [])], 1.4);
+  const cards = [
+    ['ssd', '固态硬盘 (SSD)', unidentifiedOnly ? null : ssdBytes,
+      unidentifiedOnly ? '当前环境未暴露物理盘介质' : mediaBreakdownText(storage.media?.ssd, '未占用固态盘')],
+    ['hdd', '机械硬盘 (HDD)', unidentifiedOnly ? null : hddBytes,
+      unidentifiedOnly ? '当前环境未暴露物理盘介质' : mediaBreakdownText(storage.media?.hdd, '未占用机械盘')],
+    ...(unknownBytes > 0
+      ? [['other', '未识别介质', unknownBytes, unidentifiedOnly ? '未检测到物理盘旋转属性' : '虚拟卷或网络挂载目录']] : []),
+  ];
+  return `<div class="storage-media">
+    <div class="storage-subhead"><span>当前网站磁盘占用</span><span class="subtle">${escape(modeLabel)}</span></div>
+    <svg class="usage-bar media-bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true">${segments}</svg>
+    <div class="storage-media-grid">${cards.map(([key, name, value, detail]) => `<div class="storage-media-card">
+      <div class="storage-media-top"><span><i class="swatch seg-${key}" aria-hidden="true"></i>${escape(name)}</span><strong>${value === null ? '—' : bytes(value)}</strong></div>
+      <small class="media-breakdown">${escape(detail)}</small>
+    </div>`).join('')}</div>
+  </div>`;
+}
+
+function storagePanel(storage) {
+  const parts = [
+    ['git', 'Git 仓库', storage.gitBytes], ['lfs', 'LFS 对象', storage.lfsBytes],
+    ...(storage.previewBytes > 0 ? [['preview', '预览缓存', storage.previewBytes]] : []),
+    ['sqlite', 'SQLite', storage.databaseBytes], ['other', '其他文件', storage.otherBytes],
+  ];
+  const segments = barSegments(parts.map(([key, , value]) => [key, value]));
   const warnings = storage.warnings || [];
+  const volumeRows = Array.isArray(storage.volumes) && storage.volumes.length
+    ? storage.volumes.map(v => `<div class="volume-line" title="${escape([...(v.labels || []), ...(v.paths || [])].join(' · '))}">${volumeTitle(v)}<span>${volumeCapacityText(v)}</span></div>`).join('')
+    : storage.disk && Number.isFinite(storage.disk.availableBytes) && Number.isFinite(storage.disk.totalBytes)
+      ? `<div class="volume-line"><span>数据目录所在卷</span><span>可用 <strong>${bytes(storage.disk.availableBytes)}</strong> / ${bytes(storage.disk.totalBytes)}</span></div>`
+      : '<p class="volume-line subtle">无法读取卷容量。</p>';
   return `<section class="panel">${panelHeader('storage', '存储用量')}
     <div class="storage-body"><div class="storage-total"><span>数据目录占用</span><strong>${bytes(storage.totalBytes)}</strong></div>
       <svg class="usage-bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true">${segments}</svg>
       <ul class="storage-legend">${parts.map(([key, name, value]) => `<li><span><i class="swatch seg-${key}" aria-hidden="true"></i>${name}</span><strong>${bytes(value)}</strong></li>`).join('')}</ul>
-      <p class="subtle">预览模型计入对应的 Git 仓库或 LFS 对象。</p>
-      ${(storage.volumes || []).map(v => `<div class="volume-line" title="${escape(v.paths.join(' · '))}"><span>${escape(v.labels.join('、'))}</span><span>可用 <strong>${bytes(v.availableBytes)}</strong> / ${bytes(v.totalBytes)}</span></div>`).join('') || '<p class="volume-line subtle">无法读取卷容量。</p>'}
+      ${storageMediaSection(storage)}
+      ${volumeRows}
       ${warnings.length ? `<div class="notice warning">${icon('warning')}<div><strong>存储扫描提示</strong><ul>${warnings.map(text => `<li>${escape(text)}</li>`).join('')}</ul></div></div>` : ''}
     </div><div class="panel-foot">最近扫描 ${time(storage.scannedAt)}</div></section>`;
 }
@@ -287,7 +387,7 @@ function renderOverview({service, counts, storage, deployment, diagnostics}) {
   const metrics = [
     {symbol: 'repo', name: '仓库', value: counts.repositories, note: `${count(counts.readyRepositories)} 个就绪 · ${count(counts.errorRepositories)} 个异常`, target: 'repositories'},
     {symbol: 'people', name: '用户', value: counts.users, note: `${count(counts.contributors)} 位普通成员可贡献 · ${count(counts.pendingContributors)} 位登录后可贡献`, target: 'users'},
-    {symbol: 'lock', name: '文件锁', value: counts.locks, note: 'Git LFS 已锁定的路径', target: 'locks'},
+    {symbol: 'lock', name: '文件锁', value: counts.locks, note: '', target: 'locks'},
     {symbol: 'person', name: '有效会话', value: counts.activeSessions, note: `${count(counts.tokens)} 个访问令牌`},
   ];
   const flagged = diagnostics.filter(item => item.status === 'warning');
@@ -300,8 +400,7 @@ function renderOverview({service, counts, storage, deployment, diagnostics}) {
         ['管理员', count(counts.admins) + (counts.pendingAdmins ? '（含 ' + count(counts.pendingAdmins) + ' 位待首次登录）' : '')],
         ['全局可写',count(counts.writers)], ['普通成员可贡献',count(counts.contributors)], ['登录后可贡献',count(counts.pendingContributors)],
         ['指定团队只读',count(counts.readers)], ...(counts.teamReaders ? [['团队只读（待匹配通讯录）',count(counts.teamReaders)]] : []),
-        ['个人工作区',count(counts.personalOnly)], ['未绑定账号',count(counts.unlinked)]])}
-      <div class="panel-foot">${escape(uploadGuide)}</div></section>
+        ['个人工作区',count(counts.personalOnly)], ['未绑定账号',count(counts.unlinked)]])}</section>
     <div class="overview-columns">${storagePanel(storage)}
     <section class="panel">${panelHeader('server', '服务状态')}
       ${detailRows([['服务', `<strong>${escape(service.name)}</strong> <code>${escape(service.version)}</code>`], ['运行时间', duration(service.uptimeSeconds)], ['Git', `<code>${escape(deployment.gitVersion || '未检测到')}</code>`], ['Git LFS', `<code>${escape(deployment.gitLfsVersion || '未检测到')}</code>`]])}
@@ -353,8 +452,8 @@ function renderDeployment({deployment: config, diagnostics, service, runtime: ba
     <div class="stack"><section class="panel">${panelHeader('server', '运行环境')}${detailRows(runtime)}</section>
     <section class="panel">${panelHeader('check-circle', '服务诊断')}${checks ? `<ul class="diagnostics">${checks}</ul>` : '<p class="panel-message">暂无诊断结果。</p>'}</section></div></div>
     <section class="panel runbook">${panelHeader('terminal', 'NAS 配置与备份')}
-    <div class="runbook-grid"><div><h3>应用配置更改</h3><p>在 NAS 的 Compose 项目目录编辑 <code>.env</code>，然后重新创建 gitpolar 容器，使新配置生效。</p>${commandLine('docker compose up -d --build gitpolar')}</div>
-    <div><h3>备份数据目录</h3><p>Compose 将 NAS 上的 <code>NAS_DATA_DIR</code> 挂载到容器的 <code>/data</code>。停止服务后，完整复制该目录，保留同一时间点的 SQLite 数据库及日志、Git 仓库和 LFS 对象。复制完成后再启动服务。</p>${commandLine('docker compose stop gitpolar')}${commandLine('docker compose start gitpolar')}</div></div></section>`;
+    <div class="runbook-grid"><div><h3>应用配置更改</h3>${commandLine('docker compose up -d --build gitpolar')}</div>
+    <div><h3>备份数据目录</h3>${commandLine('docker compose stop gitpolar')}${commandLine('docker compose start gitpolar')}</div></div></section>`;
 }
 
 function commandLine(command) {
@@ -363,13 +462,13 @@ function commandLine(command) {
 
 const lists = {
   repositories: {title: '仓库列表', unit: '个仓库', symbol: 'repo', search: '搜索仓库名称、描述或创建者', filter: '仓库状态', options: statuses,
-    columns: ['仓库', '状态', '分支', '存储用量', '文件锁', '操作'], empty: '还没有仓库', hint: '成员在主站创建仓库后，可在这里查看状态和用量。',
+    columns: ['仓库', '状态', '分支', '存储用量', '文件锁', '操作'], empty: '还没有仓库', hint: '',
     matches: (row, value) => !value || row.status === value, terms: row => [row.name, row.description, accountName(row.creator)], row: repositoryRow},
   users: {title: '工作空间成员', unit: '位用户', symbol: 'people', search: '搜索姓名、账号或职务', filter: '团队权限', options: accessLabels,
-    columns: ['用户', '职务', '团队权限', '登录方式', '有效会话 / 令牌', '操作'], empty: '暂无用户', hint: '点击「添加用户」为成员创建本地账号。',
+    columns: ['用户', '职务', '团队权限', '登录方式', '有效会话 / 令牌', '操作'], empty: '暂无用户', hint: '',
     matches: (row, value) => !value || row.access === value, terms: row => [row.username, row.name, memberDuties(row)], row: userRow},
   locks: {title: '当前文件锁', unit: '个文件锁', symbol: 'lock', search: '搜索文件路径、仓库或持有人',
-    columns: ['文件路径', '仓库', '持有人', '锁定时间', '操作'], empty: '当前没有文件锁', hint: '成员通过 Git LFS 锁定文件后，锁记录会显示在这里。',
+    columns: ['文件路径', '仓库', '持有人', '锁定时间', '操作'], empty: '当前没有文件锁', hint: '',
     matches: () => true, terms: row => [row.path, row.repositoryName, row.ownerName], row: lockRow},
 };
 
@@ -398,13 +497,216 @@ function superCandidateLabel(user) {
   return [user.name || user.username, user.departments, user.directoryPending ? '待首次登录' : '', '账号 ' + user.id].filter(Boolean).join(' · ');
 }
 
+function renderAdminCombo({ id = '', listId, name = 'member', values = [], placeholder = '选择成员', required = true, inDialog = false }) {
+  const opts = values
+    .map((v, i) => `<div id="${escape(listId)}-opt-${i}" class="admin-combo-option" role="option" aria-selected="false" data-admin-combo-option="${escape(v)}">${escape(v)}</div>`)
+    .join('');
+  return `<div class="admin-combo${inDialog ? ' in-dialog' : ''}" data-admin-combo>` +
+    `<input ${id ? `id="${escape(id)}" ` : ''}name="${escape(name)}" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${escape(listId)}" placeholder="${escape(placeholder)}"${required ? ' required' : ''} data-admin-combo-input>` +
+    `<span class="admin-combo-arrow" data-admin-combo-arrow aria-hidden="true"></span>` +
+    `<div id="${escape(listId)}" class="admin-combo-list${inDialog ? ' in-dialog' : ''}" role="listbox" data-admin-combo-list hidden>${opts}</div>` +
+    `</div>`;
+}
+
+function installAdminCombos(root = document) {
+  let openCombo = null;
+  let activeIndex = -1;
+  let interactingCombo = null;
+  const deferFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => Promise.resolve().then(fn);
+
+  const getParts = combo => {
+    if (!combo?.isConnected) return null;
+    const input = combo.querySelector('[data-admin-combo-input]');
+    const list = combo.querySelector('[data-admin-combo-list]');
+    return input && list ? { input, list } : null;
+  };
+  const visibleOptions = list => [...list.querySelectorAll('[data-admin-combo-option]')].filter(el => !el.hidden);
+
+  function closeCombo(combo = openCombo) {
+    if (!combo) return;
+    const parts = getParts(combo);
+    if (parts) {
+      parts.list.hidden = true;
+      for (const opt of parts.list.querySelectorAll('[data-admin-combo-option]')) {
+        opt.hidden = false;
+        opt.setAttribute('aria-selected', 'false');
+      }
+      parts.input.setAttribute('aria-expanded', 'false');
+      parts.input.removeAttribute('aria-activedescendant');
+    }
+    combo.classList.remove('is-open');
+    if (openCombo === combo) {
+      openCombo = null;
+      activeIndex = -1;
+    }
+  }
+
+  function setActive(combo, nextIdx, scroll = false) {
+    const parts = getParts(combo);
+    if (!parts) return;
+    const opts = visibleOptions(parts.list);
+    for (const opt of parts.list.querySelectorAll('[data-admin-combo-option]')) opt.setAttribute('aria-selected', 'false');
+    if (nextIdx < 0 || nextIdx >= opts.length) {
+      activeIndex = -1;
+      parts.input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    activeIndex = nextIdx;
+    const target = opts[nextIdx];
+    target.setAttribute('aria-selected', 'true');
+    if (target.id) parts.input.setAttribute('aria-activedescendant', target.id);
+    if (scroll) target.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function openComboMenu(combo, { filterByInput = false } = {}) {
+    const parts = getParts(combo);
+    if (!parts || parts.input.disabled || parts.input.readOnly) return;
+    if (openCombo && openCombo !== combo) closeCombo(openCombo);
+    const raw = parts.input.value.trim();
+    const q = filterByInput ? raw.toLocaleLowerCase() : '';
+    let visibleCount = 0;
+    for (const opt of parts.list.querySelectorAll('[data-admin-combo-option]')) {
+      const val = opt.dataset.adminComboOption || '';
+      const match = !q || val.toLocaleLowerCase().includes(q);
+      opt.hidden = !match;
+      opt.setAttribute('aria-selected', 'false');
+      if (match) visibleCount++;
+    }
+    if (!visibleCount) {
+      parts.list.hidden = true;
+      combo.classList.remove('is-open');
+      parts.input.setAttribute('aria-expanded', 'false');
+      parts.input.removeAttribute('aria-activedescendant');
+      if (openCombo === combo) openCombo = null;
+      activeIndex = -1;
+      return;
+    }
+    openCombo = combo;
+    activeIndex = -1;
+    parts.input.removeAttribute('aria-activedescendant');
+    parts.list.hidden = false;
+    combo.classList.add('is-open');
+    parts.input.setAttribute('aria-expanded', 'true');
+  }
+
+  function chooseOption(combo, value) {
+    const parts = getParts(combo);
+    if (!parts) return;
+    const changed = parts.input.value !== value;
+    parts.input.value = value;
+    closeCombo(combo);
+    parts.input.focus({ preventScroll: true });
+    if (changed) {
+      parts.input.dispatchEvent(new Event('input', { bubbles: true }));
+      parts.input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  root.addEventListener('pointerdown', event => {
+    const inCombo = event.target?.closest?.('[data-admin-combo]');
+    if (openCombo && (!openCombo.isConnected || inCombo !== openCombo)) closeCombo(openCombo);
+    interactingCombo = event.target?.closest?.('[data-admin-combo-list], [data-admin-combo-arrow]') ? inCombo : null;
+  }, true);
+  const clearInteracting = () => { interactingCombo = null; };
+  root.addEventListener('pointerup', clearInteracting, true);
+  root.addEventListener('pointercancel', clearInteracting, true);
+
+  root.addEventListener('mousedown', event => {
+    if (event.target?.closest?.('[data-admin-combo-option], [data-admin-combo-arrow]')) event.preventDefault();
+  }, true);
+
+  root.addEventListener('focusin', event => {
+    const combo = event.target?.closest?.('[data-admin-combo]');
+    if (openCombo && combo !== openCombo) closeCombo(openCombo);
+    if (event.target?.matches?.('[data-admin-combo-input]') && combo) openComboMenu(combo, { filterByInput: false });
+  });
+
+  root.addEventListener('focusout', event => {
+    if (!event.target?.matches?.('[data-admin-combo-input]')) return;
+    const combo = event.target.closest('[data-admin-combo]');
+    if (!combo) return;
+    deferFrame(() => {
+      if (openCombo !== combo || interactingCombo === combo) return;
+      if (!combo.isConnected || !combo.contains(root.activeElement)) closeCombo(combo);
+    });
+  });
+
+  root.addEventListener('click', event => {
+    const opt = event.target?.closest?.('[data-admin-combo-option]');
+    if (opt) {
+      event.preventDefault();
+      event.stopPropagation();
+      const combo = opt.closest('[data-admin-combo]');
+      if (combo) chooseOption(combo, opt.dataset.adminComboOption || '');
+      return;
+    }
+    const arrow = event.target?.closest?.('[data-admin-combo-arrow]');
+    if (arrow) {
+      event.preventDefault();
+      event.stopPropagation();
+      const combo = arrow.closest('[data-admin-combo]');
+      const parts = getParts(combo);
+      if (!parts || parts.input.disabled || parts.input.readOnly) return;
+      if (!parts.list.hidden) closeCombo(combo);
+      else {
+        parts.input.focus({ preventScroll: true });
+        openComboMenu(combo, { filterByInput: false });
+      }
+      return;
+    }
+    const input = event.target?.closest?.('[data-admin-combo-input]');
+    if (input) {
+      const combo = input.closest('[data-admin-combo]');
+      const parts = getParts(combo);
+      if (parts?.list.hidden) openComboMenu(combo, { filterByInput: false });
+    }
+  }, true);
+
+  root.addEventListener('input', event => {
+    if (!event.target?.matches?.('[data-admin-combo-input]')) return;
+    const combo = event.target.closest('[data-admin-combo]');
+    if (combo) openComboMenu(combo, { filterByInput: true });
+  });
+
+  root.addEventListener('keydown', event => {
+    if (!event.target?.matches?.('[data-admin-combo-input]')) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    const combo = event.target.closest('[data-admin-combo]');
+    const parts = getParts(combo);
+    if (!parts) return;
+    if (event.key === 'Escape' && !parts.list.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCombo(combo);
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (parts.list.hidden) openComboMenu(combo, { filterByInput: false });
+      const opts = visibleOptions(parts.list);
+      if (!opts.length) return;
+      const nextIdx = activeIndex < 0
+        ? (event.key === 'ArrowDown' ? 0 : opts.length - 1)
+        : (event.key === 'ArrowDown' ? (activeIndex + 1) % opts.length : (activeIndex - 1 + opts.length) % opts.length);
+      setActive(combo, nextIdx, true);
+      return;
+    }
+    if (event.key === 'Enter' && !parts.list.hidden && activeIndex >= 0) {
+      const opts = visibleOptions(parts.list);
+      if (opts[activeIndex]) {
+        event.preventDefault();
+        chooseOption(combo, opts[activeIndex].dataset.adminComboOption || '');
+      }
+    }
+  }, true);
+}
+
 function showAddSuperAdmin() {
   const {members, superAdmins} = state.data;
   const candidates = members.filter(m => !superAdmins.some(a => a.userId === m.id));
-  const options = candidates.map(m => `<option value="${escape(superCandidateLabel(m))}"></option>`).join('');
+  const values = candidates.map(superCandidateLabel);
   openDialog('add-super-admin', null, '添加超级管理员',
-    `<label class="field" for="super-member">选择成员<input id="super-member" name="member" list="super-candidates" placeholder="搜索姓名、部门或账号编号" required></label>
-    <datalist id="super-candidates">${options}</datalist><p class="input-hint">所选成员将获得全站管理权限。</p>`,
+    `<div class="field"><label for="super-member">选择成员</label>${renderAdminCombo({ id: 'super-member', listId: 'super-candidates', name: 'member', values, placeholder: '搜索姓名、部门或账号编号', required: true, inDialog: true })}</div>`,
     '确认添加', {focus:'#super-member'});
 }
 
@@ -417,8 +719,297 @@ function repositoryRow(row) {
     ${cell('文件锁', count(row.locks))}${cell('操作', rowAction('repository', row.id, '详情', `查看 ${row.name} 的仓库详情`), 'action-cell')}</tr>`;
 }
 
+function dutyCandidateLabel(user) {
+  return [user.name || user.username, user.departments, '账号 ' + user.id].filter(Boolean).join(' · ');
+}
+
+function resolveDutyCandidate(candidates, rawValue) {
+  const q = String(rawValue || '').trim();
+  if (!q) return null;
+  const exactLabel = candidates.find(m => dutyCandidateLabel(m) === q);
+  if (exactLabel) return exactLabel;
+  const idMatch = /(?:^|·\s*)账号\s*(\d+)\s*$/.exec(q);
+  if (idMatch) {
+    const byNum = candidates.find(m => m.id === Number(idMatch[1]));
+    if (byNum) return byNum;
+  }
+  const lower = q.toLowerCase();
+  const byUsername = candidates.find(m => m.username.toLowerCase() === lower);
+  if (byUsername) return byUsername;
+  const byName = candidates.filter(m => (m.name || '').trim() === q);
+  if (byName.length === 1) return byName[0];
+  return null;
+}
+
+function renderDutyMemberChips(team) {
+  const q = state.dutyMemberQuery.trim().toLowerCase();
+  const filtered = q
+    ? team.members.filter(m => [m.name, m.username, m.departments].some(v => String(v || '').toLowerCase().includes(q)))
+    : team.members;
+  if (!filtered.length) {
+    return `<p class="duty-empty">${q ? '没有匹配的组员' : '暂无组员'}</p>`;
+  }
+  return `<div class="duty-chip-wrap">${filtered.map(m => `<span class="duty-chip">
+    <strong>${escape(m.name)}</strong>
+    ${m.isLeader
+      ? label('组长', 'blue')
+      : (team.canManageMembers ? `<button type="button" class="duty-chip-remove" data-duty-op="remove_member" data-team-id="${escape(team.id)}" data-user-id="${m.userId}" aria-label="移出 ${escape(m.name)}">${icon('x', 12)}</button>` : '')}
+  </span>`).join('')}</div>`;
+}
+
+function canAssignDutyFromUnassigned(data) {
+  return Boolean(data.canManageAll || (data.teams || []).some(t => t.canManageMembers || t.canManageLeaders));
+}
+
+function dutyMemberIdentity(user) {
+  return [
+    user.username && user.username !== user.name ? `@${user.username}` : '',
+    user.directoryPending ? '待首次登录' : '',
+    `账号 ${user.userId}`,
+  ].filter(Boolean).join(' · ');
+}
+
+function renderDutyUnassignedChips(data) {
+  const list = data.unassigned || [];
+  const q = state.dutyUnassignedQuery.trim().toLowerCase();
+  const filtered = q
+    ? list.filter(u => [u.name, u.username, u.departments, String(u.userId)].some(v => String(v || '').toLowerCase().includes(q)))
+    : list;
+  if (!filtered.length) {
+    return `<p class="duty-empty">${q ? '没有匹配的未分配成员' : '全部成员均已分配职务'}</p>`;
+  }
+  const canAssign = canAssignDutyFromUnassigned(data);
+  return `<div class="duty-chip-wrap">${filtered.map(u => {
+    const tip = dutyMemberIdentity(u);
+    return `<span class="duty-chip" title="${escape(tip)}">
+      <strong>${escape(u.name)}</strong>
+      ${u.directoryPending ? label('待登录') : ''}
+      ${canAssign ? `<button type="button" class="duty-chip-add" data-action="assign-unassigned-duty" data-user-id="${u.userId}" title="为 ${escape(u.name)}（${escape(tip)}）分配职务" aria-label="为 ${escape(u.name)}（${escape(tip)}）分配职务">${icon('plus', 12)}</button>` : ''}
+    </span>`;
+  }).join('')}</div>`;
+}
+
+function focusDutyUnassignedAfterAssign() {
+  const target = (state.dutyUnassignedQuery.trim() && $('#duty-unassigned-query'))
+    || $('#duty-unassigned-box .duty-chip-add')
+    || $('#duty-unassigned-title')
+    || $('#page-title');
+  target?.focus({preventScroll: true});
+}
+
+function renderDuties(data) {
+  const teams = data.teams || [];
+  if (!teams.some(t => t.id === state.dutyTeamId)) {
+    state.dutyTeamId = teams[0]?.id || '';
+  }
+  const curTeam = teams.find(t => t.id === state.dutyTeamId) || null;
+  const candidates = data.candidates || [];
+  const unassigned = data.unassigned || [];
+  if (curTeam && !curTeam.members.length) state.dutyMemberQuery = '';
+  if (!unassigned.length) state.dutyUnassignedQuery = '';
+
+  const createTeamAction = data.canManageAll && !data.rosterEnabled
+    ? `<button type="button" class="button small" data-action="add-duty-team">${icon('plus')}新建组别</button>`
+    : '';
+
+  const teamTabs = teams.length
+    ? `<div class="duty-team-tabs" role="tablist" aria-label="组别切换">${teams.map(t => `<button type="button" role="tab" class="duty-team-tab" data-action="select-duty-team" data-team-id="${escape(t.id)}" aria-selected="${t.id === state.dutyTeamId ? 'true' : 'false'}">${escape(t.name)}<span class="quantity">${count(t.members.length)}</span></button>`).join('')}</div>`
+    : '<p class="panel-message">暂无组别</p>';
+
+  let teamDetail = '';
+  if (curTeam) {
+    const leaderSet = new Set(curTeam.leaders.map(l => l.userId));
+    const memberSet = new Set(curTeam.members.map(m => m.userId));
+    const leaderValues = candidates.filter(c => !leaderSet.has(c.id)).map(dutyCandidateLabel);
+    const memberValues = candidates.filter(c => !memberSet.has(c.id)).map(dutyCandidateLabel);
+
+    const leaderChips = curTeam.leaders.length
+      ? `<div class="duty-chip-wrap">${curTeam.leaders.map(l => `<span class="duty-chip">
+          <strong>${escape(l.name)}</strong>
+          ${curTeam.canManageLeaders ? `<button type="button" class="duty-chip-remove" data-duty-op="remove_leader" data-team-id="${escape(curTeam.id)}" data-user-id="${l.userId}" aria-label="移除组长 ${escape(l.name)}">${icon('x', 12)}</button>` : ''}
+        </span>`).join('')}</div>`
+      : '<p class="duty-empty">未指定</p>';
+
+    const leaderForm = curTeam.canManageLeaders
+      ? `<form class="duty-inline-form" data-duty-form="add_leader" data-team-id="${escape(curTeam.id)}" autocomplete="off">
+          ${renderAdminCombo({ listId: 'duty-leader-options', values: leaderValues, placeholder: '选择成员' })}
+          <button type="submit" class="button small primary">指定组长</button>
+        </form>`
+      : '';
+
+    const memberForm = curTeam.canManageMembers
+      ? `<form class="duty-inline-form" data-duty-form="add_member" data-team-id="${escape(curTeam.id)}" autocomplete="off">
+          ${renderAdminCombo({ listId: 'duty-member-options', values: memberValues, placeholder: '选择成员' })}
+          <button type="submit" class="button small primary">指定组员</button>
+        </form>`
+      : '';
+
+    teamDetail = `<div class="duty-team-body">
+      <div class="duty-block">
+        <div class="duty-block-head"><h3>组长</h3>${leaderForm}</div>
+        ${leaderChips}
+      </div>
+      <div class="duty-block">
+        <div class="duty-block-head">
+          <h3>组员 <span class="quantity">${count(curTeam.members.length)}</span></h3>
+          <div class="duty-block-tools">
+            ${memberForm}
+            ${curTeam.members.length > 6 || state.dutyMemberQuery.trim() ? `<label class="search-field">${icon('search')}<input id="duty-member-query" type="search" value="${escape(state.dutyMemberQuery)}" placeholder="搜索组员" autocomplete="off"></label>` : ''}
+          </div>
+        </div>
+        <div id="duty-member-box">${renderDutyMemberChips(curTeam)}</div>
+      </div>
+    </div>`;
+  }
+
+  const renderOfficeCard = (title, items, opAdd, opRemove, listId, buttonText) => {
+    const assigned = new Set(items.map(i => i.userId));
+    const vals = candidates.filter(c => !assigned.has(c.id)).map(dutyCandidateLabel);
+    const chips = items.length
+      ? `<div class="duty-chip-wrap">${items.map(i => `<span class="duty-chip">
+          <strong>${escape(i.name)}</strong>
+          ${data.canManageAll ? `<button type="button" class="duty-chip-remove" data-duty-op="${opRemove}" data-user-id="${i.userId}" aria-label="移除 ${escape(i.name)}">${icon('x', 12)}</button>` : ''}
+        </span>`).join('')}</div>`
+      : '<p class="duty-empty">未指定</p>';
+    const addForm = data.canManageAll
+      ? `<form class="duty-inline-form" data-duty-form="${opAdd}" autocomplete="off">
+          ${renderAdminCombo({ listId, values: vals, placeholder: '选择成员' })}
+          <button type="submit" class="button small primary">${escape(buttonText)}</button>
+        </form>`
+      : '';
+    return `<section class="panel">
+      ${panelHeader('person', title, addForm)}
+      <div class="duty-office-body">${chips}</div>
+    </section>`;
+  };
+
+  const officeGrid = data.isLeaderOnly ? '' : `<div class="duty-office-grid">
+    ${renderOfficeCard('采购', data.buyers || [], 'add_buyer', 'remove_buyer', 'duty-buyer-options', '指定采购')}
+    ${renderOfficeCard('CNC', data.cncManagers || [], 'add_cnc', 'remove_cnc', 'duty-cnc-options', '指定 CNC')}
+    ${renderOfficeCard('项管', data.projectManagers || [], 'add_pm', 'remove_pm', 'duty-pm-options', '指定项管')}
+  </div>`;
+
+  const unassignedSearch = unassigned.length > 6 || state.dutyUnassignedQuery.trim()
+    ? `<label class="search-field">${icon('search')}<span class="sr-only">搜索未分配成员</span><input id="duty-unassigned-query" type="search" value="${escape(state.dutyUnassignedQuery)}" placeholder="搜索未分配成员" autocomplete="off"></label>`
+    : '';
+  const unassignedPanel = `<section class="panel" aria-labelledby="duty-unassigned-title">
+    <div class="panel-heading">
+      <h2 id="duty-unassigned-title" tabindex="-1">${icon('people')}未分配职务 <span class="quantity">${count(unassigned.length)}</span></h2>
+      ${unassignedSearch}
+    </div>
+    <div class="duty-office-body" id="duty-unassigned-box">${renderDutyUnassignedChips(data)}</div>
+  </section>`;
+
+  page.innerHTML = `<div class="stack">
+    <section class="panel">
+      ${panelHeader('people', data.isLeaderOnly ? '本组组员' : '组长与组员', createTeamAction)}
+      ${teamTabs}
+      ${teamDetail}
+    </section>
+    ${officeGrid}
+    ${unassignedPanel}
+  </div>`;
+}
+
+async function applyDutyMutation(payload, successMsg, triggerControl = null) {
+  if (state.saving) return;
+  const reqToken = state.request;
+  state.saving = true;
+  if (triggerControl) triggerControl.disabled = true;
+  try {
+    const updated = await api('/api/admin/duties', {method: 'POST', body: payload});
+    if (state.section !== 'duties') return;
+    if (payload.teamId) state.dutyTeamId = payload.teamId;
+    if (updated.team?.id) state.dutyTeamId = updated.team.id;
+    if (state.request !== reqToken) {
+      toast(successMsg);
+      await loadSection({refresh: true});
+      return;
+    }
+    state.data = updated;
+    renderDuties(updated);
+    toast(successMsg);
+  } catch (error) {
+    if (error.status === 401) {
+      handleAccess(error);
+    } else if ((error.status === 403 && !/origin/i.test(error.message)) || error.status === 409) {
+      toast(errorMessage(error));
+      if (state.section === 'duties') await loadSection({refresh: true});
+    } else if (!handleAccess(error)) {
+      toast(errorMessage(error));
+    }
+  } finally {
+    state.saving = false;
+    if (triggerControl?.isConnected) triggerControl.disabled = false;
+  }
+}
+
+function showAddDutyTeam() {
+  openDialog('add-duty-team', null, '新建组别',
+    `<label class="field" for="new-team-name">组别名称<input id="new-team-name" name="teamName" type="text" maxlength="100" required autocomplete="off"></label>`,
+    '创建', {focus: '#new-team-name'});
+}
+
+function syncAssignDutyFields() {
+  if (state.dialog?.kind !== 'assign-duty') return;
+  const actionEl = $('#assign-duty-action', modalContent) || $('input[name="dutyAction"]', modalContent);
+  const teamField = $('#assign-duty-team-field', modalContent);
+  const teamSelect = $('#assign-duty-team', modalContent);
+  if (!actionEl || !teamField || !teamSelect) return;
+  const op = actionEl.value;
+  const needsTeam = op === 'add_member' || op === 'add_leader';
+  teamField.hidden = !needsTeam;
+  teamSelect.disabled = !needsTeam;
+  if (!needsTeam) return;
+  const teams = (state.data?.teams || []).filter(t => op === 'add_leader' ? t.canManageLeaders : t.canManageMembers);
+  const prev = teamSelect.value;
+  teamSelect.innerHTML = teams.map(t => `<option value="${escape(t.id)}">${escape(t.name)}</option>`).join('');
+  if (teams.some(t => t.id === prev)) teamSelect.value = prev;
+  else if (teams.some(t => t.id === state.dutyTeamId)) teamSelect.value = state.dutyTeamId;
+  else if (teams[0]) teamSelect.value = teams[0].id;
+}
+
+function showAssignUnassignedDuty(userId) {
+  if (state.saving || state.section !== 'duties' || !state.data) return;
+  const member = (state.data.unassigned || []).find(u => u.userId === userId);
+  if (!member) return;
+  const teams = state.data.teams || [];
+  const memberTeams = teams.filter(t => t.canManageMembers);
+  const leaderTeams = teams.filter(t => t.canManageLeaders);
+  const actions = [];
+  if (memberTeams.length) actions.push(['add_member', '组员']);
+  if (leaderTeams.length) actions.push(['add_leader', '组长']);
+  if (state.data.canManageAll) {
+    actions.push(['add_buyer', '采购']);
+    actions.push(['add_cnc', 'CNC']);
+    actions.push(['add_pm', '项管']);
+  }
+  if (!actions.length) return;
+  const identity = dutyMemberIdentity(member);
+  const intro = actions.length > 1
+    ? `<p class="dialog-intro">${escape(identity)}</p>`
+    : `<p class="dialog-intro">${escape(identity)} · 将分配为本组组员</p>`;
+  const actionControl = actions.length > 1
+    ? `<label class="field" for="assign-duty-action">职务类型<select id="assign-duty-action" name="dutyAction">${actions.map(([val, text]) => `<option value="${val}">${escape(text)}</option>`).join('')}</select></label>`
+    : `<input type="hidden" name="dutyAction" value="${actions[0][0]}">`;
+  const teamControl = memberTeams.length || leaderTeams.length
+    ? `<label class="field" for="assign-duty-team" id="assign-duty-team-field">所属组别<select id="assign-duty-team" name="teamId"></select></label>`
+    : '';
+  openDialog('assign-duty', {id: member.userId, userId: member.userId, name: member.name},
+    `分配职务 · ${member.name}`, `${intro}${actionControl}${teamControl}`, '确认分配',
+    {focus: actions.length > 1 ? '#assign-duty-action' : '#assign-duty-team'});
+  syncAssignDutyFields();
+}
+
 function memberDuties(member) {
-  return [member.clubOffice, member.teamLeadership, member.procurementChief && '采购总负责人', member.cainiaoManager && '菜鸟驿站负责人'].filter(Boolean).join(' · ');
+  return [
+    member.clubOffice,
+    member.projectManagerDuty && member.clubOffice !== '项管' && '项管',
+    member.teamLeadership,
+    member.procurementChief && '采购',
+    member.cncManager && 'CNC',
+    member.cainiaoManager && '菜鸟驿站负责人',
+  ].filter(Boolean).join(' · ');
 }
 
 function userRow(row) {
@@ -442,11 +1033,10 @@ function renderList(key, data) {
   const {query, value} = filters[key];
   const options = list.options ? [...list.options].map(([id, text]) => `<option value="${id}"${value === id ? ' selected' : ''}>${escape(text)}</option>`).join('') : '';
   page.innerHTML = `<section class="panel list-panel" aria-labelledby="list-title"><div class="list-toolbar">
-      <h2 id="list-title">${list.title}<span class="quantity" id="row-count"></span></h2>
+      <h2 id="list-title">${icon(list.symbol)}${list.title}<span class="quantity" id="row-count"></span></h2>
       <div class="filter-fields"><label class="search-field">${icon('search')}<span class="sr-only">${list.search}</span><input id="list-query" type="search" value="${escape(query)}" placeholder="${list.search}" autocomplete="off"></label>
       ${list.options ? `<label class="select-field"><span class="sr-only">${list.filter}</span><select id="list-filter"><option value="">全部${list.filter.slice(-2)}</option>${options}</select></label>` : ''}</div></div>
     <div id="list-body"></div>
-    ${key === 'users' ? `<div class="panel-foot">${escape(uploadGuide)}</div>` : ''}
     ${key === 'repositories' ? `<div class="panel-foot">最近扫描 ${time(data.scannedAt)}</div>` : ''}</section>`;
   updateRows();
 }
@@ -463,17 +1053,18 @@ function updateRows() {
   num.setAttribute('aria-label', `显示 ${count(matches.length)} ${list.unit}，共 ${count(rows.length)} ${list.unit}`);
   const body = $('#list-body');
   if (!rows.length) {
-    const hint = key === 'users' && state.strictFeishu ? '导入通讯录或完成飞书登录后，账号会显示在这里。' : list.hint;
-    body.innerHTML = statePanel(list.symbol, list.empty, hint);
+    body.innerHTML = statePanel(list.symbol, list.empty, '');
     return;
   }
   if (!matches.length) {
-    body.innerHTML = statePanel('search', '没有匹配结果', '试试其他关键词，或清除当前筛选。', '<button class="button" type="button" data-action="clear-filter">清除筛选</button>');
+    body.innerHTML = statePanel('search', '没有匹配结果', '', '<button class="button" type="button" data-action="clear-filter">清除筛选</button>');
     return;
   }
   body.innerHTML = `<div class="table-wrap"><table role="table" aria-labelledby="list-title" class="records ${key}"><thead><tr>${list.columns.map(title => `<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${matches.map(list.row).join('')}</tbody></table></div>`;
 }
+let modalClearTimer = null;
 function openDialog(kind, record, title, body, saveLabel = '', {danger = false, focus = ''} = {}) {
+  clearTimeout(modalClearTimer);
   const opener = modal.open ? state.dialog?.opener : document.activeElement;
   state.dialog = {kind, record, opener};
   const cancel = saveLabel ? '取消' : '关闭';
@@ -490,7 +1081,8 @@ function closeDialog() {
   const opener = state.dialog?.opener;
   state.dialog = null;
   modal.close();
-  modalContent.replaceChildren();
+  clearTimeout(modalClearTimer);
+  modalClearTimer = setTimeout(() => { if (!modal.open) modalContent.replaceChildren(); }, 240);
   if (opener?.isConnected) opener.focus({preventScroll: true});
 }
 
@@ -511,8 +1103,7 @@ function showRepository(repo) {
 }
 
 function passwordInput(id, title) {
-  return `<label class="field" for="${id}">${title}<input id="${id}" name="password" type="password" minlength="10" maxlength="1024" autocomplete="new-password" required aria-describedby="password-hint"></label>
-    <p class="input-hint" id="password-hint">使用 10 至 1024 个字符。</p>`;
+  return `<label class="field" for="${id}">${title}<input id="${id}" name="password" type="password" minlength="10" maxlength="1024" autocomplete="new-password" required></label>`;
 }
 
 function editRole(user) {
@@ -523,9 +1114,10 @@ function roleInput(value, lastAdmin = false) {
   const managed = state.data?.manualSuperAdmins;
   const options = [...roles].filter(([id])=>!managed || id!=='admin' || value==='admin');
   if (state.strictFeishu) options.push(['directory','按飞书通讯录确定']);
-  return `<label class="field" for="edit-role">工作空间角色<select id="edit-role" name="role" aria-describedby="role-hint"${(lastAdmin || managed && value==='admin') ? ' disabled' : ''}>
+  const hint = managed ? '<a href="#super-admins">超级管理员</a>' : lastAdmin ? '至少保留一位管理员。' : '';
+  return `<label class="field" for="edit-role">工作空间角色<select id="edit-role" name="role"${hint ? ' aria-describedby="role-hint"' : ''}${(lastAdmin || managed && value==='admin') ? ' disabled' : ''}>
     ${options.map(([id, name]) => `<option value="${id}"${id === value ? ' selected' : ''}>${escape(managed && id==='admin' ? '超级管理员' : name)}</option>`).join('')}</select></label>
-    <p class="input-hint" id="role-hint">${managed ? '全站权限可在<a href="#super-admins">超级管理员</a>中设置。' : lastAdmin ? '此成员是最后一位管理员。先授予其他成员管理员权限，再更改此角色。' : '指定团队只读会关闭成员的仓库贡献权限。全局可写可以直接修改团队仓库。'}</p>`;
+    ${hint ? `<p class="input-hint" id="role-hint">${hint}</p>` : ''}`;
 }
 
 function nameInput(name = '') {
@@ -534,8 +1126,7 @@ function nameInput(name = '') {
 
 function showCreateUser() {
   if (state.strictFeishu) return;
-  openDialog('create', null, '添加用户', `<label class="field" for="new-username">用户名<input id="new-username" name="username" required type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="48" pattern="[a-z0-9][a-z0-9_\\-]{0,47}" aria-describedby="username-hint"></label>
-    <p class="input-hint" id="username-hint">以小写字母或数字开头，可包含连字符或下划线，最多 48 个字符。</p>
+  openDialog('create', null, '添加用户', `<label class="field" for="new-username">用户名<input id="new-username" name="username" required type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="48" pattern="[a-z0-9][a-z0-9_\\-]{0,47}"></label>
     ${nameInput()}${passwordInput('new-password', '初始密码')}${roleInput('writer')}`, '创建用户', {focus: '#new-username'});
 }
 
@@ -545,7 +1136,6 @@ function showUser(user) {
   openDialog('edit', user, `管理用户 ${user.username}`, `<p class="dialog-intro">创建于 ${time(user.createdAt)} · ${count(user.activeSessions)} 个有效会话 · ${count(user.tokens)} 个访问令牌</p>
     ${nameInput(user.name)}<label class="field" for="club-office">社团职务<select id="club-office" name="clubOffice">
     ${['','社长','副社长','项管'].map(value=>`<option value="${value}"${value === user.clubOffice ? ' selected' : ''}>${value || '无'}</option>`).join('')}</select></label>${roleInput(editRole(user), lastAdmin)}
-    ${isSelf(user) && !lastAdmin ? notice('更改自己的管理员角色后，当前账号将返回普通成员权限。') : ''}
     <div class="credential-tools"><h3>账号凭据</h3><div>${state.strictFeishu ? '' : '<button type="button" class="button small" data-dialog="password">重置密码</button>'}
     <button type="button" class="button small quiet-danger" data-dialog="credentials">撤销全部凭据</button></div></div>`, '保存更改', {focus: '#display-name'});
   updateEditButton();
@@ -559,20 +1149,17 @@ function updateEditButton() {
 
 function showPassword(user) {
   if (state.strictFeishu) return;
-  const description = isSelf(user)
-    ? '新密码将立即生效。你所有设备的网页会话和访问令牌都将失效，需要重新登录。'
-    : '新密码将立即生效。此用户所有设备的网页会话和访问令牌都将失效，Git 客户端需要使用新令牌。';
-  openDialog('password', user, `重置 ${user.username} 的密码`, `${notice(description, true)}${passwordInput('reset-password', '新密码')}`, '确认重置并撤销凭据', {danger: true, focus: '#reset-password'});
+  openDialog('password', user, `重置 ${user.username} 的密码`, `${passwordInput('reset-password', '新密码')}`, '确认重置并撤销凭据', {danger: true, focus: '#reset-password'});
 }
 
 function showRevoke(user) {
-  openDialog('credentials', user, `撤销 ${user.username} 的全部凭据？`, `<p class="dialog-intro">此操作将立即注销该用户的所有网页会话，并撤销全部访问令牌。用户可以重新登录并生成新令牌。</p>
+  openDialog('credentials', user, `撤销 ${user.username} 的全部凭据？`, `
     ${detailRows([['用户名', escape(user.username)], ['有效会话', count(user.activeSessions)], ['访问令牌', count(user.tokens)]])}
-    ${isSelf(user) ? notice('这是你自己的账号。确认后，本次登录也将结束。', true) : ''}`, '确认撤销凭据', {danger: true, focus: '#dialog-cancel'});
+    ${isSelf(user) ? notice('确认后本次登录也将结束。', true) : ''}`, '确认撤销凭据', {danger: true, focus: '#dialog-cancel'});
 }
 
 function showUnlock(lock) {
-  openDialog('unlock', lock, '强制解除文件锁？', `<p class="dialog-intro">解除锁后，其他成员可以锁定此文件。请先和持有人确认编辑进度，以免产生互相冲突的修改。</p>
+  openDialog('unlock', lock, '强制解除文件锁？', `
     ${detailRows([['仓库', escape(lock.repositoryName)], ['文件', `<code dir="auto">${escape(lock.path)}</code>`], ['持有人', escape(lock.ownerName)], ['锁定时间', time(lock.lockedAt)]])}`, '确认强制解锁', {danger: true, focus: '#dialog-cancel'});
 }
 
@@ -627,6 +1214,38 @@ async function submitDialog(event) {
       path = '/api/admin/super-admins'; options = {method:'PUT',body:{userId:selected.id}};
       success = '已添加超级管理员。'; break;
     }
+    case 'add-duty-team': {
+      const teamName = (values.get('teamName') || '').trim();
+      if (!teamName) return;
+      path = '/api/admin/duties'; options = {method: 'POST', body: {action: 'create_team', name: teamName}};
+      success = '已创建组别。'; break;
+    }
+    case 'assign-duty': {
+      const op = String(values.get('dutyAction') || '').trim();
+      if (!['add_member', 'add_leader', 'add_buyer', 'add_cnc', 'add_pm'].includes(op)) return;
+      const body = {action: op, userId: record.userId, expectUnassigned: true};
+      if (op === 'add_member' || op === 'add_leader') {
+        const teamId = String(values.get('teamId') || '').trim();
+        if (!teamId) {
+          $('#form-error').textContent = '请选择目标组别。';
+          $('#form-error').hidden = false;
+          $('#assign-duty-team')?.focus();
+          return;
+        }
+        body.teamId = teamId;
+      }
+      const msgMap = {
+        add_leader: `已指定 ${record.name} 为组长`,
+        add_member: `已将 ${record.name} 加入组员名单`,
+        add_buyer: `已指定 ${record.name} 为采购`,
+        add_cnc: `已指定 ${record.name} 为 CNC 负责人`,
+        add_pm: `已指定 ${record.name} 为项管`,
+      };
+      path = '/api/admin/duties';
+      options = {method: 'POST', body};
+      success = msgMap[op] || '已分配职务';
+      break;
+    }
     case 'remove-super-admin':
       path = '/api/admin/super-admins'; options = {method:'DELETE',body:{userId:record.id}};
       success = '已移除超级管理员权限。'; break;
@@ -657,6 +1276,7 @@ async function submitDialog(event) {
       path = '/api/logout'; options = {method: 'POST'}; success = '已退出登录。'; break;
     default: return;
   }
+  const reqToken = state.request;
   state.saving = true;
   const originalLabel = submit.textContent;
   const activeControls = [...modalContent.querySelectorAll('button:enabled, input:enabled, select:enabled')];
@@ -665,18 +1285,35 @@ async function submitDialog(event) {
   event.target.setAttribute('aria-busy', 'true');
   submit.textContent = '正在处理…';
   try {
-    await api(path, options);
+    const result = await api(path, options);
     const self = record && isSelf(record);
     const editedSection = state.section;
     closeDialog();
+    if (kind === 'assign-duty') {
+      if (state.section === 'duties') {
+        if (options.body.teamId) state.dutyTeamId = options.body.teamId;
+        if (state.request !== reqToken) {
+          toast(success);
+          await loadSection({refresh: true});
+          if (state.section === 'duties') focusDutyUnassignedAfterAssign();
+          return;
+        }
+        state.data = result;
+        renderDuties(result);
+        toast(success);
+        focusDutyUnassignedAfterAssign();
+      }
+      return;
+    }
     if (kind === 'logout' || (self && ['password', 'credentials'].includes(kind))) {
       state.session = null;
+      clearShellSessionCache();
       gate('signIn', kind === 'logout' ? success : kind === 'password' ? '密码已重置。请使用新密码重新登录。' : '你的会话和访问令牌已撤销，请重新登录。');
       return;
     }
     if (self && (kind === 'edit' || kind === 'remove-super-admin')) {
       await start();
-      if (state.session?.user?.role !== 'admin') return;
+      if (!canUseAdminConsole(state.session)) return;
     } else {
       await loadSection({refresh: true});
     }
@@ -688,7 +1325,16 @@ async function submitDialog(event) {
       (rowButton || (kind === 'create' ? $('#new-user') : $('#page-title'))).focus({preventScroll: true});
     }
   } catch (error) {
-    if (handleAccess(error) || state.dialog !== dialog) return;
+    if (kind === 'assign-duty') {
+      if (error.status === 401) { handleAccess(error); return; }
+      if (state.dialog !== dialog) return;
+      if ((error.status === 403 && !/origin/i.test(error.message)) || error.status === 409) {
+        closeDialog();
+        toast(errorMessage(error));
+        if (state.section === 'duties') await loadSection({refresh: true});
+        return;
+      }
+    } else if (handleAccess(error) || state.dialog !== dialog) return;
     const fieldError = $('#form-error');
     fieldError.textContent = errorMessage(error);
     fieldError.hidden = false;
@@ -703,7 +1349,10 @@ async function submitDialog(event) {
 
 modalContent.addEventListener('submit', submitDialog);
 modalContent.addEventListener('input', updateEditButton);
-modalContent.addEventListener('change', updateEditButton);
+modalContent.addEventListener('change', event => {
+  updateEditButton();
+  if (event.target.id === 'assign-duty-action') syncAssignDutyFields();
+});
 modalContent.addEventListener('click', event => {
   const button = event.target.closest('[data-dialog]');
   if (!button || state.saving) return;
@@ -718,16 +1367,73 @@ modal.addEventListener('cancel', event => { event.preventDefault(); if (!state.s
 
 page.addEventListener('input', event => {
   if (event.target.id === 'list-query') { filters[state.section].query = event.target.value; updateRows(); }
+  if (event.target.id === 'duty-member-query' && state.section === 'duties' && state.data) {
+    state.dutyMemberQuery = event.target.value;
+    const curTeam = (state.data.teams || []).find(t => t.id === state.dutyTeamId);
+    const box = $('#duty-member-box');
+    if (curTeam && box) box.innerHTML = renderDutyMemberChips(curTeam);
+  }
+  if (event.target.id === 'duty-unassigned-query' && state.section === 'duties' && state.data) {
+    state.dutyUnassignedQuery = event.target.value;
+    const box = $('#duty-unassigned-box');
+    if (box) box.innerHTML = renderDutyUnassignedChips(state.data);
+  }
 });
 page.addEventListener('change', event => {
   if (event.target.id === 'list-filter') { filters[state.section].value = event.target.value; updateRows(); }
 });
+page.addEventListener('submit', event => {
+  const dutyForm = event.target.closest('[data-duty-form]');
+  if (!dutyForm || state.section !== 'duties' || !state.data) return;
+  event.preventDefault();
+  const op = dutyForm.dataset.dutyForm;
+  const inputEl = dutyForm.elements.member;
+  const candidate = resolveDutyCandidate(state.data.candidates || [], inputEl?.value);
+  if (!candidate) {
+    toast('请从下拉名单中选择成员。');
+    inputEl?.focus();
+    return;
+  }
+  const payload = {action: op, userId: candidate.id};
+  if (dutyForm.dataset.teamId) payload.teamId = dutyForm.dataset.teamId;
+  const msgMap = {
+    add_leader: `已指定 ${candidate.name} 为组长`,
+    add_member: `已将 ${candidate.name} 加入本组`,
+    add_buyer: `已指定 ${candidate.name} 为采购`,
+    add_cnc: `已指定 ${candidate.name} 为 CNC 负责人`,
+    add_pm: `已指定 ${candidate.name} 为项管`,
+  };
+  applyDutyMutation(payload, msgMap[op] || '已保存', dutyForm.querySelector('button[type="submit"]'));
+});
 page.addEventListener('click', event => {
+  const dutyBtn = event.target.closest('[data-duty-op]');
+  if (dutyBtn && state.section === 'duties' && state.data) {
+    const op = dutyBtn.dataset.dutyOp;
+    const userId = Number(dutyBtn.dataset.userId);
+    const payload = {action: op, userId};
+    if (dutyBtn.dataset.teamId) payload.teamId = dutyBtn.dataset.teamId;
+    const msgMap = {
+      remove_leader: '已移除组长',
+      remove_member: '已移除组员',
+      remove_buyer: '已移除采购职务',
+      remove_cnc: '已移除 CNC 职务',
+      remove_pm: '已移除项管职务',
+    };
+    applyDutyMutation(payload, msgMap[op] || '已更新', dutyBtn);
+    return;
+  }
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const {action, id} = button.dataset;
   switch (action) {
     case 'retry': loadSection({refresh: true, focus: true}); break;
+    case 'select-duty-team':
+      state.dutyTeamId = button.dataset.teamId || '';
+      state.dutyMemberQuery = '';
+      renderDuties(state.data);
+      break;
+    case 'add-duty-team': showAddDutyTeam(); break;
+    case 'assign-unassigned-duty': showAssignUnassignedDuty(Number(button.dataset.userId)); break;
     case 'repository': showRepository(byId(state.data.repositories, id)); break;
     case 'user': showUser(byId(state.data.users, id)); break;
     case 'add-super-admin': showAddSuperAdmin(); break;
@@ -751,7 +1457,7 @@ page.addEventListener('click', event => {
 
 $('#refresh').addEventListener('click', () => loadSection({refresh: true}));
 $('#new-user').addEventListener('click', showCreateUser);
-$('#logout').addEventListener('click', () => openDialog('logout', null, '退出 gitpolar？', '<p class="dialog-intro">确认后将结束当前浏览器的登录会话。</p>', '退出登录', {focus: '#dialog-cancel'}));
+$('#logout').addEventListener('click', () => openDialog('logout', null, '退出 gitpolar？', '', '退出登录', {focus: '#dialog-cancel'}));
 $('#mobile-nav').addEventListener('click', event => {
   const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';
   event.currentTarget.setAttribute('aria-expanded', String(open));
@@ -771,4 +1477,5 @@ $('.skip-link').addEventListener('click', event => {
 });
 window.addEventListener('hashchange', () => loadSection({focus: true}));
 window.addEventListener('pageshow', event => { if (event.persisted) start(); });
+installAdminCombos(document);
 start();

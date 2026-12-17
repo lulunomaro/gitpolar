@@ -12,7 +12,7 @@
     <script type="module" src="/albums/app.js"></script>
     <link rel="stylesheet" href="/ui/motion.css">
   <link rel="stylesheet" href="/ui/github.css">
-  <script type="module" src="/ui/shell.js"></script>
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
 </head>
   <body data-ui-page="albums">
     <a class="skip" href="#main">跳到照片区</a>
@@ -144,7 +144,7 @@
             class="filter photo-filter"
             id="multi"
             aria-pressed="false"
-            title="单击切换每张照片的选择状态"
+            title="多选"
           >
             <i data-icon="select"></i>多选</button
           ><button
@@ -215,7 +215,6 @@
             </div>
             <label class="drop" id="drop"
               ><i data-icon="upload"></i><strong>拖入照片，或点击选择</strong
-              ><small>JPEG、PNG、WebP、GIF · 每次最多 200 张，每张 64 MiB</small
               ><input id="file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.gif" multiple
             /></label>
             <div class="queue-tools" id="queue-tools" hidden>
@@ -240,7 +239,7 @@
           </label>
           <p class="feedback" id="compose-status" role="status"></p>
         </div>
-        <footer><span>合并后在主相册可见</span><button class="primary" id="submit-pr">提交合并请求</button></footer>
+        <footer><span></span><button class="primary" id="submit-pr">提交合并请求</button></footer>
       </form>
     </dialog>
     <dialog id="review" class="dialog review" aria-labelledby="review-title">

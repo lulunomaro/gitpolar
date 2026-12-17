@@ -4,7 +4,7 @@ import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { authenticate, fail, json, requireOrigin } from './auth.mjs';
+import { authenticate, contentDisposition, fail, json, requireOrigin } from './auth.mjs';
 import { maxLfsBytes, personalWorkspacesEnabled, workspaceFilesRoot } from './config.mjs';
 import { db, now } from './store.mjs';
 
@@ -88,10 +88,12 @@ export async function workbenchApi(req, res, pathname, params) {
   if (!match || req.method !== 'GET') fail(404, '找不到此工作台资源。');
   const file = db.prepare('SELECT path,size FROM workspace_files WHERE user_id=? AND object_id=?').get(userId, match[1]);
   if (!file) fail(404, '找不到该文件。');
-  const handle = await open(join(directory, match[1]), 'r');
+  let handle;
+  try { handle = await open(join(directory, match[1]), 'r'); }
+  catch (error) { if (error.code === 'ENOENT') fail(404, '存储中找不到该文件。'); throw error; }
   try {
     res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': file.size,
-      'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(basename(file.path)).replaceAll("'", '%27')});
-    await pipeline(handle.createReadStream(), res);
+      'Content-Disposition': contentDisposition('attachment', basename(file.path), 'file')});
+    await pipeline(handle.createReadStream({autoClose: false}), res);
   } finally { await handle.close(); }
 }

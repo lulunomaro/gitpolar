@@ -238,7 +238,7 @@ export function createHoleCallouts(container, project, projectCenter) {
     if (mark) return mark.kind === 'plain' ? '不攻丝' : `螺纹 ${mark.thread}`;
     if (hole?.suggestion) return `Ø${hole.diameter} · 建议${hole.suggestion}`;
     if (Number.isFinite(hole?.diameter)) return `Ø${hole.diameter}`;
-    return '选点标螺纹';
+    return '未标注';
   }
 
   function rebuild() {
@@ -339,7 +339,6 @@ export function createHoleCallouts(container, project, projectCenter) {
         entry.name,
         entry.diameter,
         entry.mark ? (entry.mark.kind === 'plain' ? '已标：不攻丝' : `已标：螺纹 ${entry.mark.thread}`) : (entry.hole?.suggestion ? `建议攻丝 ${entry.hole.suggestion}` : ''),
-        editor ? '点击孔壁设置螺纹' : '',
       ].filter(Boolean);
       hoverBadge.textContent = parts.join(' · ');
       hoverBadge.hidden = false;

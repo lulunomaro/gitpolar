@@ -10,7 +10,8 @@ import { pipeline } from 'node:stream/promises';
 import { procurementRoot } from './config.mjs';
 import { fail, json } from './auth.mjs';
 import { db, now } from './store.mjs';
-import { account, canManageWarehouse, isCainiaoManager, isChief, logEvent, myRoles, procurementNavigation, transaction } from './procurement.mjs';
+import { isProjectManagerDuty } from './org-duties.mjs';
+import { account, canManageWarehouse, isCainiaoManager, isChief, isCncManager, logEvent, myRoles, procurementNavigation, transaction } from './procurement.mjs';
 import { procurementMembership } from './procurement-roster.mjs';
 import { attachLogisticsToWarehousePending } from './procurement-logistics.mjs';
 
@@ -49,17 +50,17 @@ function migrateLegacyReceiptPhotos() {
 migrateLegacyReceiptPhotos();
 
 const lineFields = `i.id,i.request_id AS requestId,i.kind,i.name,i.spec,i.note,i.unit,i.quantity,
-  pc_category(i.category,i.kind,i.process) AS category,r.title AS requestTitle,r.team_id AS teamId,t.name AS teamName,
+  pc_category(i.category,i.kind,i.process) AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,
   COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName`;
 const pendingFrom = `FROM pc_items i JOIN pc_requests r ON r.id=i.request_id JOIN pc_teams t ON t.id=r.team_id
   JOIN users u ON u.id=r.applicant_id
-  WHERE r.trashed_at IS NULL AND r.state IN ('ordered','received') AND ${activeLine} AND NOT EXISTS (SELECT 1 FROM pc_stock_receipts s WHERE s.item_id=i.id)`;
+  WHERE r.trashed_at IS NULL AND ((r.request_kind<>'cnc' AND r.state IN ('ordered','received')) OR (r.request_kind='cnc' AND r.state='received')) AND ${activeLine} AND NOT EXISTS (SELECT 1 FROM pc_stock_receipts s WHERE s.item_id=i.id)`;
 
 function warehouseLists(user) {
   const pending = db.prepare(`SELECT ${lineFields},COALESCE((SELECT MAX(e.created_at) FROM pc_events e
-    WHERE e.request_id=r.id AND e.action IN ('order','chiefApprove')),r.updated_at) AS approvedAt
+    WHERE e.request_id=r.id AND e.action IN ('order','chiefApprove','cncComplete')),r.updated_at) AS approvedAt
     ${pendingFrom} ORDER BY approvedAt,r.id,i.ordinal`).all();
-  const leadTeamIds = db.prepare("SELECT team_id FROM pc_assignments WHERE user_id=? AND role='lead' ORDER BY team_id")
+  const leadTeamIds = db.prepare('SELECT team_id FROM pc_effective_team_leads WHERE user_id=? ORDER BY team_id')
     .all(user.id).map(row => row.team_id);
   const leadSet = new Set(leadTeamIds);
   attachLogisticsToWarehousePending(pending, user, {
@@ -68,10 +69,11 @@ function warehouseLists(user) {
     leadTeamIds: leadSet,
   });
   const isStorekeeper = Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND role='storekeeper' LIMIT 1").get(user.id));
-  const globalViewer = (user.role === 'admin' && !user.personalOnly) || isChief(user) || isCainiaoManager(user);
+  const isCncUser = isCncManager(user);
+  const globalViewer = isProjectManagerDuty(user) || isChief(user) || isCainiaoManager(user);
   const received = db.prepare(`SELECT s.id,s.item_id AS itemId,s.request_id AS requestId,s.item_name AS name,
     s.spec,i.note,s.quantity,s.unit,s.location,s.actor_id AS actorId,s.actor_name AS actorName,s.created_at AS receivedAt,
-    r.title AS requestTitle,r.applicant_id AS applicantId,r.state AS requestState,
+    r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.applicant_id AS applicantId,r.state AS requestState,
     r.team_id AS teamId,t.name AS teamName,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
     pc_category(i.category,i.kind,i.process) AS category,(p.receipt_id IS NOT NULL OR f.receipt_id IS NOT NULL) AS hasPhoto
     FROM pc_stock_receipts s JOIN pc_items i ON i.id=s.item_id JOIN pc_requests r ON r.id=s.request_id
@@ -80,8 +82,10 @@ function warehouseLists(user) {
     LEFT JOIN warehouse_photo_files f ON f.receipt_id=s.id
     ORDER BY s.created_at DESC,s.rowid DESC`).all().map(({applicantId, requestState, ...row}) => ({
       ...row,
+      requestKind: row.requestKind || 'procurement',
       canOpenRequest: Boolean(
         globalViewer ||
+        (isCncUser && row.requestKind === 'cnc') ||
         applicantId === user.id ||
         leadSet.has(row.teamId) ||
         (isStorekeeper && ['approved','ordered','received','stocked'].includes(requestState))

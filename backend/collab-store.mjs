@@ -32,13 +32,14 @@ export function field(value, max, label, required = true) {
   return value.trim();
 }
 export function transaction(fn) {
+  if (db.isTransaction) return fn();
   db.exec('BEGIN IMMEDIATE');
   try {
     const value = fn();
     db.exec('COMMIT');
     return value;
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
     throw error;
   }
 }

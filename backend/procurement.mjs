@@ -8,23 +8,47 @@ import { parseProcurementImport, importLimit, importItemLimit } from './procurem
 import { origin, originAliases, procurementRoot, namespace } from './config.mjs';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
-import { authenticate, body, fail, json, requireOrigin } from './auth.mjs';
+import { authenticate, body, contentDisposition, fail, json, requireOrigin } from './auth.mjs';
 import { db, ensureColumn, now } from './store.mjs';
 import { procurementMembership, rosterEnabled } from './procurement-roster.mjs';
 import { canManageDuties, requireRoleMember, roleMemberList } from './team-permissions.mjs';
+import { createNotification, getUserDisplayName } from './notifications.mjs';
+import {
+  canAccessDutiesAdmin,
+  getOrgUserTeamIds,
+  isProjectManagerDuty,
+  mutateProcurementApproverOverride,
+  sortTeamRows,
+  syncOrgTeamsFromDirectory,
+} from './org-duties.mjs';
 import { categories, disciplineIds, itemCategory, knownCategory } from './procurement-categories.mjs';
 import { makeProcurementReport, reportTypes } from './procurement-reports.mjs';
+import { matchInventoryBatch } from './procurement-inventory-match.mjs';
 
 import { quoteWorkflow, activeLine, quoteJoin, quoteFields, itemReturnJoin, itemReturnFields, revisionSource, orderable } from './procurement-quotes.mjs';
+import {
+  cancelPendingNotificationsForRequestTx,
+  enqueueCncLeadApprovedNotificationsTx,
+  enqueueSubmissionNotificationsTx,
+  getProcurementNotificationStatus,
+  kickProcurementNotifications,
+  retryProcurementNotifications,
+} from './procurement-notify.mjs';
+import {
+  formatAutoApprovalNote,
+  registerAutoApprovalHandler,
+  resolveProcurementHandlerAutoApprover,
+  resolveProcurementLeadAutoApprover,
+} from './auto-approval.mjs';
 import {
   attachLogisticsToDetail, attachLogisticsToRequests, attachLogisticsToWorkbenchItems,
   createLogisticsController, extractPickupFromText,
   logisticsStageLabels, logisticsStages, reconcileSyncedPackages, syncRequestOrderParcel
 } from './procurement-logistics.mjs';
-const canQuote = user => isChief(user) || Boolean(user.superAdmin);
+const canQuote = user => isChief(user) || isProjectManagerDuty(user) || Boolean(user.superAdmin);
 const quotes = quoteWorkflow({canQuote,requestHeader,logEvent,text});
 const logistics = createLogisticsController({
-  isChief, isCainiaoManager, leadsTeam, canManageWarehouse, requestHeader, detail, listRequests, logEvent,
+  isChief, isCncManager, isCainiaoManager, leadsTeam, canManageWarehouse, requestHeader, detail, listRequests, logEvent,
   loadItemImagesMap,
   runTransaction: fn => transaction(fn, true),
 });
@@ -45,6 +69,7 @@ const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const TRASH_RETENTION_DAYS = 30;
 const trashRetentionMs = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const trashCleanupIntervalMs = 60 * 60 * 1000;
+let notifyQueuedInTx = 0;
 
 const stockColumns = `
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, unit TEXT NOT NULL,
@@ -173,9 +198,11 @@ ensureColumn('pc_requests', 'trashed_by_name', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'trash_type', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'trash_reason', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'superseded_by_id', 'TEXT REFERENCES pc_requests(id) ON DELETE SET NULL');
+ensureColumn('pc_requests', 'request_kind', "TEXT NOT NULL DEFAULT 'procurement'");
 db.exec(`
   CREATE INDEX IF NOT EXISTS pc_items_archive ON pc_items(archive_file_id) WHERE archive_file_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pc_requests_trashed ON pc_requests(trashed_at) WHERE trashed_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS pc_requests_kind_state ON pc_requests(request_kind, state);
 `);
 function ensureProcurementTriggers() {
   const expected = [
@@ -263,14 +290,20 @@ function migrateInventoryCategories() {
 }
 
 export function transaction(work, write = true) {
+  if (db.isTransaction) return work();
+  const outer = notifyQueuedInTx;
+  if (write) notifyQueuedInTx = 0;
   db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
   try {
     const result = work(); // Synchronous until COMMIT, including permissions and state checks.
     db.exec('COMMIT');
+    if (write && notifyQueuedInTx > 0) kickProcurementNotifications();
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
     throw error;
+  } finally {
+    if (write) notifyQueuedInTx = outer;
   }
 }
 
@@ -309,40 +342,61 @@ function teamExists(teamId) {
 }
 
 export function myRoles(user) {
-  const assigned = db.prepare("SELECT team_id AS teamId,role FROM pc_assignments WHERE user_id=? AND role<>'buyer' ORDER BY team_id").all(user.id);
-  if (rosterEnabled) {
-    return [...(user.membership?.teamIds || []).map(teamId => ({teamId,role:'member'})),
-      ...assigned.filter(row => row.role === 'lead' || row.role === 'storekeeper')];
+  const storekeepers = db.prepare("SELECT team_id AS teamId,role FROM pc_assignments WHERE user_id=? AND role='storekeeper' ORDER BY team_id").all(user.id);
+  const effLeads = db.prepare('SELECT team_id AS teamId FROM pc_effective_team_leads WHERE user_id=? ORDER BY team_id').all(user.id)
+    .map(r => ({teamId: r.teamId, role: 'lead'}));
+  const leadSet = new Set(effLeads.map(r => r.teamId));
+  const keeperSet = new Set(storekeepers.map(r => r.teamId));
+  const excluded = new Set(db.prepare('SELECT team_id FROM org_team_exclusions WHERE user_id=?').all(user.id).map(r => r.team_id));
+  const memberIds = new Set();
+  for (const tid of getOrgUserTeamIds(user.id)) {
+    if (!excluded.has(tid) && (rosterEnabled || (!leadSet.has(tid) && !keeperSet.has(tid)))) {
+      memberIds.add(tid);
+    }
   }
-  return assigned;
+  if (rosterEnabled) {
+    for (const tid of (user.membership?.teamIds || [])) {
+      if (tid && !excluded.has(tid)) memberIds.add(tid);
+    }
+  }
+  return [
+    ...[...memberIds].map(teamId => ({teamId, role: 'member'})),
+    ...effLeads,
+    ...storekeepers,
+  ];
 }
 
 // 普通组员只能发本组采购；组长和管理员可向任意车组发起采购，未显式指定车组时优先沿用本人所属组。
 function canSubmitAnyTeam(user, roles = myRoles(user)) {
-  return Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly) || roles.some(r => r.role === 'lead'));
+  return Boolean(
+    user.superAdmin ||
+    isProjectManagerDuty(user) ||
+    roles.some(r => r.role === 'lead') ||
+    db.prepare('SELECT 1 FROM org_team_leaders WHERE user_id=? LIMIT 1').get(user.id)
+  );
 }
 
-function applicantTeam(user, requested, submitting = false) {
+function applicantTeam(user, requested, submitting = false, requestKind = 'procurement') {
   const roles = myRoles(user);
   const ownTeams = [...new Set(roles.filter(r => !rosterEnabled || ['member', 'lead'].includes(r.role)).map(r => r.teamId))];
-  const anyTeam = canSubmitAnyTeam(user, roles);
+  const anyTeam = canSubmitAnyTeam(user, roles) || (requestKind === 'cnc' && ownTeams.length === 0);
   const allowedTeams = anyTeam
     ? db.prepare("SELECT id FROM pc_teams WHERE id<>''").all().map(t => t.id)
     : ownTeams;
   if (requested && !allowedTeams.includes(requested)) {
-    fail(403, anyTeam ? '找不到目标采购车组。' : '组员只能提交本组采购申请，跨组采购请由组长或管理员发起。');
+    fail(403, anyTeam ? '找不到目标采购车组。' : '组员只能提交本组申请，跨组申请请由组长或管理员发起。');
   }
   if (requested) return requested;
   if (allowedTeams.length === 1) return allowedTeams[0];
   if (ownTeams.length === 1) return ownTeams[0];
-  if (submitting) fail(409, allowedTeams.length ? '请选择要提交采购的车组。' :
+  if (submitting) fail(409, allowedTeams.length ? (requestKind === 'cnc' ? '请选择负责审批该 CNC 单的车组。' : '请选择要提交采购的车组。') :
     user.membership?.notice || '尚未匹配到所属组，请联系管理员核对成员归属。');
   return '';
 }
 
 function manualChiefs() {
   return db.prepare(`SELECT u.id AS userId, u.username, COALESCE(NULLIF(u.display_name,''),u.username) AS name
-    FROM pc_chiefs c JOIN users u ON u.id=c.user_id
+    FROM pc_effective_chiefs c JOIN users u ON u.id=c.user_id
     ORDER BY name, u.id`).all();
 }
 
@@ -354,24 +408,41 @@ function chiefNamesText() {
   return manualChiefs().map(c => c.name).join('、');
 }
 
+function manualCncManagers() {
+  return db.prepare(`SELECT u.id AS userId, u.username, COALESCE(NULLIF(u.display_name,''),u.username) AS name
+    FROM pc_effective_cnc_managers c JOIN users u ON u.id=c.user_id
+    ORDER BY name, u.id`).all();
+}
+
+function cncManagerNamesText() {
+  return manualCncManagers().map(c => c.name).join('、');
+}
+
+export function isCncManager(user) {
+  if (!user?.id) return false;
+  return Boolean(db.prepare('SELECT 1 FROM pc_effective_cnc_managers WHERE user_id=? LIMIT 1').get(user.id));
+}
+
 function syncLegacyChiefRouting() {
-  const first = manualChief();
+  const first = db.prepare(`SELECT u.id AS userId
+    FROM org_buyers c JOIN users u ON u.id=c.user_id
+    ORDER BY COALESCE(NULLIF(u.display_name,''),u.username), u.id LIMIT 1`).get();
   db.prepare('UPDATE pc_routing SET chief_user_id=? WHERE id=1').run(first ? first.userId : null);
 }
 
 function leadsTeam(userId,teamId) {
-  return Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND team_id=? AND role='lead'").get(userId,teamId));
+  return Boolean(db.prepare('SELECT 1 FROM pc_effective_team_leads WHERE user_id=? AND team_id=? LIMIT 1').get(userId,teamId));
 }
 
 function reviewLeads(teamId) {
   return db.prepare(`SELECT u.id,COALESCE(NULLIF(u.display_name,''),u.username) AS name
-    FROM pc_assignments a JOIN users u ON u.id=a.user_id WHERE a.team_id=? AND a.role='lead'
+    FROM pc_effective_team_leads a JOIN users u ON u.id=a.user_id WHERE a.team_id=?
     ORDER BY name,u.id`).all(teamId);
 }
 
 export function isChief(user) {
   if (!user?.id) return false;
-  return Boolean(db.prepare('SELECT 1 FROM pc_chiefs WHERE user_id=? LIMIT 1').get(user.id));
+  return Boolean(db.prepare('SELECT 1 FROM pc_effective_chiefs WHERE user_id=? LIMIT 1').get(user.id));
 }
 
 function setChief(user, input) {
@@ -384,11 +455,37 @@ function setChief(user, input) {
       fail(409,'采购总负责人已变更，请刷新后再操作。');
     }
   }
+  const prevIds = db.prepare('SELECT user_id FROM pc_chiefs').all().map(r => r.user_id);
   db.prepare('DELETE FROM pc_chiefs').run();
   if (id !== null) {
     db.prepare('INSERT INTO pc_chiefs(user_id, created_at) VALUES(?, ?)').run(id, now());
   }
   syncLegacyChiefRouting();
+  const nextIds = id !== null ? [id] : [];
+  const added = nextIds.filter(uid => !prevIds.includes(uid));
+  const removed = prevIds.filter(uid => !nextIds.includes(uid));
+  if (added.length) {
+    createNotification({
+      recipients: added,
+      category: 'duty',
+      eventType: 'duty_procurement_chief_added',
+      title: '你被任命为全队采购负责人',
+      body: `${getUserDisplayName(user)} 将你设为全队采购负责人，负责采购审批、核价与下单`,
+      linkUrl: '/procurement/#inbox',
+      actor: user,
+    });
+  }
+  if (removed.length) {
+    createNotification({
+      recipients: removed,
+      category: 'duty',
+      eventType: 'duty_procurement_chief_removed',
+      title: '你的全队采购负责人职务已调整',
+      body: `${getUserDisplayName(user)} 移除了你的全队采购负责人职务`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+  }
   return {chief:manualChief(), chiefs:manualChiefs()};
 }
 
@@ -401,6 +498,15 @@ function addChief(user, input) {
   }
   db.prepare('INSERT INTO pc_chiefs(user_id, created_at) VALUES(?, ?)').run(id, now());
   syncLegacyChiefRouting();
+  createNotification({
+    recipients: [id],
+    category: 'duty',
+    eventType: 'duty_procurement_chief_added',
+    title: '你被任命为全队采购负责人',
+    body: `${getUserDisplayName(user)} 任命你为全队采购负责人`,
+    linkUrl: '/procurement/#inbox',
+    actor: user,
+  });
   return {chief:manualChief(), chiefs:manualChiefs()};
 }
 
@@ -419,6 +525,24 @@ function changeChief(user, input) {
     db.prepare('DELETE FROM pc_chiefs WHERE user_id=?').run(previousUserId);
     db.prepare('INSERT INTO pc_chiefs(user_id, created_at) VALUES(?, ?)').run(userId, now());
     syncLegacyChiefRouting();
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_procurement_chief_added',
+      title: '你被任命为全队采购负责人',
+      body: `${getUserDisplayName(user)} 将全队采购负责人职务交接给你`,
+      linkUrl: '/procurement/#inbox',
+      actor: user,
+    });
+    createNotification({
+      recipients: [previousUserId],
+      category: 'duty',
+      eventType: 'duty_procurement_chief_removed',
+      title: '你的全队采购负责人职务已移交',
+      body: `${getUserDisplayName(user)} 将全队采购负责人职务调整为 ${getUserDisplayName(userId)}`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
   }
   return {chief:manualChief(), chiefs:manualChiefs()};
 }
@@ -428,6 +552,17 @@ function removeChief(user, input) {
   const userId = integer(input.userId, '账号 ID', 1);
   const removed = db.prepare('DELETE FROM pc_chiefs WHERE user_id=?').run(userId).changes > 0;
   syncLegacyChiefRouting();
+  if (removed) {
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_procurement_chief_removed',
+      title: '你的全队采购负责人职务已移除',
+      body: `${getUserDisplayName(user)} 移除了你的全队采购负责人职务`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+  }
   return {removed, chief:manualChief(), chiefs:manualChiefs()};
 }
 
@@ -456,11 +591,37 @@ function setCainiaoManager(user, input) {
       fail(409, '菜鸟驿站负责人任命已变更，请刷新后再操作。');
     }
   }
+  const prevIds = db.prepare('SELECT user_id FROM pc_cainiao_managers').all().map(r => r.user_id);
   db.prepare('DELETE FROM pc_cainiao_managers').run();
   if (id !== null) {
     db.prepare('INSERT INTO pc_cainiao_managers(user_id, created_at) VALUES(?, ?)').run(id, now());
   }
   reconcileSyncedPackages();
+  const nextIds = id !== null ? [id] : [];
+  const added = nextIds.filter(uid => !prevIds.includes(uid));
+  const removed = prevIds.filter(uid => !nextIds.includes(uid));
+  if (added.length) {
+    createNotification({
+      recipients: added,
+      category: 'duty',
+      eventType: 'duty_cainiao_added',
+      title: '你被任命为菜鸟驿站负责人',
+      body: `${getUserDisplayName(user)} 将你设为菜鸟驿站物流同步负责人`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+  }
+  if (removed.length) {
+    createNotification({
+      recipients: removed,
+      category: 'duty',
+      eventType: 'duty_cainiao_removed',
+      title: '你的菜鸟驿站负责人职务已移除',
+      body: `${getUserDisplayName(user)} 移除了你的菜鸟驿站负责人职务`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+  }
   return {cainiaoManager: manualCainiaoManager(), cainiaoManagers: manualCainiaoManagers()};
 }
 
@@ -473,6 +634,15 @@ function addCainiaoManager(user, input) {
   }
   db.prepare('INSERT INTO pc_cainiao_managers(user_id, created_at) VALUES(?, ?)').run(id, now());
   reconcileSyncedPackages();
+  createNotification({
+    recipients: [id],
+    category: 'duty',
+    eventType: 'duty_cainiao_added',
+    title: '你被任命为菜鸟驿站负责人',
+    body: `${getUserDisplayName(user)} 任命你为菜鸟驿站物流负责人`,
+    linkUrl: '/procurement/',
+    actor: user,
+  });
   return {cainiaoManager: manualCainiaoManager(), cainiaoManagers: manualCainiaoManagers()};
 }
 
@@ -491,6 +661,24 @@ function changeCainiaoManager(user, input) {
     db.prepare('DELETE FROM pc_cainiao_managers WHERE user_id=?').run(previousUserId);
     db.prepare('INSERT INTO pc_cainiao_managers(user_id, created_at) VALUES(?, ?)').run(userId, now());
     reconcileSyncedPackages();
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_cainiao_added',
+      title: '你被任命为菜鸟驿站负责人',
+      body: `${getUserDisplayName(user)} 将菜鸟驿站负责人职务交接给你`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+    createNotification({
+      recipients: [previousUserId],
+      category: 'duty',
+      eventType: 'duty_cainiao_removed',
+      title: '你的菜鸟驿站负责人职务已移交',
+      body: `${getUserDisplayName(user)} 将菜鸟驿站负责人调整为 ${getUserDisplayName(userId)}`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
   }
   return {cainiaoManager: manualCainiaoManager(), cainiaoManagers: manualCainiaoManagers()};
 }
@@ -499,7 +687,18 @@ function removeCainiaoManager(user, input) {
   managerOnly(user);
   const userId = integer(input.userId, '账号 ID', 1);
   const removed = db.prepare('DELETE FROM pc_cainiao_managers WHERE user_id=?').run(userId).changes > 0;
-  if (removed) reconcileSyncedPackages();
+  if (removed) {
+    reconcileSyncedPackages();
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_cainiao_removed',
+      title: '你的菜鸟驿站负责人职务已移除',
+      body: `${getUserDisplayName(user)} 移除了你的菜鸟驿站负责人职务`,
+      linkUrl: '/procurement/',
+      actor: user,
+    });
+  }
   return {removed, cainiaoManager: manualCainiaoManager(), cainiaoManagers: manualCainiaoManagers()};
 }
 
@@ -508,52 +707,115 @@ export function canManageWarehouse(user) {
   return (user.role === 'admin' && !user.personalOnly) || Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND role='storekeeper' LIMIT 1").get(user.id));
 }
 
+export function canViewNotificationStatus(user) {
+  if (!user) return false;
+  return Boolean(
+    canManageDuties(user)
+    || isProjectManagerDuty(user)
+    || isChief(user)
+    || isCncManager(user)
+    || canManageWarehouse(user)
+    || db.prepare('SELECT 1 FROM pc_effective_team_leads WHERE user_id=? LIMIT 1').get(user.id)
+  );
+}
+
 // 两个工作区只共享当前账号的导航权限与待办数。
-export function procurementNavigation(user, roles = myRoles(user), chief = isChief(user), cainiao = isCainiaoManager(user)) {
+export function procurementNavigation(user, roles = myRoles(user), chief = isChief(user), cainiao = isCainiaoManager(user), cnc = isCncManager(user)) {
   const pendingCount = db.prepare('SELECT COUNT(*) AS count FROM pc_requests r' + pendingWhere)
-    .get(...pendingBindings(user, chief)).count;
+    .get(...pendingBindings(user, chief, cnc)).count;
   const trashCount = db.prepare(`SELECT COUNT(*) AS count FROM pc_requests r WHERE ${visibleTrashed}`)
     .get(scope(user)).count;
   return {
     namespace, user:{id:user.id, username:user.username}, pendingCount, trashCount, manageDuties:canManageDuties(user),
+    canAccessAdmin: canAccessDutiesAdmin(user),
     procurementChief: Boolean(chief),
+    cncManager: Boolean(cnc),
     cainiaoManager: Boolean(cainiao),
-    canViewReports:chief || (user.role === 'admin' && !user.personalOnly) || roles.some(row => row.role === 'lead'),
+    canViewReports:chief || cnc || isProjectManagerDuty(user) || roles.some(row => row.role === 'lead'),
   };
 }
 
 function listRevocableRequests(user) {
-  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.team_id AS teamId,t.name AS teamName,
+  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,
     r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
     r.order_reference AS orderReference,r.tracking_number AS trackingNumber,r.created_at AS createdAt,r.updated_at AS updatedAt,
     (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id) AS itemCount
     ${summaryFrom}
     WHERE r.trashed_at IS NULL AND r.applicant_id=$uid AND r.state IN ('draft','rejected','submitted','approved')
     ORDER BY r.updated_at DESC,r.rowid DESC LIMIT 30`).all({$uid: user.id});
-  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
-    id, title, state, teamId, teamName, itemCount, createdAt, updatedAt
+  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,requestKind,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
+    id, title, state, requestKind: requestKind || 'procurement', teamId, teamName, itemCount, createdAt, updatedAt
   }));
 }
 
 function meta(user) {
-  const projectManager = user.role === 'admin' && !user.personalOnly;
-  const roles = myRoles(user), procurementChief = isChief(user), cainiaoManager = isCainiaoManager(user);
+  const projectManager = isProjectManagerDuty(user);
+  const roles = myRoles(user), procurementChief = isChief(user), cncManager = isCncManager(user), cainiaoManager = isCainiaoManager(user);
   if (cainiaoManager) logistics.maybeAutoSyncOnVisit(user);
-  const navigation = procurementNavigation(user, roles, procurementChief, cainiaoManager);
-  const assignments = db.prepare(`SELECT a.user_id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name,
+  const navigation = procurementNavigation(user, roles, procurementChief, cainiaoManager, cncManager);
+  const effectiveLeadRows = db.prepare(`SELECT a.user_id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name,
+    a.team_id AS teamId,t.name AS teamName,'lead' AS role
+    FROM pc_effective_team_leads a JOIN users u ON u.id=a.user_id JOIN pc_teams t ON t.id=a.team_id
+    ORDER BY t.name,name,u.id`).all();
+  const keeperRows = db.prepare(`SELECT a.user_id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name,
     a.team_id AS teamId,t.name AS teamName,a.role
     FROM pc_assignments a JOIN users u ON u.id=a.user_id JOIN pc_teams t ON t.id=a.team_id
-    WHERE a.role<>'buyer' ORDER BY t.name,u.username`).all();
-  const leads = assignments.filter(a => a.role === 'lead');
+    WHERE a.role='storekeeper' ORDER BY t.name,u.username`).all();
+  const memberRows = !rosterEnabled
+    ? db.prepare(`SELECT a.user_id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name,
+        a.team_id AS teamId,t.name AS teamName,a.role
+        FROM pc_assignments a JOIN users u ON u.id=a.user_id JOIN pc_teams t ON t.id=a.team_id
+        WHERE a.role='member' AND a.team_id<>'' ORDER BY t.name,u.username`).all()
+    : [];
+  const assignments = [...effectiveLeadRows, ...keeperRows, ...memberRows];
+  const leads = effectiveLeadRows;
   const chiefs = manualChiefs();
+  const cncManagers = manualCncManagers();
   const cainiaoManagers = manualCainiaoManagers();
+  const teams = sortTeamRows(db.prepare("SELECT id,name FROM pc_teams WHERE id<>''").all());
+  const dutySources = navigation.manageDuties ? {
+    adminTeamLeaders: db.prepare(`SELECT l.team_id AS teamId,u.id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name
+      FROM org_team_leaders l JOIN users u ON u.id=l.user_id
+      WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=u.id AND d.listed=0)
+      ORDER BY name,u.id`).all(),
+    teamOverrideIds: db.prepare(`SELECT DISTINCT o.team_id AS teamId
+      FROM pc_team_approver_overrides o
+      JOIN pc_team_approvers a ON a.team_id=o.team_id
+      WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=a.user_id AND d.listed=0)`).all().map(r => r.teamId),
+    adminBuyers: db.prepare(`SELECT u.id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name
+      FROM org_buyers b JOIN users u ON u.id=b.user_id
+      WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=u.id AND d.listed=0)
+      ORDER BY name,u.id`).all(),
+    chiefOverrideEnabled: Boolean(db.prepare(`SELECT 1 FROM pc_chief_override o
+      WHERE o.id=1 AND o.enabled=1 AND EXISTS (
+        SELECT 1 FROM pc_chief_approvers a
+        WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=a.user_id AND d.listed=0)
+      )`).get()),
+    adminCncManagers: db.prepare(`SELECT u.id AS userId,u.username,COALESCE(NULLIF(u.display_name,''),u.username) AS name
+      FROM org_cnc_managers c JOIN users u ON u.id=c.user_id
+      WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=u.id AND d.listed=0)
+      ORDER BY name,u.id`).all(),
+    cncOverrideEnabled: Boolean(db.prepare(`SELECT 1 FROM pc_cnc_override o
+      WHERE o.id=1 AND o.enabled=1 AND EXISTS (
+        SELECT 1 FROM pc_cnc_approvers a
+        WHERE NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=a.user_id AND d.listed=0)
+      )`).get()),
+  } : null;
+  const isOrgLeader = Boolean(
+    !user.personalOnly &&
+    db.prepare(`SELECT 1 FROM org_team_leaders l
+      WHERE l.user_id=? AND NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=l.user_id AND d.listed=0)
+      LIMIT 1`).get(user.id)
+  );
   return {
-    ...navigation, user, projectManager, teams: db.prepare("SELECT id,name FROM pc_teams WHERE id<>'' ORDER BY name,id").all(),
+    ...navigation, user, projectManager, isOrgLeader, teams,
     assignments:navigation.manageDuties ? assignments : assignments.filter(a => a.userId === user.id), myRoles: roles, states,
     logisticsStages, logisticsStageLabels,
     rosterEnabled, membership:user.membership, procurementChief, chief:chiefs[0] || null, chiefs,
+    cncManager, cncPrincipal:cncManagers[0] || null, cncManagers,
     cainiaoManager, cainiaoPrincipal:cainiaoManagers[0] || null, cainiaoManagers,
-    leads:leads.map(({teamId,userId,name}) => ({teamId,userId,name})),
+    leads:leads.map(({teamId,userId,name,username}) => ({teamId,userId,name,username})),
+    dutySources,
     canSeeInventory:!user.personalOnly || canManageWarehouse(user),
     revocableRequests: listRevocableRequests(user),
     trashRetentionDays: TRASH_RETENTION_DAYS,
@@ -587,8 +849,23 @@ function assign(user, input) {
     const current = db.prepare("SELECT role FROM pc_assignments WHERE user_id=? AND team_id=? AND role IN ('lead','storekeeper') ORDER BY role LIMIT 1").get(userId,teamId)?.role ?? null;
     if (current !== input.previousRole && current !== input.role) fail(409,'此人在该车组的职责已变更，请刷新后再操作。');
   }
+  const beforeRole = db.prepare('SELECT role FROM pc_assignments WHERE user_id=? AND team_id=?').get(userId, teamId)?.role || null;
   db.prepare(`INSERT INTO pc_assignments(user_id,team_id,role) VALUES(?,?,?)
     ON CONFLICT(user_id,team_id) DO UPDATE SET role=excluded.role`).run(userId, teamId, input.role);
+  if (beforeRole !== input.role) {
+    const teamName = db.prepare('SELECT name FROM pc_teams WHERE id=?').get(teamId)?.name || teamId;
+    const roleLabel = { lead: '组长', storekeeper: '入库仓管员', member: '组员', buyer: '采购员' }[input.role] || input.role;
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_team_role_assigned',
+      title: `你被指派为「${teamName}」${roleLabel}`,
+      body: `${getUserDisplayName(user)} 将你在「${teamName}」的职务设为「${roleLabel}」`,
+      linkUrl: input.role === 'storekeeper' ? '/warehouse/' : '/procurement/',
+      actor: user,
+      meta: { teamId, teamName, role: input.role },
+    });
+  }
   return {ok: true};
 }
 
@@ -599,6 +876,20 @@ function removeAssignment(user, input) {
   if (!['lead','storekeeper'].includes(input.role)) fail(400,'请选择要删除的组长或库管职责。');
   // 按原职责删除，避免旧页面误删管理员后来为此人设置的新职责。
   const result = db.prepare('DELETE FROM pc_assignments WHERE user_id=? AND team_id=? AND role=?').run(userId,teamId,input.role);
+  if (result.changes > 0) {
+    const teamName = db.prepare('SELECT name FROM pc_teams WHERE id=?').get(teamId)?.name || teamId;
+    const roleLabel = input.role === 'lead' ? '组长' : '入库仓管员';
+    createNotification({
+      recipients: [userId],
+      category: 'duty',
+      eventType: 'duty_team_role_removed',
+      title: `你的「${teamName}」${roleLabel}职务已移除`,
+      body: `${getUserDisplayName(user)} 移除了你在「${teamName}」的${roleLabel}职务`,
+      linkUrl: '/procurement/',
+      actor: user,
+      meta: { teamId, teamName, role: input.role },
+    });
+  }
   return {removed:result.changes > 0};
 }
 
@@ -615,37 +906,48 @@ function changeTeamLeader(user, input) {
 }
 
 // The same predicate governs request lists, details, transitions and attached-file downloads.
-const visibleScope = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR EXISTS (
-  SELECT 1 FROM pc_assignments a WHERE a.user_id=$uid AND
-    ((a.role='lead' AND a.team_id=r.team_id) OR
-     (a.role='storekeeper' AND r.state IN ('approved','ordered','received','stocked')))))`;
+const visibleScope = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR ($cnc=1 AND r.request_kind='cnc' AND r.state<>'draft') OR EXISTS (
+  SELECT 1 FROM pc_effective_team_leads a WHERE a.user_id=$uid AND a.team_id=r.team_id
+) OR EXISTS (
+  SELECT 1 FROM pc_assignments a WHERE a.user_id=$uid AND a.role='storekeeper' AND r.state IN ('approved','ordered','received','stocked')
+))`;
 const visible = `(r.trashed_at IS NULL AND ${visibleScope})`;
 const visibleTrashed = `(r.trashed_at IS NOT NULL AND ${visibleScope})`;
-const scope = user => ({$uid:user.id, $pm:Number(user.role === 'admin' && !user.personalOnly),
-  $chief:Number(isChief(user)), $cainiao:Number(isCainiaoManager(user))});
-const summaryFields = (lineFilter = '') => `r.id,r.title,r.team_id AS teamId,t.name AS teamName,r.state,
+const scope = user => ({$uid:user.id, $pm:Number(isProjectManagerDuty(user)),
+  $chief:Number(isChief(user)), $cnc:Number(isCncManager(user)), $cainiao:Number(isCainiaoManager(user))});
+const rejectActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return')";
+const rejectNoteActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return','reject_note')";
+const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title,r.notes,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,r.state,
   r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
   r.created_at AS createdAt,r.updated_at AS updatedAt,
   r.trashed_at AS trashedAt,r.trashed_by AS trashedBy,r.trashed_by_name AS trashedByName,
   r.trash_type AS trashType,r.trash_reason AS trashReason,r.superseded_by_id AS supersededById,
-  (SELECT COALESCE(SUM(i.quantity*i.unit_price_cents),0) FROM pc_items i WHERE i.request_id=r.id${lineFilter} AND ${activeLine}) AS totalCents,
-  (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${lineFilter} AND ${activeLine}) AS activeItemCount,
-  (SELECT COUNT(*) FROM pc_items i JOIN pc_stock_receipts s ON s.item_id=i.id WHERE i.request_id=r.id${lineFilter} AND ${activeLine}) AS stockedItemCount,
-  (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${lineFilter} AND (EXISTS(SELECT 1 FROM pc_quote_lines q WHERE q.item_id=i.id AND q.state='returned') OR EXISTS(SELECT 1 FROM pc_item_returns ir WHERE ir.item_id=i.id))) AS returnedItemCount,
-  (SELECT COUNT(*) FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id AND q.state IN ('pending','issue') WHERE i.request_id=r.id${lineFilter}) AS quotePendingCount,
-  (SELECT e.action FROM pc_events e WHERE e.request_id=r.id AND e.action IN ('reject','chiefReject','orderReject','item_return') ORDER BY e.id DESC LIMIT 1) AS lastEventAction,
-  (SELECT e.actor_name FROM pc_events e WHERE e.request_id=r.id AND e.action IN ('reject','chiefReject','orderReject','item_return') ORDER BY e.id DESC LIMIT 1) AS lastEventActor,
-  (SELECT e.note FROM pc_events e WHERE e.request_id=r.id AND e.action IN ('reject','chiefReject','orderReject','item_return') ORDER BY e.id DESC LIMIT 1) AS lastEventNote,
+  (SELECT COALESCE(SUM(i.quantity*i.unit_price_cents),0) FROM pc_items i WHERE i.request_id=r.id${catFilter} AND ${activeLine}) AS totalCents,
+  (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${catFilter} AND ${activeLine}) AS activeItemCount,
+  (SELECT COUNT(*) FROM pc_items i JOIN pc_stock_receipts s ON s.item_id=i.id WHERE i.request_id=r.id${catFilter} AND ${activeLine}) AS stockedItemCount,
+  (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${catFilter} AND (EXISTS(SELECT 1 FROM pc_quote_lines q WHERE q.item_id=i.id AND q.state='returned') OR EXISTS(SELECT 1 FROM pc_item_returns ir WHERE ir.item_id=i.id))) AS returnedItemCount,
+  (SELECT COUNT(*) FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id AND q.state IN ('pending','issue') WHERE i.request_id=r.id${catFilter}) AS quotePendingCount,
+  (SELECT e.action FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventAction,
+  (SELECT e.actor_name FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectNoteActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventActor,
+  (SELECT e.note FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectNoteActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventNote,
   (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${lineFilter}) AS itemCount`;
-const itemSummaryFields = bindings => summaryFields(' AND '+activeLine+(bindings.$category ? ' AND ' + categorySql('i') + '=$category' : ''));
+const itemSummaryFields = bindings => {
+  const cat = bindings.$category ? ' AND ' + categorySql('i') + '=$category' : '';
+  return summaryFields(' AND ' + activeLine + cat, cat);
+};
 const summaryFrom = 'FROM pc_requests r JOIN pc_teams t ON t.id=r.team_id JOIN users u ON u.id=r.applicant_id';
 
 const pendingWhere = ` WHERE r.trashed_at IS NULL AND (
     (r.state='submitted' AND ((r.applicant_id<>? AND ?=1) OR EXISTS (
-      SELECT 1 FROM pc_assignments a WHERE a.user_id=? AND a.team_id=r.team_id AND a.role='lead'))
+      SELECT 1 FROM pc_effective_team_leads a WHERE a.user_id=? AND a.team_id=r.team_id))
       AND EXISTS(SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND ${activeLine}))
-    OR (r.state='approved' AND ?=1 AND EXISTS(SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND ${activeLine})))`;
-const pendingBindings = (user, chief) => [user.id, Number(Boolean(user.superAdmin)), user.id, Number(chief || Boolean(user.superAdmin))];
+    OR (r.request_kind<>'cnc' AND r.state='approved' AND ?=1 AND EXISTS(SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND ${activeLine}))
+    OR (r.request_kind='cnc' AND r.state IN ('approved','ordered') AND ?=1 AND EXISTS(SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND ${activeLine})))`;
+const pendingBindings = (user, chief, cnc = isCncManager(user)) => [
+  user.id, Number(Boolean(user.superAdmin)), user.id,
+  Number(chief || Boolean(user.superAdmin)),
+  Number(cnc || Boolean(user.superAdmin)),
+];
 
 const SQL_IN_CHUNK = 500;
 
@@ -735,9 +1037,10 @@ function attachTrashMetadata(row, user = null, nowMs = Date.now()) {
 
 function canManageTrashedRequest(user, request) {
   if (!user || !request) return false;
+  const isCnc = request.requestKind === 'cnc';
   return request.applicantId === user.id ||
     leadsTeam(user.id, request.teamId) ||
-    isChief(user) ||
+    (isCnc ? isCncManager(user) : isChief(user)) ||
     Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly));
 }
 
@@ -747,29 +1050,34 @@ function checkTrashable(user, request) {
   if (request.state === 'stocked' || db.prepare('SELECT 1 FROM pc_stock_receipts WHERE request_id=? LIMIT 1').get(request.id)) {
     return {ok: false, status: 409, message: '该采购单已有物料拍照入库，无法移入回收站。'};
   }
+  const isCnc = request.requestKind === 'cnc';
   if (request.state === 'received') {
-    return {ok: false, status: 409, message: '该采购单已确认到货，无法移入回收站。'};
+    return {ok: false, status: 409, message: isCnc ? '该 CNC 加工单已加工完成待入库，无法移入回收站。' : '该采购单已确认到货，无法移入回收站。'};
   }
   const isOwner = request.applicantId === user.id;
   const isLead = leadsTeam(user.id, request.teamId);
   const isChiefUser = isChief(user);
+  const isCncUser = isCncManager(user);
+  const isHandler = isCnc ? isCncUser : isChiefUser;
   const isAdmin = Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly));
   if (request.state === 'ordered') {
-    if (!isChiefUser && !isLead && !isAdmin) {
-      return {ok: false, status: 403, message: '仅车组组长、采购负责人或管理员可撤销已审批放行的采购单。'};
+    if (!isHandler && !isLead && !isAdmin) {
+      return {ok: false, status: 403, message: isCnc ? '仅车组组长、CNC 负责人或管理员可撤销加工中的 CNC 单。' : '仅车组组长、采购负责人或管理员可撤销已审批放行的采购单。'};
     }
-    const orderRef = request.orderReference ?? db.prepare('SELECT order_reference FROM pc_requests WHERE id=?').get(request.id)?.order_reference ?? '';
-    const tracking = request.trackingNumber ?? db.prepare('SELECT tracking_number FROM pc_requests WHERE id=?').get(request.id)?.tracking_number ?? '';
-    if (db.prepare('SELECT 1 FROM pc_parcels WHERE request_id=? LIMIT 1').get(request.id) || orderRef || tracking) {
-      return {ok: false, status: 409, message: '该采购单已关联订单或快递包裹，请先移除关联包裹后再撤销。'};
+    if (!isCnc) {
+      const orderRef = request.orderReference ?? db.prepare('SELECT order_reference FROM pc_requests WHERE id=?').get(request.id)?.order_reference ?? '';
+      const tracking = request.trackingNumber ?? db.prepare('SELECT tracking_number FROM pc_requests WHERE id=?').get(request.id)?.tracking_number ?? '';
+      if (db.prepare('SELECT 1 FROM pc_parcels WHERE request_id=? LIMIT 1').get(request.id) || orderRef || tracking) {
+        return {ok: false, status: 409, message: '该采购单已关联订单或快递包裹，请先移除关联包裹后再撤销。'};
+      }
     }
     return {ok: true};
   }
   if (request.state === 'approved') {
-    if (!isOwner && !isLead && !isChiefUser && !isAdmin) {
-      return {ok: false, status: 403, message: '当前账号无权撤销该采购单。'};
+    if (!isOwner && !isLead && !isHandler && !isAdmin) {
+      return {ok: false, status: 403, message: '当前账号无权撤销该申请单。'};
     }
-    if (db.prepare("SELECT 1 FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id WHERE i.request_id=? AND q.state IN ('pending','issue') LIMIT 1").get(request.id)) {
+    if (!isCnc && db.prepare("SELECT 1 FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id WHERE i.request_id=? AND q.state IN ('pending','issue') LIMIT 1").get(request.id)) {
       return {ok: false, status: 409, message: '该采购单存在进行中的铨洲报价，请先撤销报价后再移入回收站。'};
     }
     return {ok: true};
@@ -780,8 +1088,8 @@ function checkTrashable(user, request) {
     }
     return {ok: true};
   }
-  if (!isOwner && !isLead && !isChiefUser && !isAdmin) {
-    return {ok: false, status: 403, message: '当前账号无权撤销该采购单。'};
+  if (!isOwner && !isLead && !isHandler && !isAdmin) {
+    return {ok: false, status: 403, message: '当前账号无权撤销该申请单。'};
   }
   return {ok: true};
 }
@@ -794,29 +1102,75 @@ function queryStockSummary(stmt, ...args) {
   };
 }
 
+function canAddRejectNote(user, request) {
+  if (!user || !request || request.trashedAt || request.state !== 'rejected') return false;
+  if (user.superAdmin || isProjectManagerDuty(user) || (user.role === 'admin' && !user.personalOnly)) return true;
+  if (leadsTeam(user.id, request.teamId)) return true;
+  if (request.requestKind === 'cnc') return isCncManager(user);
+  return isChief(user);
+}
+
+const rejectionTriggerActions = new Set(['reject', 'chiefReject', 'orderReject', 'cncReject', 'cncProcessingReject', 'item_return', 'quote_return']);
+
+function extractRejectionNotes(events = [], state = '') {
+  if (state !== 'rejected' || !Array.isArray(events) || !events.length) return [];
+  let startIdx = -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (rejectionTriggerActions.has(events[i].action)) {
+      startIdx = i;
+      break;
+    }
+  }
+  const slice = startIdx >= 0 ? events.slice(startIdx) : events;
+  return slice
+    .filter(ev => (rejectionTriggerActions.has(ev.action) || ev.action === 'reject_note') && String(ev.note || '').trim())
+    .map(ev => ({
+      id: ev.id,
+      action: ev.action,
+      actorName: ev.actorName,
+      note: ev.note,
+      createdAt: ev.createdAt,
+      isSupplement: ev.action === 'reject_note',
+    }));
+}
+
 function enrichRequests(rows, withPreview = false, category = '', user = null) {
   if (!rows.length) return rows;
   const leadsByTeam = new Map();
   const chiefName = chiefNamesText();
+  const cncManagerName = cncManagerNamesText();
   const catClause = category ? ` AND ${categorySql('i')}=?` : '';
   const catArgs = category ? [category] : [];
   const stockActorsStmt = db.prepare(`SELECT s.actor_name AS name, MAX(s.created_at) AS lastAt
     FROM pc_stock_receipts s JOIN pc_items i ON i.id=s.item_id
     WHERE s.request_id=? AND ${activeLine}${catClause} GROUP BY s.actor_name ORDER BY MIN(s.created_at), MIN(s.rowid)`);
-  const previewStmt = withPreview
-    ? db.prepare(`SELECT i.id,i.name,i.kind,i.quantity,i.unit,i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,${categorySql('i')} AS category,
+  const previewActiveStmt = withPreview
+    ? db.prepare(`SELECT i.id,i.name,i.kind,i.quantity,i.unit,i.note,i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,${categorySql('i')} AS category,
         (SELECT im.file_id FROM pc_item_images im WHERE im.item_id=i.id ORDER BY im.ordinal LIMIT 1) AS coverImageId
-        FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=?${category ? ` AND ${activeLine}${catClause}` : ''} ORDER BY i.ordinal LIMIT 4`)
+        FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=? AND ${activeLine}${catClause} ORDER BY i.ordinal LIMIT 4`)
     : null;
-  const firstStepStmt = withPreview
-    ? db.prepare(`SELECT i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,i.name FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=? AND i.file_id IS NOT NULL${category ? ` AND ${activeLine}${catClause}` : ''} ORDER BY i.ordinal LIMIT 1`)
+  const previewAllStmt = withPreview
+    ? db.prepare(`SELECT i.id,i.name,i.kind,i.quantity,i.unit,i.note,i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,${categorySql('i')} AS category,
+        (SELECT im.file_id FROM pc_item_images im WHERE im.item_id=i.id ORDER BY im.ordinal LIMIT 1) AS coverImageId
+        FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=?${catClause} ORDER BY i.ordinal LIMIT 4`)
     : null;
-  const firstItemImageStmt = withPreview
+  const firstStepActiveStmt = withPreview
+    ? db.prepare(`SELECT i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,i.name FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=? AND i.file_id IS NOT NULL AND ${activeLine}${catClause} ORDER BY i.ordinal LIMIT 1`)
+    : null;
+  const firstStepAllStmt = withPreview
+    ? db.prepare(`SELECT i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,i.name FROM pc_items i LEFT JOIN pc_files f ON f.id=i.file_id WHERE i.request_id=? AND i.file_id IS NOT NULL${catClause} ORDER BY i.ordinal LIMIT 1`)
+    : null;
+  const firstItemImageActiveStmt = withPreview
     ? db.prepare(`SELECT im.file_id AS id,f.name,i.name AS itemName FROM pc_items i JOIN pc_item_images im ON im.item_id=i.id JOIN pc_files f ON f.id=im.file_id
-        WHERE i.request_id=?${category ? ` AND ${activeLine}${catClause}` : ''} ORDER BY i.ordinal, im.ordinal LIMIT 1`)
+        WHERE i.request_id=? AND ${activeLine}${catClause} ORDER BY i.ordinal, im.ordinal LIMIT 1`)
+    : null;
+  const firstItemImageAllStmt = withPreview
+    ? db.prepare(`SELECT im.file_id AS id,f.name,i.name AS itemName FROM pc_items i JOIN pc_item_images im ON im.item_id=i.id JOIN pc_files f ON f.id=im.file_id
+        WHERE i.request_id=?${catClause} ORDER BY i.ordinal, im.ordinal LIMIT 1`)
     : null;
   const reqImagesMap = loadRequestImagesMap(rows.map(r => r.id));
   const returnedFromMap = new Map();
+  const itemNotesMap = new Map();
   if (rows.length) {
     const reqIds = rows.map(r => r.id);
     for (let start = 0; start < reqIds.length; start += SQL_IN_CHUNK) {
@@ -827,6 +1181,15 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
         FROM pc_item_returns ir JOIN pc_requests p ON p.id=ir.request_id WHERE ir.revision_id IN (${placeholders})`).all(...chunk)) {
         returnedFromMap.set(rf.revisionId, rf);
       }
+      for (const noteRow of db.prepare(`SELECT i.request_id AS requestId,i.id AS itemId,i.name,i.note,(${activeLine}) AS isActive
+        FROM pc_items i WHERE i.request_id IN (${placeholders}) AND i.note<>''${catClause} ORDER BY i.ordinal`).all(...chunk, ...catArgs)) {
+        let list = itemNotesMap.get(noteRow.requestId);
+        if (!list) {
+          list = [];
+          itemNotesMap.set(noteRow.requestId, list);
+        }
+        list.push(noteRow);
+      }
     }
   }
   const nowMs = Date.now();
@@ -836,7 +1199,16 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
     row.reviewerIds = teamLeads.map(lead => lead.id);
     row.leads = teamLeads.map(lead => lead.name);
     row.chiefName = chiefName;
+    row.cncManagerName = cncManagerName;
+    row.requestKind = row.requestKind || 'procurement';
     row.returnedFrom = returnedFromMap.get(row.id) || null;
+    const rawItemNotes = itemNotesMap.get(row.id) || [];
+    const preferActiveNotes = !row.trashedAt && Number(row.activeItemCount) > 0;
+    const activeNotes = preferActiveNotes ? rawItemNotes.filter(n => n.isActive) : rawItemNotes;
+    const activePreviews = previewActiveStmt && preferActiveNotes ? previewActiveStmt.all(row.id, ...catArgs) : null;
+    const useActive = Boolean(preferActiveNotes && (!previewActiveStmt || activePreviews.length > 0));
+    row.itemNotes = (useActive ? activeNotes : rawItemNotes)
+      .map(({ itemId, name, note }) => ({ itemId, name, note }));
     const reqImgs = reqImagesMap.get(row.id) || [];
     row.images = reqImgs;
     row.imageFileIds = reqImgs.map(img => img.id);
@@ -846,14 +1218,17 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
       row.stockActors = [];
       row.lastStockedAt = null;
     }
-    if (previewStmt) {
-      row.previewItems = previewStmt.all(row.id, ...catArgs).map(p => ({
+    if (previewActiveStmt) {
+      const previewRows = useActive ? activePreviews : previewAllStmt.all(row.id, ...catArgs);
+      const sStmt = useActive ? firstStepActiveStmt : firstStepAllStmt;
+      const iStmt = useActive ? firstItemImageActiveStmt : firstItemImageAllStmt;
+      row.previewItems = previewRows.map(p => ({
         ...p,
         hasThumb: Boolean(p.hasThumb),
       }));
-      const firstStep = firstStepStmt.get(row.id, ...catArgs);
+      const firstStep = sStmt.get(row.id, ...catArgs);
       row.coverStep = firstStep ? { fileId: firstStep.fileId, hasThumb: Boolean(firstStep.hasThumb), name: firstStep.name } : null;
-      const firstItemImg = firstItemImageStmt.get(row.id, ...catArgs);
+      const firstItemImg = iStmt.get(row.id, ...catArgs);
       row.coverImage = firstItemImg
         ? { id: firstItemImg.id, name: firstItemImg.name, url: `/api/procurement/files/${firstItemImg.id}` }
         : (reqImgs[0] ? { id: reqImgs[0].id, name: reqImgs[0].name, url: reqImgs[0].url } : null);
@@ -865,15 +1240,23 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
 
 function pendingRequests(user) {
   return enrichRequests(db.prepare('SELECT ' + summaryFields() + ' ' + summaryFrom + pendingWhere + ' ORDER BY r.updated_at,r.id')
-    .all(...pendingBindings(user, isChief(user))), true, '', user);
+    .all(...pendingBindings(user, isChief(user), isCncManager(user))), true, '', user);
 }
 
 function reportFilter(user, params) {
   const {where,bindings} = requestFilter(user,params);
   let reportWhere = where + ` AND r.state<>'draft' AND EXISTS(SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND ${activeLine}${bindings.$category ? ' AND '+categorySql('i')+'=$category' : ''})`;
-  if (!isChief(user) && !(user.role === 'admin' && !user.personalOnly)) {
-    if (!myRoles(user).some(r=>r.role==='lead')) fail(403,'采购汇总仅向车组组长、采购总负责人和网站管理员开放。');
-    reportWhere += " AND EXISTS (SELECT 1 FROM pc_assignments l WHERE l.user_id=$uid AND l.team_id=r.team_id AND l.role='lead')";
+  if (!isChief(user) && !isProjectManagerDuty(user)) {
+    const isLead = myRoles(user).some(r=>r.role==='lead');
+    const isCnc = isCncManager(user);
+    if (!isLead && !isCnc) fail(403,'采购汇总仅向车组组长、采购总负责人、CNC 负责人和网站管理员开放。');
+    if (isLead && isCnc) {
+      reportWhere += " AND (r.request_kind='cnc' OR EXISTS (SELECT 1 FROM pc_effective_team_leads l WHERE l.user_id=$uid AND l.team_id=r.team_id))";
+    } else if (isLead) {
+      reportWhere += " AND EXISTS (SELECT 1 FROM pc_effective_team_leads l WHERE l.user_id=$uid AND l.team_id=r.team_id)";
+    } else {
+      reportWhere += " AND r.request_kind='cnc'";
+    }
   }
   return {where:reportWhere,bindings};
 }
@@ -885,7 +1268,7 @@ function reportRequests(user, params) {
 
 function reportItems(user, params) {
   const {where,bindings} = reportFilter(user,params);
-  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.created_at AS createdAt,r.state,t.name AS teamName,
+  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.request_kind AS requestKind,r.created_at AS createdAt,r.state,t.name AS teamName,
     COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,i.id AS itemId,i.name,i.spec,i.note,i.quantity,i.unit,
     i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.vendor,${categorySql('i')} AS category,
     sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom +
@@ -910,17 +1293,27 @@ function requestFilter(user, params) {
     conditions.push('r.team_id=$teamId');
     bindings.$teamId = text(params.get('teamId'),'车组',64,true);
   }
+  const requestKind = params.get('requestKind');
+  if (requestKind) {
+    if (!['procurement', 'cnc'].includes(requestKind)) fail(400, '未知申请类型。');
+    conditions.push('r.request_kind=$requestKind');
+    bindings.$requestKind = requestKind;
+  }
   const state = params.get('state');
   if (state) {
-    if (!states.includes(state)) fail(400, '未知申请状态。');
-    conditions.push('r.state=$state');
-    bindings.$state = state;
+    if (state === 'machining') {
+      conditions.push("r.request_kind='cnc' AND r.state='ordered'");
+    } else {
+      if (!states.includes(state)) fail(400, '未知申请状态。');
+      conditions.push('r.state=$state');
+      bindings.$state = state;
+    }
   }
   if (params.get('mine') === '1') conditions.push('r.applicant_id=$uid');
   const query = text(params.get('q'), '搜索词', 200);
-  const parcelVisible = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR EXISTS (SELECT 1 FROM pc_assignments la WHERE la.user_id=$uid AND la.role='lead' AND la.team_id=r.team_id))`;
+  const parcelVisible = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR EXISTS (SELECT 1 FROM pc_effective_team_leads la WHERE la.user_id=$uid AND la.team_id=r.team_id))`;
   if (query) {
-    conditions.push(`(instr(lower(r.title),lower($q)) OR instr(lower(r.id),lower($q)) OR instr(lower(t.name),lower($q))
+    conditions.push(`(instr(lower(r.title),lower($q)) OR instr(lower(r.notes),lower($q)) OR instr(lower(r.id),lower($q)) OR instr(lower(t.name),lower($q))
       OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q))
       OR EXISTS (SELECT 1 FROM pc_stock_receipts sr WHERE sr.request_id=r.id AND instr(lower(sr.actor_name),lower($q)))
       OR EXISTS (SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(i.note),lower($q)) OR instr(lower(i.vendor),lower($q))))
@@ -958,7 +1351,7 @@ function listTrashRequests(user, params) {
   }
   const query = text(params.get('q'), '搜索词', 200);
   if (query) {
-    conditions.push(`(instr(lower(r.title),lower($q)) OR instr(lower(r.id),lower($q)) OR instr(lower(t.name),lower($q))
+    conditions.push(`(instr(lower(r.title),lower($q)) OR instr(lower(r.notes),lower($q)) OR instr(lower(r.id),lower($q)) OR instr(lower(t.name),lower($q))
       OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q))
       OR instr(lower(r.trash_reason),lower($q)) OR instr(lower(r.trashed_by_name),lower($q))
       OR EXISTS (SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(i.note),lower($q)) OR instr(lower(i.vendor),lower($q)))))`);
@@ -972,8 +1365,8 @@ function listTrashRequests(user, params) {
 function workbench(user, params) {
   const {where,bindings} = requestFilter(user, params);
   const category = categorySql('i');
-  const parcelVisible = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR EXISTS (SELECT 1 FROM pc_assignments la WHERE la.user_id=$uid AND la.role='lead' AND la.team_id=r.team_id))`;
-  const rowSearch = (bindings.$q ? ` AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(i.note),lower($q)) OR instr(lower(i.vendor),lower($q)) OR instr(lower(r.title),lower($q)) OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q)) OR instr(lower(COALESCE(sr.actor_name,'')),lower($q)) OR (${parcelVisible} AND EXISTS (SELECT 1 FROM pc_parcels p WHERE p.request_id=r.id AND (instr(lower(p.tracking_number),lower($q)) OR instr(lower(p.order_reference),lower($q)) OR instr(lower(p.pickup_code),lower($q)) OR instr(lower(p.pickup_station),lower($q))))))` : '');
+  const parcelVisible = `(r.applicant_id=$uid OR $pm=1 OR (($chief=1 OR $cainiao=1) AND r.state<>'draft') OR EXISTS (SELECT 1 FROM pc_effective_team_leads la WHERE la.user_id=$uid AND la.team_id=r.team_id))`;
+  const rowSearch = (bindings.$q ? ` AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(i.note),lower($q)) OR instr(lower(i.vendor),lower($q)) OR instr(lower(r.title),lower($q)) OR instr(lower(r.notes),lower($q)) OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q)) OR instr(lower(COALESCE(sr.actor_name,'')),lower($q)) OR (${parcelVisible} AND EXISTS (SELECT 1 FROM pc_parcels p WHERE p.request_id=r.id AND (instr(lower(p.tracking_number),lower($q)) OR instr(lower(p.order_reference),lower($q)) OR instr(lower(p.pickup_code),lower($q)) OR instr(lower(p.pickup_station),lower($q))))))` : '');
   const itemWhere = where + (params.get('category') ? ' AND ' + category + '=$category' : '') + rowSearch;
   const offset = integer(Number(params.get('offset') || 0), '分页起点', 0);
   const limit = integer(Number(params.get('limit') || 100), '每页数量', 1, 500);
@@ -981,8 +1374,9 @@ function workbench(user, params) {
   const requests = listRequests(user, params);
   const reqMap = new Map(requests.map(r => [r.id, r]));
   const chiefName = chiefNamesText();
+  const cncManagerName = cncManagerNamesText();
   const leadsByTeam = new Map();
-  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
+  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
   const itemImagesMap = loadItemImagesMap(rawItems.map(it => it.id));
   const items = rawItems.map(item => {
     const parent = reqMap.get(item.requestId);
@@ -994,14 +1388,17 @@ function workbench(user, params) {
     const imgs = itemImagesMap.get(item.id) || [];
     return {
       ...item,
+      requestKind: item.requestKind || 'procurement',
       meta: JSON.parse(item.meta || '{}'),
       images: imgs,
       imageFileIds: imgs.map(img => img.id),
       requestImages: parent?.images || [],
       leads,
       chiefName,
+      cncManagerName,
       lastEventAction: parent?.lastEventAction || '',
       lastEventActor: parent?.lastEventActor || '',
+      lastEventNote: parent?.lastEventNote || '',
       stockedItemCount: parent?.stockedItemCount ?? 0,
       activeItemCount: parent?.activeItemCount ?? 1,
       hasThumb: Boolean(item.hasThumb),
@@ -1021,7 +1418,7 @@ function workbench(user, params) {
 
 function requestHeader(user, id, { allowTrashed = false } = {}) {
   const predicate = allowTrashed ? visibleScope : visible;
-  const request = db.prepare(`SELECT ${summaryFields()},r.notes,r.order_reference AS orderReference,
+  const request = db.prepare(`SELECT ${summaryFields()},r.order_reference AS orderReference,
     r.tracking_number AS trackingNumber,r.supplier ${summaryFrom} WHERE r.id=$id AND ${predicate}`).get({...scope(user), $id: id});
   if (!request) fail(404, '找不到可访问的采购申请。');
   return request;
@@ -1030,9 +1427,11 @@ function requestHeader(user, id, { allowTrashed = false } = {}) {
 function detail(user, id, { allowTrashed = false } = {}) {
   const request = requestHeader(user, id, { allowTrashed });
   const reviewers = reviewLeads(request.teamId);
+  request.requestKind = request.requestKind || 'procurement';
   request.leads = reviewers.map(row => row.name);
   request.reviewerIds = reviewers.map(row => row.id);
   request.chiefName = chiefNamesText();
+  request.cncManagerName = cncManagerNamesText();
   request.adminReview = false;
   const rawItems = db.prepare(`SELECT i.id,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,
     i.url,i.material,i.process,${categorySql('i')} AS category,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,
@@ -1079,10 +1478,17 @@ function detail(user, id, { allowTrashed = false } = {}) {
       dimensions: fRow?.dimensions || '',
     };
   }
-  request.revisionOf = revisionSource(id) || null;
-  request.returnedFrom = db.prepare(`SELECT ir.item_id AS itemId,ir.reason,ir.source_state AS sourceState,ir.actor_name AS actorName,
-    ir.created_at AS createdAt,ir.request_id AS requestId,p.title AS requestTitle
-    FROM pc_item_returns ir JOIN pc_requests p ON p.id=ir.request_id WHERE ir.revision_id=?`).get(id) || null;
+  const sanitizeParentNotes = src => {
+    if (!src) return null;
+    const { parentState, parentApplicantId, parentTeamId, ...rest } = src;
+    const canSee = parentState !== 'draft' || parentApplicantId === user.id || isProjectManagerDuty(user) || leadsTeam(user.id, parentTeamId);
+    return { ...rest, parentNotes: canSee ? (rest.parentNotes || '') : '' };
+  };
+  request.revisionOf = sanitizeParentNotes(revisionSource(id));
+  request.returnedFrom = sanitizeParentNotes(db.prepare(`SELECT ir.item_id AS itemId,ir.reason,ir.source_state AS sourceState,ir.actor_name AS actorName,
+    ir.created_at AS createdAt,ir.request_id AS requestId,p.title AS requestTitle,
+    p.state AS parentState,p.applicant_id AS parentApplicantId,p.team_id AS parentTeamId,p.notes AS parentNotes
+    FROM pc_item_returns ir JOIN pc_requests p ON p.id=ir.request_id WHERE ir.revision_id=?`).get(id));
   request.revisions = db.prepare(`SELECT h.file_id AS fileId,h.drawing_file_id AS drawingFileId,h.snapshot,h.note,h.created_at AS createdAt
     FROM pc_revision_history h WHERE h.request_id=? ORDER BY h.id`).all(id).map(row=>({...row,snapshot:JSON.parse(row.snapshot)}));
   const canSeeLogistics = logistics.canViewRequestLogistics(user, request);
@@ -1095,13 +1501,195 @@ function detail(user, id, { allowTrashed = false } = {}) {
   request.events = rawEvents
     .filter(event => canSeeLogistics || !['parcel_add', 'parcel_update', 'parcel_remove'].includes(event.action))
     .map(event => ({...event, adminOverride: Boolean(event.adminOverride)}));
+  request.rejectionNotes = extractRejectionNotes(request.events, request.state);
+  request.canAddRejectNote = canAddRejectNote(user, request);
   attachTrashMetadata(request, user);
   return attachLogisticsToDetail(request, canSeeLogistics);
 }
 
-export function logEvent(requestId, action, actor, note, adminOverride, at) {
-  db.prepare(`INSERT INTO pc_events(request_id,action,actor_id,actor_name,note,admin_override,created_at)
+function emitProcurementEventNotifications(requestId, action, actor, note, at, notifyOptions = {}) {
+  if (notifyOptions.skipNotify) return;
+  const reqRow = db.prepare(`
+    SELECT r.id, r.title, r.request_kind AS requestKind, r.team_id AS teamId, t.name AS teamName, r.applicant_id AS applicantId,
+           COALESCE(NULLIF(u.display_name,''), u.username) AS applicantName
+    FROM pc_requests r
+    JOIN pc_teams t ON t.id = r.team_id
+    JOIN users u ON u.id = r.applicant_id
+    WHERE r.id = ?
+  `).get(requestId);
+  if (!reqRow) return;
+
+  const isCnc = reqRow.requestKind === 'cnc';
+  const kindLabel = isCnc ? 'CNC 加工单' : '采购单';
+  const actorName = getUserDisplayName(actor);
+  const reqLink = `/procurement/#request/${encodeURIComponent(requestId)}`;
+  const meta = { requestId, action, requestKind: reqRow.requestKind || 'procurement', teamId: reqRow.teamId, teamName: reqRow.teamName };
+
+  if (action === 'submit') {
+    const leads = new Set(db.prepare('SELECT user_id FROM pc_effective_team_leads WHERE team_id=?').all(reqRow.teamId).map(r => r.user_id));
+    const handlers = new Set(
+      db.prepare(isCnc ? 'SELECT user_id FROM pc_effective_cnc_managers' : 'SELECT user_id FROM pc_effective_chiefs').all().map(r => r.user_id)
+    );
+    const allApprovers = [...new Set([...leads, ...handlers])];
+    for (const uid of allApprovers) {
+      const isL = leads.has(uid);
+      const isH = handlers.has(uid);
+      const title = isCnc
+        ? (isL && isH
+          ? `【待组长/CNC审批】${reqRow.title}`
+          : isL
+            ? `【待组长初审 · CNC】${reqRow.title}`
+            : `【新 CNC 加工单提交】${reqRow.title}`)
+        : (isL && isH
+          ? `【待组长/采购审批】${reqRow.title}`
+          : isL
+            ? `【待组长初审】${reqRow.title}`
+            : `【新采购单提交】${reqRow.title}`);
+      const desc = isL
+        ? `${reqRow.teamName} · 申请人：${reqRow.applicantName}，请前往完成初审${note ? ' · ' + note : ''}`
+        : isCnc
+          ? `${reqRow.teamName} · 申请人：${reqRow.applicantName}（待组长批后流转至 CNC 负责人审批加工）${note ? ' · ' + note : ''}`
+          : `${reqRow.teamName} · 申请人：${reqRow.applicantName}（待组长初审后流转至采购审批）${note ? ' · ' + note : ''}`;
+      createNotification({
+        recipients: [uid],
+        category: 'procurement_approval',
+        eventType: isCnc ? 'cnc_submit' : 'procurement_submit',
+        title,
+        body: desc,
+        linkUrl: reqLink,
+        actor,
+        meta,
+        at,
+      });
+    }
+    return;
+  }
+
+  if (action === 'approve') {
+    const handlers = db.prepare(isCnc ? 'SELECT user_id FROM pc_effective_cnc_managers' : 'SELECT user_id FROM pc_effective_chiefs').all().map(r => r.user_id);
+    const handlerSet = new Set(handlers);
+    if (handlers.length && !notifyOptions.skipHandlerNotify) {
+      createNotification({
+        recipients: handlers,
+        category: 'procurement_approval',
+        eventType: isCnc ? 'cnc_lead_approved' : 'procurement_lead_approved',
+        title: isCnc ? `【待 CNC 负责人审批】${reqRow.title}` : `【待采购审批】${reqRow.title}`,
+        body: isCnc
+          ? `${reqRow.teamName}组长 ${actorName} 已审批通过（申请人：${reqRow.applicantName}），请前往审批并安排 CNC 加工${note ? ' · ' + note : ''}`
+          : `${reqRow.teamName}组长 ${actorName} 已初审通过（申请人：${reqRow.applicantName}），请前往审批或下单${note ? ' · ' + note : ''}`,
+        linkUrl: reqLink,
+        actor,
+        meta,
+        at,
+      });
+    }
+    if (!handlerSet.has(reqRow.applicantId) && !notifyOptions.skipApplicantNotify) {
+      createNotification({
+        recipients: [reqRow.applicantId],
+        category: 'procurement_progress',
+        eventType: isCnc ? 'cnc_lead_approved' : 'procurement_lead_approved',
+        title: `你的${kindLabel}「${reqRow.title}」已通过组长初审`,
+        body: isCnc
+          ? `${actorName} 已审批通过，现已流转至 CNC 负责人审批${note ? ' · 备注：' + note : ''}`
+          : `${actorName} 已初审通过，现已流转至采购负责人审批${note ? ' · 备注：' + note : ''}`,
+        linkUrl: reqLink,
+        actor,
+        meta,
+        at,
+      });
+    }
+    return;
+  }
+
+  if (action === 'withdraw') {
+    const approvers = [
+      ...db.prepare('SELECT user_id FROM pc_effective_team_leads WHERE team_id=?').all(reqRow.teamId).map(r => r.user_id),
+      ...db.prepare(isCnc ? 'SELECT user_id FROM pc_effective_cnc_managers' : 'SELECT user_id FROM pc_effective_chiefs').all().map(r => r.user_id),
+    ];
+    const approverSet = new Set(approvers);
+    createNotification({
+      recipients: approvers,
+      category: 'procurement_approval',
+      eventType: 'procurement_withdrawn',
+      title: `${kindLabel}「${reqRow.title}」已撤回`,
+      body: `${actorName} 已将「${reqRow.teamName}」${kindLabel}撤回为草稿${note ? ' · ' + note : ''}`,
+      linkUrl: reqLink,
+      actor,
+      meta,
+      at,
+    });
+    if (!approverSet.has(reqRow.applicantId)) {
+      createNotification({
+        recipients: [reqRow.applicantId],
+        category: 'procurement_progress',
+        eventType: 'procurement_withdrawn',
+        title: `你的${kindLabel}「${reqRow.title}」已被撤回为草稿`,
+        body: `${actorName} 撤回了该${kindLabel}${note ? ' · ' + note : ''}`,
+        linkUrl: reqLink,
+        actor,
+        meta,
+        at,
+      });
+    }
+    return;
+  }
+
+  if (action === 'item_return' || action === 'quote_return') {
+    const isChildRevision = Boolean(
+      db.prepare('SELECT 1 FROM pc_item_returns WHERE revision_id=? LIMIT 1').get(requestId)
+      || db.prepare('SELECT 1 FROM pc_quote_lines WHERE revision_id=? LIMIT 1').get(requestId)
+    );
+    if (isChildRevision) return;
+  }
+
+  const progressMap = {
+    reject: { title: `你的${kindLabel}「${reqRow.title}」被组长退回修改`, prefix: `${actorName} 退回了该${kindLabel}` },
+    chiefApprove: { title: `你的采购单「${reqRow.title}」已通过采购审批`, prefix: `${actorName} 已完成采购二审并进入下单阶段` },
+    chiefReject: { title: `你的采购单「${reqRow.title}」被采购负责人退回修改`, prefix: `${actorName} 退回了该采购单` },
+    cncApprove: { title: `你的 CNC 加工单「${reqRow.title}」已通过 CNC 审批并开始加工`, prefix: `${actorName} 已审批通过并进入加工中` },
+    cncReject: { title: `你的 CNC 加工单「${reqRow.title}」被 CNC 负责人退回修改`, prefix: `${actorName} 退回了该 CNC 加工单` },
+    cncComplete: { title: `你的 CNC 加工单「${reqRow.title}」已加工完成，等待拍照入库`, prefix: `${actorName} 已完成加工并转入待入库`, link: '/warehouse/#pending' },
+    cncProcessingReject: { title: `你的 CNC 加工单「${reqRow.title}」加工阶段被退回修改`, prefix: `${actorName} 退回了该 CNC 加工单` },
+    reject_note: { title: `你的退回${kindLabel}「${reqRow.title}」新增备注`, prefix: `${actorName} 在退回单中补充备注` },
+    order: { title: `你的采购单「${reqRow.title}」已确认下单`, prefix: `${actorName} 已完成下单采购` },
+    orderReject: { title: `你的采购单「${reqRow.title}」下单前被退回修改`, prefix: `${actorName} 退回了该采购单` },
+    receive: { title: `你的采购单「${reqRow.title}」已标记到货`, prefix: `${actorName} 已登记到货，可前往入库管理验收` },
+    stockItem: { title: `你的${isCnc ? 'CNC 加工件' : '采购件'}已验收入库 · ${reqRow.title}`, prefix: `${actorName} 完成了单项物料拍照入库`, link: '/warehouse/' },
+    stock: { title: `你的${kindLabel}「${reqRow.title}」已全部入库`, prefix: `${actorName} 完成了整单验收入库`, link: '/warehouse/' },
+    item_return: { title: `你的${kindLabel}「${reqRow.title}」有货品被单独退回修订`, prefix: `${actorName} 退回了部分物料，请修改修订单后重提` },
+    quote_prepare: { title: `你的采购单「${reqRow.title}」已送交报价`, prefix: `${actorName} 已提交报价批次` },
+    quote_result: { title: `你的采购单「${reqRow.title}」收到报价回执`, prefix: `${actorName} 更新了报价结果` },
+    quote_return: { title: `你的采购单「${reqRow.title}」有零件报价退回修订`, prefix: `${actorName} 退回了需修订的零件` },
+    quote_cancel: { title: `你的采购单「${reqRow.title}」报价已取消`, prefix: `${actorName} 取消了报价` },
+    parcel_add: { title: `你的采购单「${reqRow.title}」新增物流包裹`, prefix: `${actorName} 登记了快递物流信息` },
+    parcel_update: { title: `你的采购单「${reqRow.title}」物流状态更新`, prefix: `${actorName} 更新了包裹物流信息` },
+    parcel_remove: { title: `你的采购单「${reqRow.title}」物流包裹已调整`, prefix: `${actorName} 移除了包裹记录` },
+    trash: { title: `你的${kindLabel}「${reqRow.title}」已移入回收站`, prefix: `${actorName} 将该${kindLabel}移入回收站` },
+    restore: { title: `你的${kindLabel}「${reqRow.title}」已从回收站恢复`, prefix: `${actorName} 恢复了该${kindLabel}` },
+    superseded: { title: `你的${kindLabel}「${reqRow.title}」已被修订单替代`, prefix: `${actorName} 处理了全部退回货品的替代` },
+    edit: { title: `你的${kindLabel}「${reqRow.title}」被修改`, prefix: `${actorName} 编辑了你的申请` },
+  };
+
+  const spec = progressMap[action];
+  if (!spec) return;
+  createNotification({
+    recipients: [reqRow.applicantId],
+    category: 'procurement_progress',
+    eventType: `procurement_${action}`,
+    title: spec.title,
+    body: note ? `${spec.prefix} · ${note}` : spec.prefix,
+    linkUrl: spec.link || reqLink,
+    actor,
+    meta,
+    at,
+  });
+}
+
+export function logEvent(requestId, action, actor, note, adminOverride, at, notifyOptions = {}) {
+  const res = db.prepare(`INSERT INTO pc_events(request_id,action,actor_id,actor_name,note,admin_override,created_at)
     VALUES(?,?,?,?,?,?,?)`).run(requestId, action, actor.id, actor.name || actor.username, note, Number(adminOverride), at);
+  emitProcurementEventNotifications(requestId, action, actor, note, at, notifyOptions);
+  return Number(res.lastInsertRowid);
 }
 function purchaseUrl(value) {
   const link = text(value, '购买链接', 4096);
@@ -1244,7 +1832,9 @@ function replaceItems(requestId, values, actor, applicantId, extraRetained = nul
   const activeValues = Array.isArray(values) ? values.filter(v => !v?.id || !returnedIds.has(v.id)) : values;
   if (!Array.isArray(activeValues) || !activeValues.length) fail(400, '请至少提供一个采购明细。');
   if (activeValues.length + returnedRows.length > importItemLimit) fail(400, '每张申请最多 1000 个明细，请分批提交。');
-  const previousIds = new Set(db.prepare('SELECT id FROM pc_items WHERE request_id=?').all(requestId).map(row => row.id));
+  const previousRows = db.prepare('SELECT id,note FROM pc_items WHERE request_id=?').all(requestId);
+  const previousIds = new Set(previousRows.map(row => row.id));
+  const prevItemNotes = new Map(previousRows.map(row => [row.id, row.note || '']));
   const prevItemImages = loadItemImagesMap([...previousIds]);
   const claimed = new Set(returnedIds);
   const retained = retainedRequestFiles(requestId);
@@ -1253,6 +1843,7 @@ function replaceItems(requestId, values, actor, applicantId, extraRetained = nul
     url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const insertItemImage = db.prepare('INSERT INTO pc_item_images(item_id,file_id,ordinal) VALUES(?,?,?)');
+  clearNonReturnedQuoteLines(requestId);
   db.prepare("DELETE FROM pc_items WHERE request_id=? AND id NOT IN (SELECT item_id FROM pc_quote_lines WHERE state='returned' UNION SELECT item_id FROM pc_item_returns)").run(requestId);
   const ordinalOffset = returnedRows.length ? Math.max(...returnedRows.map(r => r.ordinal)) + 1 : 0;
   let total = 0;
@@ -1267,7 +1858,9 @@ function replaceItems(requestId, values, actor, applicantId, extraRetained = nul
     const name = text(input.name, '品名', 200, true);
     // Machining specs can also carry a surface treatment and a note for each annotated face.
     const spec = text(input.spec, '规格', kind === 'machining' ? 48 * 1024 : 2000);
-    const itemNote = text(input.note, '单件备注', 1000);
+    const itemNote = Object.hasOwn(input, 'note')
+      ? text(input.note, '单件备注', 1000)
+      : (previousIds.has(input.id) ? (prevItemNotes.get(input.id) || '') : '');
     const quantity = integer(input.quantity, '数量', 1, maxQuantity);
     const unit = text(input.unit, '单位', 32) || '件';
     const price = integer(input.unitPriceCents ?? 0, '单价（分）', 0);
@@ -1308,11 +1901,16 @@ function moveRequestToTrashTx(user, request, { trashType = 'withdraw', reason = 
   const action = trashType === 'superseded' ? 'superseded' : 'trash';
   const note = reason || (trashType === 'superseded' ? '已被新采购单顶掉并移入回收站' : '撤销采购单并移入回收站');
   logEvent(request.id, action, user, note, override, at);
+  cancelPendingNotificationsForRequestTx(request.id, '采购单已移入回收站，取消未送达通知。');
   reconcileSyncedPackages();
 }
 
 function createRequest(user, input) {
-  const teamId = applicantTeam(user,text(input.teamId,'所属组',64));
+  const requestKind = input.requestKind == null || input.requestKind === ''
+    ? 'procurement'
+    : text(input.requestKind, '申请类型', 32, true);
+  if (!['procurement', 'cnc'].includes(requestKind)) fail(400, '未知的申请类型。');
+  const teamId = applicantTeam(user,text(input.teamId,'所属组',64), false, requestKind);
   const title = text(input.title, '标题', 200, true);
   const notes = text(input.notes, '申请说明', 4000);
   const supersedesId = text(input.supersedesRequestId, '待顶掉的原采购单', 64);
@@ -1323,30 +1921,33 @@ function createRequest(user, input) {
     targetOld = requestHeader(user, supersedesId);
     const check = checkTrashable(user, targetOld);
     if (!check.ok) fail(check.status, check.message);
+    if ((targetOld.requestKind || 'procurement') !== requestKind) {
+      fail(400, '不能跨类型顶掉采购单与 CNC 加工单。');
+    }
     if (teamId !== targetOld.teamId) {
-      fail(400, '顶掉原采购单时不能更改所属组；如需跨组采购，请先撤销原单后重新发起。');
+      fail(400, '顶掉原申请单时不能更改所属组；如需跨组申请，请先撤销原单后重新发起。');
     }
     if (supersedesUpdatedAt && targetOld.updatedAt !== supersedesUpdatedAt) {
-      fail(409, '原采购单在你编辑期间已发生变化，请刷新查看最新内容后再重新提交。');
+      fail(409, '原申请单在你编辑期间已发生变化，请刷新查看最新内容后再重新提交。');
     }
     extraRetained = retainedRequestFiles(targetOld.id);
   }
   const excludeDraftId = targetOld?.id || '';
   const id = randomUUID(), at = now();
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,created_at,updated_at)
-    VALUES(?,?,?,?,?,'draft',?,?)`).run(id, title, teamId, user.id, notes, at, at);
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,created_at,updated_at)
+    VALUES(?,?,?,?,?,'draft',?,?,?)`).run(id, title, teamId, user.id, notes, requestKind, at, at);
   replaceItems(id, input.items, user, user.id, extraRetained, excludeDraftId);
   if (input.imageFileIds !== undefined) {
     replaceRequestImages(id, input.imageFileIds, user, user.id, extraRetained || new Set(), excludeDraftId);
   }
-  logEvent(id, 'create', user, targetOld ? '修改重提并顶掉原采购单' : '', false, at);
+  logEvent(id, 'create', user, targetOld ? '修改重提并顶掉原申请单' : '', false, at);
   if (input.submitImmediately === true) {
-    act(user, id, { action: 'submit', teamId });
+    act(user, id, { action: 'submit', teamId }, { supersededTitle: targetOld?.title || '' });
   }
   if (targetOld) {
     moveRequestToTrashTx(user, targetOld, {
       trashType: 'superseded',
-      reason: '已被新采购单顶掉',
+      reason: '已被新申请单顶掉',
       supersededById: id,
       at,
     });
@@ -1367,7 +1968,7 @@ function editRequest(user, id, input) {
     if (request.applicantId !== user.id && !user.superAdmin && !(user.role === 'admin' && !user.personalOnly)) {
       fail(403,'只有申请人和管理员可以修改申请归属。');
     }
-    teamId = applicantTeam(user,text(input.teamId,'所属组',64));
+    teamId = applicantTeam(user,text(input.teamId,'所属组',64), false, request.requestKind || 'procurement');
   }
   const retainedBefore = retainedRequestFiles(id);
   if (input.items !== undefined && revisionSource(id) && (!Array.isArray(input.items) || input.items.length!==1 || input.items[0]?.kind!=='machining' || !input.items[0].fileId)) fail(400,'修订单仅包含被退回的一个 STEP 零件。');
@@ -1389,6 +1990,18 @@ function trashRequest(user, id, input = {}) {
   return {request: detail(user, id, { allowTrashed: true })};
 }
 
+function clearNonReturnedQuoteLines(requestId) {
+  const affectedBatches = db.prepare(`SELECT DISTINCT batch_id FROM pc_quote_lines
+    WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).all(requestId).map(r => r.batch_id);
+  db.prepare(`DELETE FROM pc_quote_lines
+    WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).run(requestId);
+  for (const batchId of affectedBatches) {
+    if (!db.prepare('SELECT 1 FROM pc_quote_lines WHERE batch_id=? LIMIT 1').get(batchId)) {
+      db.prepare('DELETE FROM pc_quotes WHERE id=?').run(batchId);
+    }
+  }
+}
+
 function restoreRequest(user, id, input = {}) {
   const request = requestHeader(user, id, { allowTrashed: true });
   if (!request.trashedAt) fail(409, '该采购单不在回收站中。');
@@ -1408,6 +2021,7 @@ function restoreRequest(user, id, input = {}) {
     : null;
   const restoredAsDraft = Boolean(activeReplacement && request.state !== 'draft');
   if (restoredAsDraft) {
+    clearNonReturnedQuoteLines(id);
     db.prepare(`UPDATE pc_requests
       SET state='draft', order_reference='', tracking_number='', supplier='',
           trashed_at=NULL, trashed_by=NULL, trashed_by_name='', trash_type='', trash_reason='', superseded_by_id=NULL, updated_at=?
@@ -1601,21 +2215,33 @@ const transitions = {
   chiefApprove: {from: ['approved'], to: 'ordered', by: 'buyer'},
   chiefReject:  {from: ['approved'], to: 'rejected', by: 'buyer'},
   orderReject:  {from: ['ordered'], to: 'rejected', by: 'orderReturner'},
-  receive: {from: ['ordered'], to: 'received', by: 'applicant'}
+  receive: {from: ['ordered'], to: 'received', by: 'applicant'},
+  cncApprove: {from: ['approved'], to: 'ordered', by: 'cnc'},
+  cncReject:  {from: ['approved'], to: 'rejected', by: 'cnc'},
+  cncComplete: {from: ['ordered'], to: 'received', by: 'cnc'},
+  cncProcessingReject: {from: ['ordered'], to: 'rejected', by: 'cncReturner'},
 };
+
+const procurementOnlyActions = new Set(['order', 'chiefApprove', 'chiefReject', 'orderReject', 'receive']);
+const cncOnlyActions = new Set(['cncApprove', 'cncReject', 'cncComplete', 'cncProcessingReject']);
 
 function responsible(user, request, role) {
   if (role === 'applicant') return request.applicantId === user.id;
   if (role === 'buyer') return isChief(user);
+  if (role === 'cnc') return isCncManager(user);
   if (role === 'lead') return leadsTeam(user.id,request.teamId);
   if (role === 'orderReturner') return isChief(user) || leadsTeam(user.id,request.teamId) || (user.role === 'admin' && !user.personalOnly);
+  if (role === 'cncReturner') return isCncManager(user) || leadsTeam(user.id,request.teamId) || (user.role === 'admin' && !user.personalOnly);
   return myRoles(user).some(a => a.role === role);
 }
 
 function returnItem(user, id, input) {
   const parent = requestHeader(user, id);
+  const isCnc = parent.requestKind === 'cnc';
   if (!['submitted', 'approved', 'ordered'].includes(parent.state)) {
-    fail(409, '只有待组长审批、待采购审批或未下单状态的申请可以单独退回货品。');
+    fail(409, isCnc
+      ? '只有待组长批、待 CNC 负责人批或加工中的 CNC 申请可以单独退回零件。'
+      : '只有待组长审批、待采购审批或未下单状态的申请可以单独退回货品。');
   }
   const projectAdmin = user.role === 'admin' && !user.personalOnly;
   let override = false;
@@ -1625,15 +2251,15 @@ function returnItem(user, id, input) {
     if (override && parent.applicantId === user.id) fail(403, '只有本组正式任命的组长可以审核本人的申请。');
     if (override && !user.superAdmin) fail(403, '当前账号无权在此阶段单独退回此货品。');
   } else if (parent.state === 'approved') {
-    const chief = isChief(user);
-    override = !chief;
+    const handler = isCnc ? isCncManager(user) : isChief(user);
+    override = !handler;
     if (override && !user.superAdmin) fail(403, '当前账号无权在此阶段单独退回此货品。');
   } else if (parent.state === 'ordered') {
     const isLead = leadsTeam(user.id, parent.teamId);
-    const chief = isChief(user);
-    if (!chief && !isLead && !projectAdmin && !user.superAdmin) fail(403, '当前账号无权在此阶段单独退回此货品。');
-    override = !chief && !isLead;
-    if (db.prepare('SELECT 1 FROM pc_parcels WHERE request_id=? LIMIT 1').get(id) || parent.orderReference || parent.trackingNumber) {
+    const handler = isCnc ? isCncManager(user) : isChief(user);
+    if (!handler && !isLead && !projectAdmin && !user.superAdmin) fail(403, '当前账号无权在此阶段单独退回此货品。');
+    override = !handler && !isLead;
+    if (!isCnc && (db.prepare('SELECT 1 FROM pc_parcels WHERE request_id=? LIMIT 1').get(id) || parent.orderReference || parent.trackingNumber)) {
       fail(409, '仅「未下单」状态的采购单可单独退回货品；若厂家取消订单，请先移除关联包裹后再退回。');
     }
   }
@@ -1648,13 +2274,13 @@ function returnItem(user, id, input) {
   if (db.prepare('SELECT 1 FROM pc_stock_receipts WHERE item_id=? LIMIT 1').get(item.id)) {
     fail(409, '这个货品已经拍照入库，无法退回。');
   }
-  if (db.prepare("SELECT 1 FROM pc_quote_lines WHERE item_id=? AND state IN ('pending','issue') LIMIT 1").get(item.id)) {
+  if (!isCnc && db.prepare("SELECT 1 FROM pc_quote_lines WHERE item_id=? AND state IN ('pending','issue') LIMIT 1").get(item.id)) {
     fail(409, '这个货品正在铨洲报价核对中，请先在报价批次中处理或撤销送报。');
   }
   const revisionId = randomUUID(), revisionItemId = randomUUID(), at = now();
   const title = ('修订 · ' + item.name).slice(0, 200);
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,created_at,updated_at)
-    VALUES(?,?,?,?,?,'rejected',?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, '', at, at);
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,created_at,updated_at)
+    VALUES(?,?,?,?,?,'rejected',?,?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, parent.notes || '', parent.requestKind || 'procurement', at, at);
   db.prepare(`INSERT INTO pc_items(id,request_id,ordinal,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note)
     SELECT ?,?,0,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note FROM pc_items WHERE id=?`).run(revisionItemId, revisionId, item.id);
   db.prepare('INSERT INTO pc_item_images(item_id,file_id,ordinal) SELECT ?,file_id,ordinal FROM pc_item_images WHERE item_id=? ORDER BY ordinal').run(revisionItemId, item.id);
@@ -1674,7 +2300,7 @@ function returnItem(user, id, input) {
     logEvent(id, 'superseded', user, '全部货品已单独退回并由修订单替代，自动移入回收站', parent.applicantId !== user.id, at);
     parentSuperseded = true;
     reconcileSyncedPackages();
-  } else if (parent.state === 'ordered' && hasReceipts) {
+  } else if (parent.state === 'ordered' && !isCnc && hasReceipts) {
     const remainingUnstocked = db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine}
       AND NOT EXISTS (SELECT 1 FROM pc_stock_receipts s WHERE s.item_id=i.id) LIMIT 1`).get(id);
     if (!remainingUnstocked) {
@@ -1691,51 +2317,97 @@ function returnItem(user, id, input) {
 
 function withdrawRequest(user, id, input) {
   const request = requestHeader(user, id);
+  const isCnc = request.requestKind === 'cnc';
   const isOwner = request.applicantId === user.id;
   if (!isOwner && !user.superAdmin) {
-    fail(403, '只有申请人本人可以主动撤回自己的采购申请。');
+    fail(403, '只有申请人本人可以主动撤回自己的申请。');
   }
   if (['draft', 'rejected'].includes(request.state)) {
     fail(409, '当前申请已处于可编辑状态，请直接点击「编辑申请」。');
   }
   if (!['submitted', 'approved'].includes(request.state)) {
-    fail(409, '采购已确认购买，无法主动撤回；如需调整请联系采购负责人或本组组长。');
+    fail(409, isCnc
+      ? 'CNC 负责人已开始加工，无法主动撤回；如需调整请联系 CNC 负责人或本组组长。'
+      : '采购已确认购买，无法主动撤回；如需调整请联系采购负责人或本组组长。');
   }
   if (db.prepare('SELECT 1 FROM pc_stock_receipts WHERE request_id=? LIMIT 1').get(id)) {
     fail(409, '该申请已有物料入库，无法撤回。');
   }
   if (!db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine} LIMIT 1`).get(id)) {
-    fail(409, '该采购单的有效货品均已单独退回，请直接处理对应的修订单。');
+    fail(409, '该申请单的有效货品均已单独退回，请直接处理对应的修订单。');
   }
-  if (db.prepare("SELECT 1 FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id WHERE i.request_id=? AND q.state IN ('pending','issue') LIMIT 1").get(id)) {
+  if (!isCnc && db.prepare("SELECT 1 FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id WHERE i.request_id=? AND q.state IN ('pending','issue') LIMIT 1").get(id)) {
     fail(409, '该采购单有零件正在铨洲报价核对中，请先联系采购撤销报价后再撤回。');
   }
   const note = text(input.note ?? input.reason, '撤回说明', 2000);
   const at = now();
-  const affectedBatches = db.prepare(`SELECT DISTINCT batch_id FROM pc_quote_lines
-    WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).all(id).map(r => r.batch_id);
-  db.prepare(`DELETE FROM pc_quote_lines
-    WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).run(id);
-  for (const batchId of affectedBatches) {
-    if (!db.prepare('SELECT 1 FROM pc_quote_lines WHERE batch_id=? LIMIT 1').get(batchId)) {
-      db.prepare('DELETE FROM pc_quotes WHERE id=?').run(batchId);
-    }
-  }
-  const priorLabel = request.state === 'approved' ? '待采购审批' : '待组长审批';
+  clearNonReturnedQuoteLines(id);
+  const priorLabel = request.state === 'approved' ? (isCnc ? '待 CNC 负责人批' : '待采购审批') : '待组长审批';
   const eventNote = note || `在「${priorLabel}」阶段主动撤回为草稿，准备重新修改`;
   db.prepare("UPDATE pc_requests SET state='draft',updated_at=? WHERE id=?").run(at, id);
+  cancelPendingNotificationsForRequestTx(id, '申请单已主动撤回为草稿，取消本轮未送达通知。');
   reconcileSyncedPackages();
   logEvent(id, 'withdraw', user, eventNote, !isOwner, at);
   return {request: detail(user, id)};
 }
 
-function act(user, id, input) {
+function addRejectNote(user, id, input) {
   const request = requestHeader(user, id);
+  if (request.state !== 'rejected') {
+    fail(409, '只有已退回状态的申请单可以补充退回备注。');
+  }
+  if (!canAddRejectNote(user, request)) {
+    fail(403, '只有本组组长、对应负责人或管理员可以在退回单中填写备注。');
+  }
+  const note = text(input.note ?? input.reason, '退回备注', 2000, true);
+  const at = now();
+  const isDirectRole = leadsTeam(user.id, request.teamId) || (request.requestKind === 'cnc' ? isCncManager(user) : isChief(user));
+  db.prepare('UPDATE pc_requests SET updated_at=? WHERE id=?').run(at, id);
+  logEvent(id, 'reject_note', user, note, !isDirectRole, at);
+  return {request: detail(user, id)};
+}
+
+function hasActiveRequestItem(requestId) {
+  return Boolean(db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine} LIMIT 1`).get(requestId));
+}
+
+function isOrderableQuiet(requestId) {
+  const rows = db.prepare(`SELECT i.id, ql.state FROM pc_items i ${quoteJoin} WHERE i.request_id=? AND ${activeLine}`).all(requestId);
+  return rows.length > 0 && !rows.some(row => ['pending', 'issue'].includes(row.state));
+}
+
+function matchProcurementLeadAutoApprover(requestId, teamId, isCnc, applicantId) {
+  if (!hasActiveRequestItem(requestId)) return null;
+  if (isCnc ? !manualCncManagers().length : !manualChiefs().length) return null;
+  return resolveProcurementLeadAutoApprover({
+    teamId,
+    requestKind: isCnc ? 'cnc' : 'procurement',
+    applicantId,
+  });
+}
+
+function matchProcurementHandlerAutoApprover(requestId, isCnc) {
+  if (isCnc) {
+    if (!hasActiveRequestItem(requestId)) return null;
+  } else if (!isOrderableQuiet(requestId)) {
+    return null;
+  }
+  return resolveProcurementHandlerAutoApprover({
+    requestKind: isCnc ? 'cnc' : 'procurement',
+  });
+}
+
+function act(user, id, input, options = {}) {
+  const request = requestHeader(user, id);
+  const isCnc = request.requestKind === 'cnc';
   const action = input.action;
   if (action === 'returnItem') return returnItem(user, id, input);
   if (action === 'withdraw') return withdrawRequest(user, id, input);
+  if (action === 'addRejectNote') return addRejectNote(user, id, input);
   if (action === 'stock') fail(409,'请在入库管理中选择物料并提交验收照片。');
   if (typeof action !== 'string' || !Object.hasOwn(transitions, action)) fail(400, '未知采购操作。');
+  if (isCnc && procurementOnlyActions.has(action)) fail(409, 'CNC 加工单请由 CNC 负责人按 CNC 流程审批与加工。');
+  if (!isCnc && cncOnlyActions.has(action)) fail(409, '该申请不是 CNC 加工单。');
   const {from, to, by} = transitions[action];
   const override = !responsible(user, request, by);
   if (override && by === 'lead' && request.applicantId === user.id) fail(403,'只有本组正式任命的组长可以审核本人的申请。');
@@ -1745,16 +2417,22 @@ function act(user, id, input) {
     if (!teamDelegate && !legacyReceipt) fail(403,'当前账号无权对这份申请执行该操作。');
   }
   if (!from.includes(request.state)) fail(409, '申请状态已变化，请刷新后查看。');
+  let effectiveTeamId = request.teamId;
   if (action === 'submit') {
     const requested = text(input.teamId ?? request.teamId,'所属组',64);
     if (override && !user.superAdmin && requested !== request.teamId) fail(403,'代办只能提交原车组的申请。');
-    const teamId = applicantTeam(user,requested,true);
+    const teamId = applicantTeam(user,requested,true,request.requestKind || 'procurement');
     if (!reviewLeads(teamId).length)
       fail(409,'请管理员先为该组指定审核组长，再提交申请。');
     if (teamId !== request.teamId) db.prepare('UPDATE pc_requests SET team_id=? WHERE id=?').run(teamId,id);
+    effectiveTeamId = teamId;
   }
   if (action === 'approve') {
-    if (!manualChiefs().length) fail(409,'请管理员先在「负责人设置」指定采购总负责人，申请仍在组长待办中。');
+    if (isCnc) {
+      if (!manualCncManagers().length) fail(409,'请管理员先在「后台管理 → 职务管理」或「负责人设置」指定 CNC 负责人，申请仍在组长待办中。');
+    } else if (!manualChiefs().length) {
+      fail(409,'请管理员先在「负责人设置」指定采购总负责人，申请仍在组长待办中。');
+    }
     if (!db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine} LIMIT 1`).get(id)) {
       fail(409, '本单有效货品均已单独退回，无需再审批通过。');
     }
@@ -1768,14 +2446,24 @@ function act(user, id, input) {
       fail(409, '仅「未下单」状态的采购单可退回给申请人；若厂家取消订单，请先移除关联包裹后再退回。');
     }
   }
-  const rejected = action === 'reject' || action === 'chiefReject' || action === 'orderReject';
+  if (action === 'cncApprove' || action === 'cncComplete') {
+    if (!db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine} LIMIT 1`).get(id)) {
+      fail(409, '本单有效零件均已单独退回，无需继续流转。');
+    }
+  }
+  if (action === 'cncProcessingReject') {
+    if (db.prepare('SELECT 1 FROM pc_stock_receipts WHERE request_id=? LIMIT 1').get(id)) {
+      fail(409, '该 CNC 申请已有零件拍照入库，无法退回修改。');
+    }
+  }
+  const rejected = ['reject', 'chiefReject', 'orderReject', 'cncReject', 'cncProcessingReject'].includes(action);
   const note = text(input.note, rejected ? '退回原因' : '操作备注', 2000, rejected);
   const at = now();
   if (action === 'submit' && revisionSource(id)) {
     const fix = text(request.notes,'修复说明',4000,true);
     const part = detail(user,id).items[0];
     db.prepare('INSERT INTO pc_revision_history(request_id,file_id,drawing_file_id,snapshot,note,created_at) VALUES(?,?,?,?,?,?)')
-      .run(id,part.fileId,part.drawingFileId,JSON.stringify({quantity:part.quantity,category:part.category,process:part.process,material:part.material,spec:part.spec,threads:part.threads,plainHoles:part.plainHoles}),fix,at);
+      .run(id,part.fileId,part.drawingFileId,JSON.stringify({quantity:part.quantity,category:part.category,process:part.process,material:part.material,spec:part.spec,note:part.note||'',threads:part.threads,plainHoles:part.plainHoles}),fix,at);
   }
   if (action === 'order' || action === 'chiefApprove') {
     orderable(id);
@@ -1786,15 +2474,7 @@ function act(user, id, input) {
     syncRequestOrderParcel(id, user.id, { orderReference: reference, supplier, trackingNumber: tracking, trusted: true }, at);
   }
   if (action === 'orderReject') {
-    const affectedBatches = db.prepare(`SELECT DISTINCT batch_id FROM pc_quote_lines
-      WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).all(id).map(r => r.batch_id);
-    db.prepare(`DELETE FROM pc_quote_lines
-      WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?) AND state<>'returned'`).run(id);
-    for (const batchId of affectedBatches) {
-      if (!db.prepare('SELECT 1 FROM pc_quote_lines WHERE batch_id=? LIMIT 1').get(batchId)) {
-        db.prepare('DELETE FROM pc_quotes WHERE id=?').run(batchId);
-      }
-    }
+    clearNonReturnedQuoteLines(id);
     db.prepare("UPDATE pc_requests SET order_reference='',supplier='',tracking_number='' WHERE id=?").run(id);
   }
   if (action === 'receive') {
@@ -1802,7 +2482,80 @@ function act(user, id, input) {
   }
   db.prepare('UPDATE pc_requests SET state=?,updated_at=? WHERE id=?').run(to, at, id);
   reconcileSyncedPackages();
-  logEvent(id, action, user, note, override, at);
+
+  const autoLead = action === 'submit' && !options.skipAutoApprove
+    ? matchProcurementLeadAutoApprover(id, effectiveTeamId, isCnc, request.applicantId)
+    : null;
+  const autoHandler = (action === 'approve' || (action === 'submit' && autoLead)) && !options.skipAutoApprove
+    ? matchProcurementHandlerAutoApprover(id, isCnc)
+    : null;
+
+  const notifyOptions = action === 'submit' && autoLead
+    ? { skipNotify: true }
+    : action === 'approve' && autoHandler
+      ? { skipHandlerNotify: true, skipApplicantNotify: true }
+      : {};
+  const eventId = logEvent(id, action, user, note, override, at, notifyOptions);
+  if (rejected) {
+    cancelPendingNotificationsForRequestTx(id, '申请单已退回修改，取消本轮未送达通知。');
+  }
+  if (action === 'submit') {
+    if (!autoLead) {
+      notifyQueuedInTx += enqueueSubmissionNotificationsTx({
+        requestId: id,
+        submitEventId: eventId,
+        actor: user,
+        submitNote: note,
+        supersededTitle: options.supersededTitle || '',
+        at,
+      });
+    } else if (!isCnc && !autoHandler) {
+      notifyQueuedInTx += enqueueSubmissionNotificationsTx({
+        requestId: id,
+        submitEventId: eventId,
+        actor: user,
+        submitNote: note,
+        supersededTitle: options.supersededTitle || '',
+        at,
+        skipLeadOnly: true,
+      });
+    } else if (autoHandler) {
+      cancelPendingNotificationsForRequestTx(id, '申请单已通过自动审批完成流转，取消待审提醒。');
+    }
+  } else if (action === 'approve' && isCnc) {
+    if (!autoHandler) {
+      notifyQueuedInTx += enqueueCncLeadApprovedNotificationsTx({
+        requestId: id,
+        approveEventId: eventId,
+        actor: user,
+        approveNote: note,
+        at,
+      });
+    } else {
+      cancelPendingNotificationsForRequestTx(id, 'CNC 加工单已通过自动审批并开始加工，取消待审提醒。');
+    }
+  } else if ((action === 'chiefApprove' || action === 'cncApprove') && options.isAutoApprove) {
+    cancelPendingNotificationsForRequestTx(id, '申请单已通过自动审批，取消待审提醒。');
+  }
+
+  if (action === 'submit' && autoLead) {
+    const autoLeadNote = formatAutoApprovalNote(
+      autoLead.note,
+      isCnc ? '已按组长自动审批规则通过 CNC 初审' : '已按组长自动审批规则通过采购初审',
+    );
+    act(autoLead.user, id, { action: 'approve', note: autoLeadNote }, { isAutoApprove: true });
+  } else if (action === 'approve' && autoHandler) {
+    const autoHandlerNote = formatAutoApprovalNote(
+      autoHandler.note,
+      isCnc ? '已按 CNC 负责人自动审批规则通过并开始加工' : '已按采购负责人自动审批规则通过终审',
+    );
+    act(
+      autoHandler.user,
+      id,
+      { action: isCnc ? 'cncApprove' : 'chiefApprove', note: autoHandlerNote },
+      { isAutoApprove: true, skipAutoApprove: true },
+    );
+  }
   return {request: detail(user, id)};
 }
 
@@ -1819,15 +2572,62 @@ function inventory(params) {
     WHERE ${filter} AND ($q='' OR instr(lower(name),lower($q)) OR ${specOrLocation})
     ORDER BY name,spec,location,unit,id`).all(bindings);
   const receipts = db.prepare(`SELECT * FROM (
-    SELECT s.id,s.request_id AS requestId,r.title AS requestTitle,t.name AS teamName,
-      s.kind,${categorySql('i')} AS category,s.item_name AS itemName,s.spec,s.unit,
+    SELECT s.id,s.request_id AS requestId,r.title AS requestTitle,r.notes AS requestNotes,t.name AS teamName,
+      s.kind,${categorySql('i')} AS category,s.item_name AS itemName,s.spec,i.note,s.unit,
       s.quantity,s.location,s.actor_name AS actorName,s.created_at AS createdAt,s.feishu_status AS feishuStatus
     FROM pc_stock_receipts s JOIN pc_items i ON i.id=s.item_id
     JOIN pc_requests r ON r.id=s.request_id JOIN pc_teams t ON t.id=r.team_id)
     WHERE ${filter} AND ($q='' OR instr(lower(itemName),lower($q)) OR instr(lower(requestId),lower($q))
-      OR instr(lower(actorName),lower($q)) OR instr(lower(teamName),lower($q)) OR ${specOrLocation})
+      OR instr(lower(actorName),lower($q)) OR instr(lower(teamName),lower($q))
+      OR instr(lower(note),lower($q)) OR instr(lower(requestNotes),lower($q)) OR ${specOrLocation})
     ORDER BY createdAt DESC,id DESC`).all(bindings);
   return {items, receipts};
+}
+
+function matchInventoryForProcurement(input) {
+  if (!Array.isArray(input.items)) fail(400, '请提供待配对的采购物料列表。');
+  if (input.items.length > 1000) fail(400, '单次最多配对 1000 条物料。');
+  const excludeRequestId = typeof input.excludeRequestId === 'string' ? input.excludeRequestId.trim().slice(0, 80) : '';
+  const queryItems = input.items.map((raw, idx) => {
+    const it = raw && typeof raw === 'object' ? raw : {};
+    return {
+      key: typeof it.key === 'string' && it.key ? it.key.slice(0, 120) : String(idx),
+      name: String(it.name ?? '').slice(0, 240),
+      spec: String(it.spec ?? '').slice(0, 600),
+      category: String(it.category ?? '').slice(0, 60),
+      material: String(it.material ?? '').slice(0, 200),
+      unit: String(it.unit ?? '').slice(0, 40),
+      lcscCode: String(it.lcscCode ?? it.meta?.lcscCode ?? '').slice(0, 40),
+      package: String(it.package ?? it.meta?.package ?? '').slice(0, 80),
+    };
+  });
+  if (!queryItems.length) return { results: [], matchedCount: 0, exactCount: 0 };
+
+  const stockRows = db.prepare(`
+    SELECT id, kind, category, name, spec, unit, quantity, location, updated_at AS updatedAt
+    FROM pc_inventory
+    WHERE quantity > 0
+    ORDER BY quantity DESC, updated_at DESC
+  `).all();
+
+  const transitRows = db.prepare(`
+    SELECT i.id, i.request_id AS requestId, i.kind, i.name, i.spec, i.material, i.unit, i.quantity,
+      r.title AS requestTitle, r.state, t.name AS teamName,
+      COALESCE(NULLIF(u.display_name, ''), u.username) AS applicantName
+    FROM pc_items i
+    JOIN pc_requests r ON r.id = i.request_id
+    JOIN pc_teams t ON t.id = r.team_id
+    JOIN users u ON u.id = r.applicant_id
+    WHERE r.trashed_at IS NULL
+      AND r.state IN ('approved', 'ordered', 'received')
+      AND ${activeLine}
+      AND NOT EXISTS (SELECT 1 FROM pc_stock_receipts s WHERE s.item_id = i.id)
+      AND ($excludeId = '' OR r.id <> $excludeId)
+    ORDER BY r.updated_at DESC, i.ordinal ASC
+    LIMIT 1500
+  `).all({ $excludeId: excludeRequestId });
+
+  return matchInventoryBatch(queryItems, stockRows, transitRows);
 }
 const maxImageDimension = 16384;
 
@@ -2270,13 +3070,13 @@ async function exportItems(req, res, user) {
   const ids = [...new Set(input.itemIds.map(id => text(id,'明细 ID',64,true)))];
   const bindings = scope(user);
   ids.forEach((id,index) => { bindings['$item' + index] = id; });
-  const rows = db.prepare('SELECT i.*,r.title,r.created_at,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ' + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
+  const rows = db.prepare(`SELECT i.*,(${activeLine}) AS isActive,r.title,r.notes AS requestNotes,r.created_at,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
   if (rows.length !== ids.length) fail(404,'部分明细不存在或无权导出，请刷新列表。');
   const itemImagesMap = loadItemImagesMap(rows.map(r => r.id));
   const reqImagesMap = loadRequestImagesMap([...new Set(rows.map(r => r.request_id))]);
   const inboundAt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'}) : '';
-  const columns = ['日期','提交人','申请批次','采购类别','厂商/渠道','物料名称','规格','单件备注','数量','单位','预算单价（元）','购买链接','材料','入库人','入库时间','库位'];
-  const csv = '\uFEFF' + [columns, ...rows.map(row => [new Date(row.created_at).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),row.applicantName,row.title,itemCategory(row),row.vendor || '',row.name,row.spec,row.note || '',row.quantity,row.unit,(row.unit_price_cents / 100).toFixed(2),row.url,row.material,row.receivedBy || '',inboundAt(row.receivedAt),row.stockLocation || ''])].map(row => row.map(csvValue).join(',')).join('\r\n');
+  const columns = ['日期','提交人','申请批次','明细状态','采购类别','厂商/渠道','物料名称','规格','单件备注','数量','单位','预算单价（元）','购买链接','材料','入库人','入库时间','库位','申请说明'];
+  const csv = '\uFEFF' + [columns, ...rows.map(row => [new Date(row.created_at).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),row.applicantName,row.title,row.isActive ? '有效' : '已退回',itemCategory(row),row.vendor || '',row.name,row.spec,row.note || '',row.quantity,row.unit,(row.unit_price_cents / 100).toFixed(2),row.url,row.material,row.receivedBy || '',inboundAt(row.receivedAt),row.stockLocation || '',row.requestNotes || ''])].map(row => row.map(csvValue).join(',')).join('\r\n');
   const zip = new ZipFile();
   zip.addBuffer(Buffer.from(csv,'utf8'),'BOM.csv');
   const segment = value => (String(value).replace(/[\\/<>:"|?*\x00-\x1f]/g,'_').replace(/^\.+$/,'_').slice(0,100) || '未命名');
@@ -2308,34 +3108,47 @@ async function exportItems(req, res, user) {
     const folder = [reqFolder,segment(itemCategory(row)),String(row.ordinal + 1).padStart(3,'0') + '_' + segment(row.name)].join('/');
     for (const id of [row.file_id,row.drawing_file_id,row.archive_file_id].filter(Boolean)) {
       const file = db.prepare('SELECT name FROM pc_files WHERE id=?').get(id);
-      if (file) zip.addFile(join(fileDirectory,id),uniqueZipPath(folder, file.name));
+      const diskPath = join(fileDirectory,id);
+      if (file && existsSync(diskPath)) zip.addFile(diskPath,uniqueZipPath(folder, file.name));
     }
     for (const img of (itemImagesMap.get(row.id) || [])) {
-      zip.addFile(join(fileDirectory,img.id),uniqueZipPath(folder, img.name));
+      const diskPath = join(fileDirectory,img.id);
+      if (existsSync(diskPath)) zip.addFile(diskPath,uniqueZipPath(folder, img.name));
     }
     if (!addedReqDirs.has(row.request_id)) {
       addedReqDirs.add(row.request_id);
       for (const img of (reqImagesMap.get(row.request_id) || [])) {
-        zip.addFile(join(fileDirectory,img.id),uniqueZipPath(reqFolder + '/采购单附图', img.name));
+        const diskPath = join(fileDirectory,img.id);
+        if (existsSync(diskPath)) zip.addFile(diskPath,uniqueZipPath(reqFolder + '/采购单附图', img.name));
       }
     }
   }
   return sendZip(res,zip,'gitpolar-procurement.zip');
 }
 async function sendZip(res,zip,filename) {
-  res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="${filename}"`,'Cache-Control':'private, no-store'});
+  res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':contentDisposition('attachment',filename,'procurement.zip'),'Cache-Control':'private, no-store'});
+  zip.outputStream.on('error',() => {});
   zip.on('error',error => zip.outputStream.destroy(error));
-  zip.end();
-  await pipeline(zip.outputStream,res);
+  const abort = () => zip.outputStream.destroy();
+  res.once('close',abort);
+  try {
+    zip.end();
+    await pipeline(zip.outputStream,res);
+  } finally {
+    res.off('close',abort);
+    abort();
+  }
 }
 function quotePackage(res,batch) {
-  const activeLines = batch.lines.filter(line => line.state !== 'cancelled' && !line.requestTrashedAt);
+  const activeLines = batch.lines.filter(line => !['cancelled', 'returned'].includes(line.state) && !line.requestTrashedAt && !line.itemReturned);
   if (!activeLines.length) fail(409, '该报价批次中已无有效的未撤销零件可打包。');
   const zip=new ZipFile();
-  const table=[['送报文件','零件','类别','数量','材料','加工要求','攻丝孔位与螺纹规格','不攻丝孔位','单件备注']];
+  const table=[['送报文件','零件','类别','数量','材料','加工要求','攻丝孔位与螺纹规格','不攻丝孔位','单件备注','申请说明']];
   for(const row of activeLines) {
-    zip.addFile(join(fileDirectory,row.fileId),'STEP/'+row.deliveryName);
-    table.push([row.deliveryName,row.name,row.process,row.quantity,row.material,row.spec,JSON.stringify(row.threads),JSON.stringify(row.plainHoles),row.note || '']);
+    const diskPath = join(fileDirectory,row.fileId);
+    if (!existsSync(diskPath)) fail(409, `零件「${row.name}」的 STEP 文件缺失，请重新上传后再打包。`);
+    zip.addFile(diskPath,'STEP/'+row.deliveryName);
+    table.push([row.deliveryName,row.name,row.process,row.quantity,row.material,row.spec,JSON.stringify(row.threads),JSON.stringify(row.plainHoles),row.note || '',row.requestNotes || '']);
   }
   zip.addBuffer(Buffer.from('\uFEFF'+table.map(row=>row.map(csvValue).join(',')).join('\r\n')),'BOM.csv');
   return sendZip(res,zip,'gitpolar-quanzhou-'+batch.id+'.zip');
@@ -2421,7 +3234,21 @@ export async function procurementApi(req, res, pathname, params, changed) {
   if (route === '/reports/export' && req.method === 'GET') return exportReport(res,user,params);
   if (route === '/imports' && req.method === 'POST') return json(res,await importTable(req,params,user),201);
   if (route === '/export' && req.method === 'POST') return exportItems(req,res,user);
+  if (route === '/notifications/status' && req.method === 'GET') {
+    if (!canViewNotificationStatus(user)) {
+      fail(403, '仅组长、采购负责人、CNC 负责人、库管或管理员可查看飞书通知状态。');
+    }
+    return read(() => getProcurementNotificationStatus());
+  }
+  if (route === '/notifications/retry' && req.method === 'POST') {
+    const actor = account(req);
+    if (!canManageDuties(actor) && !isChief(actor) && !isCncManager(actor) && !canManageWarehouse(actor)) {
+      fail(403, '仅采购负责人、CNC 负责人、库管或管理员可手动重试飞书通知。');
+    }
+    return json(res, await retryProcurementNotifications());
+  }
   if (route === '/meta' && req.method === 'GET') return read(() => meta(user));
+  if (route === '/approver-overrides' && req.method === 'POST') return write(mutateProcurementApproverOverride);
   if (route === '/teams' && req.method === 'POST') return write(createTeam, 201);
   if (route === '/chief' && req.method === 'PUT') return write(setChief);
   if (route === '/chiefs' && req.method === 'POST') return write(addChief, 201);
@@ -2462,5 +3289,81 @@ export async function procurementApi(req, res, pathname, params, changed) {
     if (user.personalOnly && !canManageWarehouse(user)) fail(403,'此账号可访问采购申请。');
     return read(() => inventory(params));
   }
+  if (route === '/inventory/match' && req.method === 'POST') {
+    const input = object(await body(req, 2 * 1024 * 1024), '库存配对请求');
+    return read(() => matchInventoryForProcurement(input));
+  }
   fail(404, '找不到采购接口。');
 }
+
+function applyPendingProcurementLead(approver, scopeId, customNote, isCnc) {
+  const kind = isCnc ? 'cnc' : 'procurement';
+  return transaction(() => {
+    const rows = scopeId === '*'
+      ? db.prepare("SELECT id, team_id AS teamId, applicant_id AS applicantId FROM pc_requests WHERE trashed_at IS NULL AND request_kind=? AND state='submitted' ORDER BY created_at ASC, id ASC").all(kind)
+      : db.prepare("SELECT id, team_id AS teamId, applicant_id AS applicantId FROM pc_requests WHERE trashed_at IS NULL AND request_kind=? AND state='submitted' AND team_id=? ORDER BY created_at ASC, id ASC").all(kind, scopeId);
+    let approvedCount = 0;
+    let skippedCount = 0;
+    const autoNote = formatAutoApprovalNote(
+      customNote,
+      isCnc ? '已按组长自动审批规则通过 CNC 初审' : '已按组长自动审批规则通过采购初审',
+    );
+    for (const row of rows) {
+      const isLead = leadsTeam(approver.id, row.teamId);
+      const isOverride = !isLead;
+      if (isOverride && (!approver.superAdmin || row.applicantId === approver.id)) {
+        skippedCount++;
+        continue;
+      }
+      if (!hasActiveRequestItem(row.id) || (isCnc ? !manualCncManagers().length : !manualChiefs().length)) {
+        skippedCount++;
+        continue;
+      }
+      act(approver, row.id, { action: 'approve', note: autoNote }, { isAutoApprove: true });
+      approvedCount++;
+    }
+    return { approvedCount, skippedCount };
+  }, true);
+}
+
+function applyPendingProcurementHandler(approver, customNote, isCnc) {
+  const kind = isCnc ? 'cnc' : 'procurement';
+  return transaction(() => {
+    const isFormal = isCnc ? isCncManager(approver) : isChief(approver);
+    if (!isFormal && !approver.superAdmin) return { approvedCount: 0, skippedCount: 0 };
+    const rows = db.prepare("SELECT id FROM pc_requests WHERE trashed_at IS NULL AND request_kind=? AND state='approved' ORDER BY created_at ASC, id ASC").all(kind);
+    let approvedCount = 0;
+    let skippedCount = 0;
+    const autoNote = formatAutoApprovalNote(
+      customNote,
+      isCnc ? '已按 CNC 负责人自动审批规则通过并开始加工' : '已按采购负责人自动审批规则通过终审',
+    );
+    for (const row of rows) {
+      if (isCnc ? !hasActiveRequestItem(row.id) : !isOrderableQuiet(row.id)) {
+        skippedCount++;
+        continue;
+      }
+      act(
+        approver,
+        row.id,
+        { action: isCnc ? 'cncApprove' : 'chiefApprove', note: autoNote },
+        { isAutoApprove: true, skipAutoApprove: true },
+      );
+      approvedCount++;
+    }
+    return { approvedCount, skippedCount };
+  }, true);
+}
+
+registerAutoApprovalHandler('procurement_lead', {
+  applyPending: (approver, scopeId, note) => applyPendingProcurementLead(approver, scopeId, note, false),
+});
+registerAutoApprovalHandler('cnc_lead', {
+  applyPending: (approver, scopeId, note) => applyPendingProcurementLead(approver, scopeId, note, true),
+});
+registerAutoApprovalHandler('procurement_chief', {
+  applyPending: (approver, _scopeId, note) => applyPendingProcurementHandler(approver, note, false),
+});
+registerAutoApprovalHandler('cnc_manager', {
+  applyPending: (approver, _scopeId, note) => applyPendingProcurementHandler(approver, note, true),
+});

@@ -223,15 +223,17 @@ function kick() {
             result =
               row.workflow === builtin[1] ? await scan(repo, row) : await shellWorkflow(repo, row);
         } catch (e) {
-          result = { state: 'failure', log: e.message };
+          result = { state: 'failure', log: String(e?.message || e || 'CI 执行失败') };
         }
         db.prepare('UPDATE ci_runs SET state=?,log=? WHERE id=?').run(
           result.state,
-          result.log.slice(-65536),
+          String(result.log || '').slice(-65536),
           row.id,
         );
         broadcast(row.name);
       }
+    } catch (err) {
+      console.error('CI 后台任务异常:', err?.message || err);
     } finally {
       working = false;
     }

@@ -10,6 +10,12 @@ import { avatarRoot } from './config.mjs';
 import { db, getUser } from './store.mjs';
 import { authenticate, requireOrigin, body, json, fail } from './auth.mjs';
 import { repoPath } from './git.mjs';
+import {
+  applyPendingAutoApprovals,
+  getAutoApprovalSummarySync,
+  getMyAutoApprovals,
+  updateMyAutoApprovals,
+} from './auto-approval.mjs';
 
 db.exec(`CREATE TABLE IF NOT EXISTS profile_avatars(user_id INTEGER PRIMARY KEY REFERENCES users(id),bytes BLOB NOT NULL,version TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ui_preferences (
@@ -164,6 +170,19 @@ export async function interfaceApi(req, res, path, params) {
     }
     return json(res,{ok:true});
   }
+  if (path === '/api/me/auto-approvals') {
+    const user = viewer(req, req.method !== 'GET');
+    if (req.method === 'GET') return json(res, await getMyAutoApprovals(user));
+    if (req.method === 'PUT' || req.method === 'PATCH') {
+      return json(res, await updateMyAutoApprovals(user, await body(req)));
+    }
+    fail(405, '不支持此自动审批配置操作。');
+  }
+  if (path === '/api/me/auto-approvals/apply-pending') {
+    if (req.method !== 'POST') fail(405, '请使用 POST 执行现有待办自动审批。');
+    const user = viewer(req, true);
+    return json(res, await applyPendingAutoApprovals(user, await body(req)));
+  }
   if (path === '/api/me/appearance') {
     const user = viewer(req, req.method !== 'GET');
     if (req.method === 'GET')
@@ -302,6 +321,8 @@ export async function interfaceApi(req, res, path, params) {
   const packages=current.personalOnly?[]:db.prepare("SELECT p.name,p.version,r.name repo FROM repo_packages p JOIN repos r ON r.id=p.repo_id WHERE p.publisher=? AND r.status='ready' ORDER BY p.id DESC").all(user.id);
   const days = {};
   for (const event of activity) days[event.date] = (days[event.date] || 0) + 1;
+  const own = current.id === user.id;
+  const autoApprovalSummary = own ? getAutoApprovalSummarySync(current) : null;
   return json(res, {
     username: user.username,
     name: row.name,
@@ -311,7 +332,8 @@ export async function interfaceApi(req, res, path, params) {
     location: p.location,
     website: p.website,
     createdAt: row.created_at,
-    own: current.id === user.id,
+    own,
+    ...(own ? { canManageAutoApproval: autoApprovalSummary.hasPermissions, autoApprovalSummary } : {}),
     pins: JSON.parse(p.pins).filter((n) => repositories.some((r) => r.name === n)),
     repositories: repositories.filter((r) => r.creator_id === user.id).map((r) => r.name),
     starred,

@@ -8,6 +8,8 @@
     reopen: '重新打开', close: '关闭了请求', merge: '合并了请求',
     resolve: '提交了冲突解决结果', approve: '评审通过', changes: '要求修改',
     'updated metadata': '更新了标签或负责人',
+    completion: '更新了完成情况',
+    todo: '待处理', in_progress: '处理中', done: '已完成', deferred: '暂不处理',
     watching: '我关注的仓库', participating: '我参与的讨论', mention: '有人提及我',
     draft: '草稿', issues: '问题', pulls: '合并请求',
     Todo: '待处理', 'In progress': '进行中', Done: '已完成',

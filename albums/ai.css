@@ -2,7 +2,7 @@
 .ai-panel[hidden], .ai-panel [hidden] { display:none; }
 .ai-modes { display:inline-flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
 .ai-modes button { border:0; padding:4px 9px; background:var(--card); color:var(--sub); font:inherit; cursor:pointer; }
-.ai-modes button[aria-pressed="true"] { color:var(--accent); background:var(--tint); font-weight:600; }
+.ai-modes button[aria-pressed="true"] { color:var(--al-accent); background:var(--tint); font-weight:600; }
 .ai-progress { color:var(--sub); font-size:12px; }
 .ai-people-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(105px,1fr)); gap:16px; padding:8px; }
 .ai-people-grid > .empty { grid-column:1/-1; }
@@ -11,10 +11,10 @@
 .ai-person-card small { color:var(--muted); }
 .ai-portrait { display:block; width:min(90px,100%); aspect-ratio:1; border-radius:50%; overflow:hidden; position:relative; background:var(--hover); }
 .ai-portrait img { position:absolute; width:100%; height:100%; max-width:none; object-fit:cover; }
-.ai-person-card:hover strong, .ai-panel a { color:var(--accent); }
+.ai-person-card:hover strong, .ai-panel a { color:var(--al-accent); }
 .ai-photo summary,.ai-panel summary { cursor:pointer; font-weight:600; }
 .ai-photo-body h4 { margin:10px 0 4px; }
 .ai-transcript { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; margin:0; }
-.ai-photo-body .chip { text-decoration:none; color:var(--accent); }
+.ai-photo-body .chip { text-decoration:none; color:var(--al-accent); }
 #ai-name-form { display:flex; gap:5px; flex-wrap:wrap; margin-top:4px; }
-#ai-name { min-width:0; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:6px; }
+#ai-name { min-width:0; min-height:30px; padding:5px 9px; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:6px; }

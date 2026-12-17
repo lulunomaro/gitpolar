@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/ui/motion.css">
   <link rel="stylesheet" href="/ui/github.css">
   <link rel="stylesheet" href="/ui/collaboration.css">
-  <script type="module" src="/ui/shell.js"></script>
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
 </head>
 <body data-ui-page="root">
   <a class="skip-link" href="#view">跳到正文</a>
@@ -52,9 +52,10 @@
         <span class="header-divider"></span>
         <button type="button" class="button icon-button subtle copilot-button" data-action="copilot" title="Copilot" aria-label="Copilot"><span data-icon="copilot"></span></button>
         <button type="button" class="button create-trigger subtle" data-action="new-repo" title="新建" aria-label="新建仓库"><span data-icon="plus"></span><span data-icon="chevron-down" data-size="12"></span></button>
+        <a class="button icon-button subtle global-shortcut" href="/tasks/" title="任务" aria-label="任务"><span data-icon="tasklist"></span></a>
         <a class="button icon-button subtle global-shortcut" href="/issues/" title="Issue" aria-label="Issue"><span data-icon="issue-opened"></span></a>
         <a class="button icon-button subtle global-shortcut" href="#/pulls" title="合并请求" aria-label="我的合并请求"><span data-icon="git-pull-request"></span></a>
-        <button type="button" class="button icon-button subtle" data-action="notifications" title="通知" aria-label="通知"><span data-icon="inbox"></span><span class="notification-dot"></span></button>
+        <button type="button" class="button icon-button subtle" data-action="notifications" title="通知" aria-label="通知"><span data-icon="inbox"></span><span class="notification-dot" hidden></span></button>
         <div id="account"><button type="button" class="account-trigger" data-action="account" aria-label="打开用户菜单"><span id="account-avatar"></span></button></div>
       </div>
     </div>

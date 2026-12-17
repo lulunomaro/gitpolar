@@ -43,16 +43,26 @@ db.exec(`
 export function ensureColumn(table, column, definition) {
   const exists = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column);
   if (exists()) return;
+  if (db.isTransaction) {
+    if (!exists()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    return;
+  }
   db.exec('BEGIN IMMEDIATE');
   try {
     if (!exists()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  } catch (error) {
+    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
+    throw error;
+  }
 }
 ensureColumn('users', 'club_office', "TEXT NOT NULL DEFAULT '' CHECK(club_office IN ('','项管','社长','副社长'))");
 ensureColumn('sessions', 'provider', "TEXT NOT NULL DEFAULT 'local'");
 ensureColumn('repos', 'kind', "TEXT NOT NULL DEFAULT 'files'");
 ensureColumn('repos', 'group_name', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('issues', 'completion', "TEXT NOT NULL DEFAULT 'todo' CHECK(completion IN ('todo','in_progress','done','deferred'))");
+ensureColumn('issues', 'completed_at', 'TEXT');
+ensureColumn('issues', 'completed_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 export const now = () => new Date().toISOString();
 db.exec(`CREATE TABLE IF NOT EXISTS site_permission_setup (
     id INTEGER PRIMARY KEY CHECK(id=1), user_id INTEGER NOT NULL REFERENCES users(id)

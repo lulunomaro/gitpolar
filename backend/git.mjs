@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile, unlink, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve, join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { db, getUser, now } from './store.mjs';
 import { repoRoot, dataRoot, namespace, dbPath, lfsRoot } from './config.mjs';
-import { fail } from './auth.mjs';
+import { contentDisposition, fail } from './auth.mjs';
 import { albumRefError } from './album-policy.mjs';
 import { resolveCreateRepoGroup } from './repo-groups.mjs';
 
@@ -298,41 +299,65 @@ export async function commitFiles(repo,user,branch,files,message,expectedHead,pr
   }finally{await unlink(temp).catch(()=>{});await unlink(temp+'.lock').catch(()=>{});}
 }
 export async function smartHttp(req,res,repo,user,pathname,query,onPush) {
-  const env={...process.env,GIT_PROJECT_ROOT:repoRoot.replaceAll('\\','/'),GIT_HTTP_EXPORT_ALL:'1',PATH_INFO:pathname,REQUEST_METHOD:req.method,QUERY_STRING:query,CONTENT_TYPE:req.headers['content-type']||'',CONTENT_LENGTH:req.headers['content-length']||'',REMOTE_USER:user.username,REMOTE_ADDR:req.socket.remoteAddress||'',AUTH_TYPE:'Basic',SERVER_PROTOCOL:'HTTP/1.1',HTTP_GIT_PROTOCOL:req.headers['git-protocol']||'',GITPOLAR_NODE:process.execPath.replaceAll('\\','/'),GITPOLAR_DB_PATH:dbPath,GITPOLAR_LFS_ROOT:lfsRoot,GITPOLAR_REPO_ID:repo.id,GITPOLAR_USER_ID:String(user.id)};
+  const isReceivePost = req.method === 'POST' && pathname.endsWith('/git-receive-pack');
+  const pushRefsFile = isReceivePost ? join(tmpdir(), `gitpolar-push-${randomUUID()}.json`) : '';
+  const env={...process.env,GIT_PROJECT_ROOT:repoRoot.replaceAll('\\','/'),GIT_HTTP_EXPORT_ALL:'1',PATH_INFO:pathname,REQUEST_METHOD:req.method,QUERY_STRING:query,CONTENT_TYPE:req.headers['content-type']||'',CONTENT_LENGTH:req.headers['content-length']||'',REMOTE_USER:user.username,REMOTE_ADDR:req.socket.remoteAddress||'',AUTH_TYPE:'Basic',SERVER_PROTOCOL:'HTTP/1.1',HTTP_GIT_PROTOCOL:req.headers['git-protocol']||'',GITPOLAR_NODE:process.execPath.replaceAll('\\','/'),GITPOLAR_DB_PATH:dbPath,GITPOLAR_LFS_ROOT:lfsRoot,GITPOLAR_REPO_ID:repo.id,GITPOLAR_USER_ID:String(user.id),...(pushRefsFile?{GITPOLAR_PUSH_REFS_FILE:pushRefsFile}:{})};
   const child=spawn('git',['http-backend'],{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
   let errors='',headers=Buffer.alloc(0),sent=false;
+  const drainAbort = new AbortController();
+  const onClose = () => { drainAbort.abort(); if (!res.writableEnded) child.kill(); };
   child.stderr.on('data',chunk=>errors=(errors+chunk).slice(-8192));
   child.stdin.on('error',()=>{});
-  req.on('aborted',()=>child.kill());
-  res.on('close',()=>{if(!res.writableEnded)child.kill();});
+  req.on('aborted',()=>{drainAbort.abort();child.kill();});
+  res.on('close',onClose);
   req.pipe(child.stdin);
+  const waitDrain = async () => {
+    if (res.destroyed || res.writableEnded) return false;
+    try { await once(res,'drain',{signal:drainAbort.signal}); return !res.destroyed; }
+    catch { return false; }
+  };
   const closed=once(child,'close');
-  for await(const chunk of child.stdout) {
-    if(!sent) {
-      headers=Buffer.concat([headers,chunk]);
-      let index=headers.indexOf('\r\n\r\n'),skip=4;
-      if(index<0){index=headers.indexOf('\n\n');skip=2;}
-      if(index<0){if(headers.length>65536)throw new Error('Git CGI 响应无效。');continue;}
-      let statusCode=200;
-      for(const line of headers.subarray(0,index).toString().split(/\r?\n/)) {
-        const colon=line.indexOf(':');if(colon<0)continue;
-        const key=line.slice(0,colon),value=line.slice(colon+1).trim();
-        if(key.toLowerCase()==='status')statusCode=Number(value.split(' ')[0]);else res.setHeader(key,value);
+  try {
+    for await(const chunk of child.stdout) {
+      if(!sent) {
+        headers=Buffer.concat([headers,chunk]);
+        let index=headers.indexOf('\r\n\r\n'),skip=4;
+        if(index<0){index=headers.indexOf('\n\n');skip=2;}
+        if(index<0){if(headers.length>65536)throw new Error('Git CGI 响应无效。');continue;}
+        let statusCode=200;
+        for(const line of headers.subarray(0,index).toString().split(/\r?\n/)) {
+          const colon=line.indexOf(':');if(colon<0)continue;
+          const key=line.slice(0,colon),value=line.slice(colon+1).trim();
+          if(key.toLowerCase()==='status')statusCode=Number(value.split(' ')[0]);else res.setHeader(key,value);
+        }
+        res.writeHead(statusCode);sent=true;
+        const rest=headers.subarray(index+skip);if(rest.length&&!res.write(rest)&&!(await waitDrain()))break;
+        headers=null;
+      } else if(!res.write(chunk)&&!(await waitDrain()))break;
+    }
+    const [code]=await closed;
+    if(!sent)throw new Error(errors||'Git CGI 进程未返回响应。');
+    if(!res.destroyed && !res.writableEnded) res.end();
+    if(code===0 && pathname.endsWith('/git-receive-pack')) {
+      let pushedRefs = null;
+      if (pushRefsFile) {
+        try {
+          pushedRefs = JSON.parse(await readFile(pushRefsFile, 'utf8'));
+        } catch {
+          pushedRefs = [];
+        }
       }
-      res.writeHead(statusCode);sent=true;
-      const rest=headers.subarray(index+skip);if(rest.length&&!res.write(rest))await once(res,'drain');
-      headers=null;
-    } else if(!res.write(chunk))await once(res,'drain');
+      onPush(repo.name, pushedRefs);
+    }
+  } finally {
+    res.off('close',onClose);
+    if (pushRefsFile) await unlink(pushRefsFile).catch(() => {});
   }
-  const [code]=await closed;
-  if(!sent)throw new Error(errors||'Git CGI 进程未返回响应。');
-  res.end();
-  if(code===0 && pathname.endsWith('/git-receive-pack'))onPush(repo.name);
 }
 export function streamGit(repo,args,res,type,filename) {
   const child=spawn('git',['-C',repoPath(repo.name),'--git-dir=.',...args],{windowsHide:true,stdio:['ignore','pipe','pipe']});
   res.setHeader('Content-Type',type);
-  if(filename) res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  if(filename) res.setHeader('Content-Disposition',contentDisposition('attachment',filename));
   child.stdout.pipe(res);
   child.stderr.resume();
   child.on('error',()=>res.destroy());

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>协作文档 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/collab-docs/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/collab-docs/app.js"></script>
+</head>
+<body data-ui-page="collab-docs">
+  <a class="cd-skip" href="#collab-docs-app">跳到协作文档内容</a>
+  <main class="cd-main" id="collab-docs-app" tabindex="-1">
+    <p class="cd-loading" role="status">正在加载协作文档与经验知识库…</p>
+  </main>
+  <dialog id="cd-dialog" class="cd-dialog" aria-labelledby="cd-dialog-title"></dialog>
+  <dialog id="cd-lightbox" class="cd-lightbox" aria-label="图片预览"></dialog>
+  <div id="cd-toast" class="cd-toast" role="status" hidden></div>
+</body>
+</html>

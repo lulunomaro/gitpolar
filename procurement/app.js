@@ -1,11 +1,17 @@
 import { categories, itemCategory } from './categories.js';
 import {
-  buildDisciplineItem, defaultRequestTitle, disciplines, formatItemMetaSummary, implicitSubmitGuard,
-  mechanicalProcesses, mechanicalTolerances, mechanicalVendors,
-  renderDisciplineForm, renderDisciplineHeader, resolveEditTarget, workflowBanner
+  VENDOR_BATCH_SHARED_KEYS, buildDisciplineItem, buildVendorBatchItems, defaultRequestTitle, disciplines,
+  extractFormMatchQuery, formatItemMetaSummary, implicitSubmitGuard, installProcurementCombos, isVendorBatchRowEmpty,
+  mechanicalProcesses, mechanicalTolerances, mechanicalVendors, renderComboInput, renderDisciplineForm,
+  renderDisciplineHeader, renderScrewGradePill, renderVendorBatchRowHtml, resolveEditTarget, supportsVendorBatch,
+  workflowBanner
 } from './disciplines.js';
 import {
-  hydrateStepThumbnails, inferPartClues, renderBatchItemsDigest, renderBatchProgressCell,
+  GRADE_129_COMMA_GLOBAL_RE, fixScrewGradeTo129, formatScrewConfirmText, inspectScrewGrade, parseVendorBatchLines,
+  summarizeScrewGrades
+} from './screw-grade.js';
+import {
+  hydrateStepThumbnails, inferPartClues, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
   renderBatchThumb, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderVisualThumb
 } from './progress.js';
 import {
@@ -16,18 +22,22 @@ import { canManageLogistics, parseSmsClientPreview, renderCainiaoMcpPage, render
 import { renderProgressOverviewPage } from './flow-board.js';
 import { createQuoteView, quoteLabel } from './quotes.js';
 import { createWorkbench } from './workbench.js';
-import { mountCainiaoManagers, mountChiefEditors, mountTeamLeaders } from './leader-editor.js';
+import { mountCainiaoManagers, mountChiefEditors, mountCncEditors, mountTeamLeaders } from './leader-editor.js';
 import { cartStorageKey, mountProcurementTabs, procurementIcon as icon, readStoredCart } from './navigation.js';
+import { isDialogBackdropClick, markDialogOpened, trackDialogBackdropPointer } from '/ui/navigation.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 const base = '/api/procurement';
 const $ = (selector, parent = document) => parent.querySelector(selector);
 const view = $('#view');
 const dialog = $('#preview-dialog');
+trackDialogBackdropPointer(dialog);
 const navigation = mountProcurementTabs($('#tabs'));
 const labels = { draft: '草稿', submitted: '待组长审批', approved: '待采购审批', rejected: '已退回', ordered: '待入库', received: '待入库', stocked: '已入库' };
+const cncLabels = { draft: '发起采购（草稿）', submitted: '待组长批', approved: '待CNC负责人批', rejected: '已退回', ordered: '加工中', received: '待入库', stocked: '已入库' };
 const roles = { member: '组员', lead: '审核组长', storekeeper: '库管' };
 const colors = { submitted: 'amber', approved: 'green', rejected: 'red', ordered: 'blue', received: 'blue', stocked: 'green' };
-const actionLabels = { create: '创建草稿', update: '修改申请', submit: '提交组长审批', withdraw: '主动撤回修改', approve: '组长审批通过', reject: '退回修改', chiefApprove: '采购审批通过', chiefReject: '采购退回', orderReject: '未下单退回', item_return: '单件退回', order: '登记下单', receive: '确认到货', parcel_add: '登记订单包裹', parcel_update: '更新物流与取件码', parcel_remove: '移除包裹', stockItem: '拍照入库', stock: '整单已入库', trash: '撤销移入回收站', superseded: '被新单顶掉', restore: '从回收站恢复' };
+const cncColors = { submitted: 'amber', approved: 'amber', rejected: 'red', ordered: 'blue', received: 'green', stocked: 'green' };
+const actionLabels = { create: '创建草稿', update: '修改申请', submit: '提交组长审批', withdraw: '主动撤回修改', approve: '组长审批通过', reject: '退回修改', chiefApprove: '采购审批通过', chiefReject: '采购退回', orderReject: '未下单退回', cncApprove: 'CNC负责人批通过（开始加工）', cncReject: 'CNC负责人退回', cncComplete: 'CNC加工完成（转入待入库）', cncProcessingReject: 'CNC加工中退回', reject_note: '补充退回备注', item_return: '单件退回', order: '登记下单', receive: '确认到货', parcel_add: '登记订单包裹', parcel_update: '更新物流与取件码', parcel_remove: '移除包裹', stockItem: '拍照入库', stock: '整单已入库', trash: '撤销移入回收站', superseded: '被新单顶掉', restore: '从回收站恢复' };
 const formatter = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -38,15 +48,31 @@ const selected = (a, b) => String(a) === String(b) ? ' selected' : '';
 const option = (value, text, current) => `<option value="${esc(value)}"${selected(value, current)}>${esc(text)}</option>`;
 const categoryOptions = current => categories.map(name => option(name, name, current)).join('');
 const badge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`;
-const stateBadge = state => badge(labels[state] || state, colors[state] || '');
+const isCncRow = row => row?.requestKind === 'cnc';
+const rowStateLabel = (stateOrRow, requestKind = 'procurement') => {
+  if (stateOrRow && typeof stateOrRow === 'object') {
+    const kind = stateOrRow.requestKind || requestKind;
+    return (kind === 'cnc' ? cncLabels[stateOrRow.state] : labels[stateOrRow.state]) || stateOrRow.state;
+  }
+  return (requestKind === 'cnc' ? cncLabels[stateOrRow] : labels[stateOrRow]) || stateOrRow;
+};
+const stateBadge = (stateOrRow, requestKind = 'procurement') => {
+  if (stateOrRow && typeof stateOrRow === 'object') {
+    const kind = stateOrRow.requestKind || requestKind;
+    return badge(rowStateLabel(stateOrRow.state, kind), (kind === 'cnc' ? cncColors[stateOrRow.state] : colors[stateOrRow.state]) || '');
+  }
+  return badge(rowStateLabel(stateOrRow, requestKind), (requestKind === 'cnc' ? cncColors[stateOrRow] : colors[stateOrRow]) || '');
+};
 const btnLink = (hash, text, glyph, primary = false) => `<a class="btn${primary ? ' primary' : ''}" href="${esc(hash)}">${glyph ? icon(glyph) : ''}${esc(text)}</a>`;
 const cartLink = () => btnLink('#cart', '查看本次采购单', 'cart');
 const refreshButton = '<button type="button" class="btn" data-do="reload">' + icon('refresh') + '刷新</button>';
-const additions = () => btnLink('#submit', '继续添加物料', 'plus', true) + btnLink('#import', '批量导入 BOM', 'upload');
+const additions = () => cart()?.requestKind === 'cnc'
+  ? btnLink('#cnc', '继续添加 CNC 零件', 'cube', true)
+  : btnLink('#submit', '继续添加物料', 'plus', true) + btnLink('#import', '批量导入 BOM', 'upload');
 const title = (heading, subtitle, right = '') => `<div class="heading"><div><h1>${esc(heading)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div>${right ? `<div class="actions">${right}</div>` : ''}</div>`;
 const panel = (heading, glyph, body, right = '') => `<section class="panel"><div class="panel-head"><h2>${icon(glyph)}${esc(heading)}</h2>${right}</div>${body}</section>`;
 const bodyPanel = (heading, glyph, body, right) => panel(heading, glyph, `<div class="panel-body">${body}</div>`, right);
-const empty = (glyph, heading, description, actions = '') => `<div class="empty">${icon(glyph)}<h2>${esc(heading)}</h2><p>${esc(description)}</p>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
+const empty = (glyph, heading, description = '', actions = '') => `<div class="empty">${icon(glyph)}<h2>${esc(heading)}</h2>${description ? `<p>${esc(description)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 const loading = message => `<div class="loading" role="status">${esc(message)}</div>`;
 const table = (headers, rows) => `<div class="table-wrap"><table><thead><tr>${headers.map(x => `<th scope="col">${esc(x)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 const errBox = error => `<p class="inline-error" role="alert">${esc(error.message || error)}</p>`;
@@ -80,6 +106,27 @@ let detailPhotos = [], detailPhotoIndex = 0;
 let editingParcelId = '', detailMcpCandidates = null, lastMcpLoginResult = null, activeQrSession = null, qrPollTimer = null;
 let activeDiscipline = 'mechanical', activeMode = 'machining', hasSavedDiscipline = false, gerberState = null, gerberSeq = 0;
 let itemImageState = { targetKey: '', images: [] }, imageUploadSeq = 0, lastImageScope = '';
+const blankVendorBatchRow = () => ({ name: '', spec: '', quantity: '', unit: '', price: '', material: '' });
+let disciplineEntryMode = 'single';
+let vendorBatchRows = [];
+let activeVendorBatchRow = -1;
+let keepSharedSingle = false;
+let keepSharedBatch = true;
+let preservedFormShared = null;
+const teamNameById = id => meta?.teams?.find(t => t.id === id)?.name || '';
+const KEEP_AFTER_ADD_KEYS = VENDOR_BATCH_SHARED_KEYS.filter(k => k !== 'itemNote');
+function ensureVendorBatchRows(minCount = 3) {
+  while (vendorBatchRows.length < minCount) vendorBatchRows.push(blankVendorBatchRow());
+  return vendorBatchRows;
+}
+function pickSharedFormValues(form, keys = VENDOR_BATCH_SHARED_KEYS) {
+  const f = inputs(form);
+  const out = {};
+  for (const k of keys) {
+    if (f[k] != null) out[k] = String(f[k]);
+  }
+  return out;
+}
 const defaultModeFor = disc => disc === 'mechanical' ? 'machining' : disc === 'hardware' ? 'pcb' : 'simple';
 try {
   const savedDisc = localStorage.getItem('gitpolar.procurement.discipline');
@@ -90,7 +137,7 @@ try {
   }
 } catch { /* 隐私模式下沿用默认专业。 */ }
 function canSubmitAnyTeam() {
-  return Boolean(meta?.user?.superAdmin || projectManager() || meta?.myRoles?.some(row => row.role === 'lead'));
+  return Boolean(meta?.user?.superAdmin || projectManager() || meta?.isOrgLeader || meta?.myRoles?.some(row => row.role === 'lead'));
 }
 function ownTeams() {
   if (!meta) return [];
@@ -100,10 +147,10 @@ function ownTeams() {
 function allowedDisciplineIds() {
   if (!meta || canSubmitAnyTeam()) return disciplines.map(d => d.id);
   const mine = ownTeams();
-  if (!mine.length || mine.some(t => !disciplines.some(d => d.teamName === t.name))) {
+  if (!mine.length || mine.some(t => !disciplines.some(d => d.teamName && d.teamName === t.name))) {
     return disciplines.map(d => d.id);
   }
-  return disciplines.filter(d => mine.some(t => t.name === d.teamName)).map(d => d.id);
+  return disciplines.filter(d => d.alwaysAllowed || (d.teamName && mine.some(t => t.name === d.teamName))).map(d => d.id);
 }
 function enforceAllowedDiscipline() {
   const allowed = allowedDisciplineIds();
@@ -131,8 +178,15 @@ function setDiscipline(disc, mode) {
     notify('组员只能发起本组采购；跨组采购请由组长或管理员发起。', true);
     return;
   }
+  const nextMode = mode || defaultModeFor(nextDisc);
+  if (activeDiscipline !== nextDisc || activeMode !== nextMode) {
+    disciplineEntryMode = 'single';
+    vendorBatchRows = [];
+    activeVendorBatchRow = -1;
+    preservedFormShared = null;
+  }
   activeDiscipline = nextDisc;
-  activeMode = mode || defaultModeFor(activeDiscipline);
+  activeMode = nextMode;
   hasSavedDiscipline = true;
   gerberSeq++;
   gerberState = null;
@@ -142,7 +196,7 @@ function setDiscipline(disc, mode) {
   syncDisciplineTeam();
 }
 const filters = { q: '', state: '', mine: false };
-const progressFilters = { stage: '', teamId: '', q: '', mine: false, hideStocked: false, viewMode: 'requests' };
+const progressFilters = { stage: '', teamId: '', requestKind: '', q: '', mine: false, hideStocked: false, viewMode: 'requests' };
 const trashFilters = { q: '', type: '', mine: false };
 const progressExpandedIds = new Set();
 let stockQuery = '', stockKind = '';
@@ -174,13 +228,15 @@ function hasRole(role) {
 function leadsTeam(teamId) {
   return meta.myRoles.some(row=>row.role==='lead' && row.teamId===teamId);
 }
-function applicantTeams() {
+function applicantTeams(requestKind = 'procurement') {
   if (canSubmitAnyTeam()) return meta.teams;
-  return ownTeams();
+  const mine = ownTeams();
+  if (requestKind === 'cnc' && !mine.length) return meta.teams;
+  return mine;
 }
-function teamField(current, editable = true) {
-  const teams = applicantTeams();
-  const anyTeam = canSubmitAnyTeam();
+function teamField(current, editable = true, requestKind = 'procurement') {
+  const teams = applicantTeams(requestKind);
+  const anyTeam = canSubmitAnyTeam() || (requestKind === 'cnc' && !ownTeams().length);
   const mine = ownTeams();
   const fallbackId = teams.length === 1 ? teams[0].id : (mine.length === 1 && teams.some(t => t.id === mine[0].id) ? mine[0].id : '');
   const id = teams.some(team => team.id === current) ? current : fallbackId;
@@ -189,21 +245,47 @@ function teamField(current, editable = true) {
     const team = editable ? teams[0] : meta.teams.find(team => team.id === current);
     return '<div class="field full"><span>所属组 / 审核组长</span><strong>' +
       esc(team ? team.name + ' · ' + leads(team.id) : '待匹配所属组') + '</strong>' +
-      (team ? '' : '<small>' + esc(meta.membership?.notice || '可先保存草稿，匹配本人所属组后提交。') + '</small>') + '</div>' +
+      (!team && meta.membership?.notice ? '<small>' + esc(meta.membership.notice) + '</small>' : '') + '</div>' +
       (editable ? `<input type="hidden" name="teamId" value="${esc(id)}">` : '');
   }
-  return field(anyTeam ? '目标采购车组 / 审核组长' : '所属组 / 审核组长',
-    '<select name="teamId">' + option('', anyTeam ? '选择目标采购车组' : '选择本人所属组', id) +
+  const labelText = requestKind === 'cnc'
+    ? '审核车组 / 审核组长'
+    : (anyTeam ? '目标采购车组 / 审核组长' : '所属组 / 审核组长');
+  const placeholderText = requestKind === 'cnc'
+    ? '选择审批该 CNC 单的车组'
+    : (anyTeam ? '选择目标采购车组' : '选择本人所属组');
+  return field(labelText,
+    '<select name="teamId">' + option('', placeholderText, id) +
     teams.map(team => option(team.id,team.name + ' · ' + leads(team.id),id)).join('') + '</select>', true);
 }
-const freshCart = () => ({title:'', teamId:'', notes:'', images:[], supersedesRequestId:'', supersedesTitle:'', supersedesUpdatedAt:'', items:[]});
+const freshCart = (requestKind = 'procurement') => ({
+  requestKind,
+  title:'',
+  teamId:'',
+  notes:'',
+  images:[],
+  supersedesRequestId:'',
+  supersedesTitle:'',
+  supersedesUpdatedAt:'',
+  rejectionNotes:[],
+  items:[],
+});
 const cart = () => {
   const c = baskets.drafts[baskets.active];
   if (c && !Array.isArray(c.images)) c.images = [];
+  if (c && !c.requestKind) c.requestKind = baskets.active === 'cnc' ? 'cnc' : 'procurement';
   return c;
 };
+function defaultCncTitle() {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  return `${today} CNC 加工申请`;
+}
 function remember() {
-  navigation.setCartCount(cart().items.length);
+  const active = cart();
+  const procCount = active?.requestKind === 'cnc' ? (baskets.drafts.local?.items?.length || 0) : (active?.items?.length || 0);
+  const cncCount = active?.requestKind === 'cnc' ? (active?.items?.length || 0) : (baskets.drafts.cnc?.items?.length || 0);
+  navigation.setCartCount(procCount);
+  navigation.setCncCartCount(cncCount);
   try {
     const cleanDrafts = Object.fromEntries(Object.entries(baskets.drafts).map(([k, d]) => [
       k,
@@ -215,7 +297,11 @@ function remember() {
 }
 function loadCart() {
   storageKey = cartStorageKey(meta);
-  baskets = readStoredCart(storageKey) || { active: 'local', drafts: { local: freshCart() } };
+  baskets = readStoredCart(storageKey) || { active: 'local', drafts: { local: freshCart('procurement'), cnc: freshCart('cnc') } };
+  if (!baskets.drafts.local) baskets.drafts.local = freshCart('procurement');
+  if (!baskets.drafts.local.requestKind) baskets.drafts.local.requestKind = 'procurement';
+  if (!baskets.drafts.cnc) baskets.drafts.cnc = freshCart('cnc');
+  if (!baskets.drafts.cnc.requestKind) baskets.drafts.cnc.requestKind = 'cnc';
   remember();
 }
 function upsertLine(item, key) {
@@ -229,9 +315,10 @@ function upsertLine(item, key) {
 }
 function sendLine(it) {
   const output = {};
-  for (const key of ['id', 'kind', 'discipline', 'vendor', 'category', 'name', 'spec', 'note', 'quantity', 'unit', 'unitPriceCents', 'url', 'material', 'process', 'fileId', 'drawingFileId', 'archiveFileId', 'threads', 'plainHoles', 'meta']) {
+  for (const key of ['id', 'kind', 'discipline', 'vendor', 'category', 'name', 'spec', 'quantity', 'unit', 'unitPriceCents', 'url', 'material', 'process', 'fileId', 'drawingFileId', 'archiveFileId', 'threads', 'plainHoles', 'meta']) {
     if (it[key] != null && it[key] !== '') output[key] = it[key];
   }
+  output.note = String(it.note ?? '');
   const imgIds = Array.isArray(it.images)
     ? it.images.filter(img => img?.id).map(img => img.id)
     : (Array.isArray(it.imageFileIds) ? it.imageFileIds.filter(Boolean) : []);
@@ -361,7 +448,7 @@ function authGate() {
   meta = null; machine = null; baskets = null; request = null;
   $('#tabs').hidden = $('#admin-link').hidden = $('#identity').hidden = true;
   const loginUrl='/login/?returnTo='+encodeURIComponent(location.pathname+location.search+location.hash);
-  view.innerHTML = `<section class="gate">${icon('lock')}<h1>使用飞书登录采购工作区</h1><p>点击生成二维码，用飞书扫码确认后自动进入。</p><div class="actions">${btnLink(loginUrl,'飞书扫码登录',null,true)}</div></section>`;
+  view.innerHTML = `<section class="gate">${icon('lock')}<h1>使用飞书登录采购工作区</h1><div class="actions">${btnLink(loginUrl,'飞书扫码登录',null,true)}</div></section>`;
   view.setAttribute('aria-busy', 'false');
 }
 async function boot() {
@@ -402,12 +489,19 @@ async function boot() {
     enforceAllowedDiscipline();
     syncDisciplineTeam();
     $('#identity').hidden = false;
-    $('#admin-link').hidden = !projectManager();
+    $('#admin-link').hidden = !meta.canAccessAdmin;
     navigation.update(meta);
     const name = meta.user.name || meta.user.username;
     $('#username').textContent = name;
     $('#avatar').textContent = Array.from(name)[0]?.toUpperCase() || 'U';
-    $('#identity').title = `${name} · ${meta.user.superAdmin ? '超级管理员' : projectManager() ? '网站管理员' : meta.procurementChief && meta.cainiaoManager ? '采购负责人 · 菜鸟驿站负责人' : meta.procurementChief ? '采购负责人' : meta.cainiaoManager ? '菜鸟驿站负责人' : hasRole('lead') ? '组长' : '成员'}`;
+    const idRoles = [
+      meta.user.superAdmin ? '超级管理员' : projectManager() ? '网站管理员' : '',
+      meta.procurementChief ? '采购负责人' : '',
+      meta.cncManager ? 'CNC 负责人' : '',
+      meta.cainiaoManager ? '菜鸟驿站负责人' : '',
+      !meta.user.superAdmin && !projectManager() && hasRole('lead') ? '组长' : '',
+    ].filter(Boolean);
+    $('#identity').title = `${name} · ${idRoles.length ? idRoles.join(' · ') : '成员'}`;
     await render();
   } catch (error) {
     if (turn !== serial) return;
@@ -429,7 +523,8 @@ async function render() {
   const signal = controller.signal;
   const { name, key } = route();
   const tab = ({
-    material: 'submit', standard: 'submit', machining: 'submit', import: 'submit', cart: 'submit', 'batch-part': 'submit',
+    material: 'submit', standard: 'submit', machining: 'submit', 'raw-material': 'submit', import: 'submit', 'batch-part': 'submit',
+    cart: cart()?.requestKind === 'cnc' ? 'cnc' : 'submit',
     quote: 'requests', reports: 'requests', request: 'requests', cainiao: 'requests', members: 'permissions', inventory: 'warehouse'
   })[name] || name;
   const label = navigation.select(tab);
@@ -448,14 +543,30 @@ async function render() {
     else if (name === 'inventory') await inventoryPage(signal);
     else if (name === 'permissions' || name === 'members') await permissionsPage(signal);
     else if (name === 'cart') cartPage();
-    else if (name === 'import') workbenchUI.importPage();
+    else if (name === 'import') {
+      if (cart()?.requestKind === 'cnc') { baskets.active = 'local'; remember(); }
+      workbenchUI.importPage();
+    }
     else if (name === 'quote' && key) await quoteUI.page(key, signal);
     else if (name === 'batch-part' && key) {
       const item = workbenchUI.stageItem(key);
       if (!item) throw new Error('待提交清单中找不到此零件。');
       await machiningPage(item, signal);
     }
-    else if (['submit', 'material', 'standard', 'machining'].includes(name)) {
+    else if (name === 'cnc') {
+      if (cart()?.requestKind !== 'cnc') {
+        baskets.active = 'cnc';
+        remember();
+      }
+      const item = key ? cart().items.find(it => it._key === key) : null;
+      if (key && !item) throw new Error('当前 CNC 申请单中找不到此零件。');
+      await cncPage(item, signal);
+    }
+    else if (['submit', 'material', 'standard', 'machining', 'raw-material'].includes(name)) {
+      if (cart()?.requestKind === 'cnc') {
+        baskets.active = 'local';
+        remember();
+      }
       const item = key ? cart().items.find(it => it._key === key) : null;
       if (key && !item) throw new Error('当前采购单中找不到此条目。');
       const allowed = allowedDisciplineIds();
@@ -476,14 +587,15 @@ async function render() {
         if (gerberState?.targetKey) { gerberSeq++; gerberState = null; }
         if (itemImageState.targetKey) { imageUploadSeq++; resetItemImages('', []); }
         if (activeMode === 'batch') activeMode = defaultModeFor(activeDiscipline);
-        if (name === 'standard' && allowed.includes('mechanical')) { activeDiscipline = 'mechanical'; activeMode = 'standard'; }
+        if (name === 'raw-material' && allowed.includes('raw_material')) { activeDiscipline = 'raw_material'; activeMode = 'simple'; }
+        else if (name === 'standard' && allowed.includes('mechanical')) { activeDiscipline = 'mechanical'; activeMode = 'standard'; }
         else if (name === 'material' && activeDiscipline === 'mechanical' && activeMode === 'machining') activeMode = 'standard';
         enforceAllowedDiscipline();
         syncDisciplineTeam();
         if (name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining') await machiningPage(null, signal);
         else submitPage(null);
       }
-    } else view.innerHTML = empty('list', '找不到此页面', '可以从发起采购或工作台继续。', btnLink('#submit', '发起采购', 'plus', true) + btnLink('#requests', '采购工作台', 'list'));
+    } else view.innerHTML = empty('list', '找不到此页面', '', btnLink('#submit', '发起采购', 'plus', true) + btnLink('#requests', '采购工作台', 'list'));
   } catch (error) {
     if (turn !== serial || abortError(error)) return;
     if (error.status === 401) { authGate(); return; }
@@ -505,7 +617,6 @@ async function trashPage(signal) {
   if (signal.aborted) return;
   navigation.setTrashCount(data.count);
   const rows = data.requests || [];
-  const retention = data.retentionDays || 30;
   const filterBar = `<form id="trash-filter-form" class="panel panel-body pc-flow-filter-bar">
     <label class="search-box pc-flow-search">${icon('search')}<input name="q" type="search" maxlength="200" value="${esc(trashFilters.q)}" placeholder="搜索回收站中的采购单标题、物料名、提交人或撤销原因…"></label>
     <select name="type" aria-label="移入类型">
@@ -523,18 +634,20 @@ async function trashPage(signal) {
         rows.map(row => {
           const isSuperseded = row.trashType === 'superseded';
           const typeBadge = isSuperseded ? badge('已被顶掉', 'purple') : badge('已撤销', 'amber');
-          const origBadge = badge(`原状态：${labels[row.state] || row.state}`);
+          const origBadge = badge(`原状态：${rowStateLabel(row)}`);
+          const kindBadge = isCncRow(row) ? badge('CNC', 'purple') : '';
           const days = Number(row.remainingDays ?? 0);
           const expiryTone = days <= 3 ? 'red' : days <= 7 ? 'amber' : '';
           const expiryLabel = days > 0 ? `剩余 ${days} 天清理` : '即将自动清理';
           const canManage = canManageTrashRow(row);
           const replacedLink = row.supersededById
-            ? `<div class="subline">替代新单：<a href="${esc(reqHash(row.supersededById))}">${esc(row.supersededByTitle || '查看新采购单')} ›</a></div>`
+            ? `<div class="subline">替代新单：<a href="${esc(reqHash(row.supersededById))}">${esc(row.supersededByTitle || '查看新申请单')} ›</a></div>`
             : '';
           return `<tr>
             <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich">
-              <div class="pc-item-head"><a class="item-name" href="${esc(reqHash(row.id))}">${esc(row.title)}</a><span class="subline">${esc(row.itemCount)} 项 · ${row.totalCents ? money(row.totalCents) : '待核价'}</span></div>
+              <div class="pc-item-head">${kindBadge}<a class="item-name" href="${esc(reqHash(row.id))}">${esc(row.title)}</a><span class="subline">${esc(row.itemCount)} 项 · ${row.totalCents ? money(row.totalCents) : isCncRow(row) ? 'CNC 加工' : '待核价'}</span></div>
               ${renderBatchItemsDigest(row, { esc })}
+              ${renderBatchNotesSummary(row, { esc, maxItems: 2 })}
             </div></div></td>
             <td>
               <div class="pc-item-tags">${typeBadge}${origBadge}</div>
@@ -558,13 +671,14 @@ async function trashPage(signal) {
           </tr>`;
         })
       ))
-    : `<div class="panel">${empty('trash', '回收站为空', '撤销的采购单或被新单顶掉的旧采购单会保留在这里，30 天内可随时恢复，也可手动彻底删除。', btnLink('#requests', '返回采购工作台', 'list', true) + btnLink('#submit', '发起新采购', 'plus'))}</div>`;
+    : `<div class="panel">${empty('trash', '回收站为空', '', btnLink('#requests', '返回采购工作台', 'list', true) + btnLink('#submit', '发起新采购', 'plus'))}</div>`;
   view.innerHTML = title(
     '采购单回收站',
-    `已撤销或被新采购单顶掉的订单会在此保留 ${retention} 天，到期后系统自动彻底清理；期间可随时恢复或手动删除。`,
+    '',
     btnLink('#requests', '返回采购工作台', 'back') + refreshButton
   ) + `<div class="stack">${filterBar}${listHtml}</div>`;
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
+  scheduleCartStockMatch();
 }
 
 async function progressPage(signal) {
@@ -572,6 +686,7 @@ async function progressPage(signal) {
   const qs = new URLSearchParams();
   if (progressFilters.stage) qs.set('stage', progressFilters.stage);
   if (progressFilters.teamId) qs.set('teamId', progressFilters.teamId);
+  if (progressFilters.requestKind) qs.set('requestKind', progressFilters.requestKind);
   if (progressFilters.q) qs.set('q', progressFilters.q);
   if (progressFilters.mine) qs.set('mine', '1');
   if (progressFilters.hideStocked) qs.set('hideStocked', '1');
@@ -592,14 +707,16 @@ async function progressPage(signal) {
     refreshButton,
   });
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
+  scheduleCartStockMatch();
 }
 
 function requestTable(rows) {
-  return table(['批次截图与包含物料（点击整行查看详情）', '所属组 / 申请人', '明细与预算', '整批进度追踪 / 入库情况', '更新时间'], rows.map(row =>
+  return table(['批次截图与包含物料', '单件备注 / 申请备注', '所属组 / 申请人', '明细与预算', '整批进度追踪 / 入库情况', '更新时间'], rows.map(row =>
     `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.id))}" tabindex="0">
-      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a>${renderBatchItemsDigest(row, { esc })}</div></div></td>
+      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><div class="pc-item-head">${isCncRow(row) ? badge('CNC', 'purple') : ''}<a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a></div>${renderBatchItemsDigest(row, { esc })}</div></div></td>
+      <td class="pc-note-cell">${renderBatchNotesSummary(row, { esc }) || '<span class="muted">—</span>'}</td>
       <td><div><strong>${esc(row.applicantName)}</strong></div><div class="subline">${esc(row.teamName)}</div></td>
-      <td class="num"><div><strong>${esc(row.itemCount)} 项</strong></div><div class="subline">${row.totalCents ? money(row.totalCents) : '待核价'}</div></td>
+      <td class="num"><div><strong>${esc(row.itemCount)} 项</strong></div><div class="subline">${row.totalCents ? money(row.totalCents) : isCncRow(row) ? 'CNC 加工' : '待核价'}</div></td>
       <td>${renderBatchProgressCell(row, { esc })}</td>
       <td class="num">${esc(time(row.updatedAt))}</td>
     </tr>`));
@@ -609,15 +726,20 @@ async function inboxPage(signal) {
   if (signal.aborted) return;
   navigation.setPendingCount(requests.length);
   const leadRows = requests.filter(r => r.state === 'submitted');
-  const chiefRows = requests.filter(r => r.state === 'approved');
+  const chiefRows = requests.filter(r => r.state === 'approved' && !isCncRow(r));
+  const cncApproveRows = requests.filter(r => r.state === 'approved' && isCncRow(r));
+  const cncMachiningRows = requests.filter(r => r.state === 'ordered' && isCncRow(r));
   const sections = [];
-  if (leadRows.length) sections.push(panel(`待我组长审批（初审） · ${leadRows.length}`, 'team', requestTable(leadRows), '<span class="muted">通过后自动转交采购总负责人</span>'));
-  if (chiefRows.length) sections.push(panel(`待我采购审批（二审） · ${chiefRows.length}`, 'check', requestTable(chiefRows), '<span class="muted">通过后整单自动进入「入库管理 → 待入库」</span>'));
+  if (leadRows.length) sections.push(panel(`待我组长审批（初审） · ${leadRows.length}`, 'team', requestTable(leadRows)));
+  if (chiefRows.length) sections.push(panel(`待我采购审批（二审） · ${chiefRows.length}`, 'check', requestTable(chiefRows)));
+  if (cncApproveRows.length) sections.push(panel(`待我 CNC 负责人批 · ${cncApproveRows.length}`, 'cube', requestTable(cncApproveRows)));
+  if (cncMachiningRows.length) sections.push(panel(`CNC 加工中（完工后转入待入库） · ${cncMachiningRows.length}`, 'part', requestTable(cncMachiningRows)));
   if (arrivedRequests.length) sections.push(panel(`包裹已到菜鸟驿站 · 待领件拍照入库 · ${arrivedRequests.length}`, 'truck', requestTable(arrivedRequests), btnLink('/warehouse/#pending', '去入库管理拍照入库', 'stock')));
   const cainiaoMcpBtn = meta.cainiaoManager ? btnLink('#permissions', '菜鸟驿站同步', 'truck') : '';
-  view.innerHTML = title('我的待办', '组长初审 → 采购审批 → 菜鸟驿站订单追踪与取件码提示 → 拍照入库。', cainiaoMcpBtn + refreshButton) +
-    (sections.length ? `<div class="stack">${sections.join('')}</div>` : empty('check', '当前没有待处理的审批或到货包裹', '组员提交本组采购、组长初审通过或菜鸟包裹到站后会自动出现在这里。', btnLink('#progress', '查看采购流程进度', 'truck', true) + btnLink('#requests', '查看全部采购单', 'list')));
+  view.innerHTML = title('我的待办', '', cainiaoMcpBtn + refreshButton) +
+    (sections.length ? `<div class="stack">${sections.join('')}</div>` : empty('check', '当前没有待处理的审批、CNC 加工或到货包裹', '', btnLink('#progress', '查看采购流程进度', 'truck', true) + btnLink('#requests', '查看全部采购单', 'list')));
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
+  scheduleCartStockMatch();
 }
 
 async function cainiaoPage(signal) {
@@ -648,7 +770,7 @@ async function reportsPage(signal) {
   apiParams.delete('view');
   const {requests, items = []} = await api('/reports?' + apiParams,{signal});
   if (signal.aborted) return;
-  const teams = projectManager() || meta.procurementChief ? meta.teams : meta.teams.filter(t=>leadsTeam(t.id));
+  const teams = projectManager() || meta.procurementChief || meta.cncManager ? meta.teams : meta.teams.filter(t=>leadsTeam(t.id));
   const controls = '<form id="report-filter" class="panel-body actions">' +
     (reportView === 'requests' ? '<input type="hidden" name="view" value="requests">' : '') +
     field('所属组','<select name="teamId">' + option('','全部可见车组') + teams.map(t=>option(t.id,t.name,params.get('teamId'))).join('') + '</select>') +
@@ -670,18 +792,24 @@ async function reportsPage(signal) {
   const reportItemsTable = rows => table(
     ['所属组 / 申请人', '采购批次 / 状态', '物料与规格', '单件备注', '数量 / 预算', '入库情况'],
     rows.map(row => {
+      const isCnc = isCncRow(row);
       const inbound = row.receivedAt
         ? `${badge('已入库', 'green')}<div class="subline">${esc(row.receivedBy || '—')} · ${esc(time(row.receivedAt))}${row.stockLocation ? ' · ' + esc(row.stockLocation) : ''}</div>`
-        : ['ordered', 'received'].includes(row.state) ? badge('待入库', 'blue') : badge('未入库');
+        : isCnc
+          ? (row.state === 'received' ? badge('待入库', 'green') : row.state === 'ordered' ? badge('加工中', 'blue') : badge('未入库'))
+          : (['ordered', 'received'].includes(row.state) ? badge('待入库', 'blue') : badge('未入库'));
       const totalCents = Number(row.quantity || 0) * Number(row.unitPriceCents || 0);
       return `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.requestId))}" tabindex="0">
         <td><div><strong>${esc(row.teamName)}</strong></div><div class="subline">${esc(row.applicantName)} · ${esc(time(row.createdAt))}</div></td>
-        <td><div><a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row.state)}</div></td>
+        <td><div>${isCnc ? badge('CNC', 'purple') + ' ' : ''}<a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row)}</div></td>
         <td>
           <div class="pc-item-head"><strong>${esc(row.name)}</strong>${badge(row.category)}${row.vendor ? badge(row.vendor, 'blue') : ''}</div>
           ${row.spec ? `<div class="pc-item-spec">${esc(row.spec.slice(0, 140))}${row.spec.length > 140 ? '…' : ''}</div>` : ''}
         </td>
-        <td class="pc-note-cell">${row.note ? `<div class="pc-note-text" title="${esc(row.note)}">${esc(row.note)}</div>` : '<span class="muted">—</span>'}</td>
+        <td class="pc-note-cell">${[
+          row.note ? `<div class="pc-note-text" title="${esc(row.note)}">${esc(row.note)}</div>` : '',
+          row.notes ? `<div class="pc-note-req-sub" title="申请备注：${esc(row.notes)}">申请备注：${esc(row.notes)}</div>` : '',
+        ].filter(Boolean).join('') || '<span class="muted">—</span>'}</td>
         <td class="num"><div><strong>${esc(row.quantity)} ${esc(row.unit)}</strong></div><div class="subline">${row.unitPriceCents ? `${money(row.unitPriceCents)} · 计 ${money(totalCents)}` : '待核价'}</div></td>
         <td>${inbound}</td>
       </tr>`;
@@ -689,44 +817,95 @@ async function reportsPage(signal) {
   );
   const totalBudget = requests.reduce((n, r) => n + r.totalCents, 0);
   const content = reportView === 'items'
-    ? (items.length ? reportItemsTable(items) : empty('list','没有符合条件的物料明细','可更改类别、状态或日期。'))
-    : (requests.length ? requestTable(requests) : empty('list','没有符合条件的申请','可更改类别、状态或日期。'));
+    ? (items.length ? reportItemsTable(items) : empty('list','没有符合条件的物料明细',''))
+    : (requests.length ? requestTable(requests) : empty('list','没有符合条件的申请',''));
   view.innerHTML = `<div class="breadcrumb"><a href="#requests">${icon('back')} 返回采购工作台</a></div>` +
-    title('采购汇总与导出','按所属组、类别、状态和日期查看物料明细总表（含单件备注）并导出 Excel / Word 采购表。',downloads) +
+    title('采购汇总与导出','',downloads) +
     panel('筛选','search',controls) + panel(`${requests.length} 张申请 · ${items.length} 条物料 · 已填预算 ${money(totalBudget)}`,'list', content, modeSwitch);
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
+  scheduleCartStockMatch();
 }
 
 function supersedeControlHtml(draft, editing) {
   if (editing) return '';
+  const isCnc = draft.requestKind === 'cnc';
+  const kindWord = isCnc ? 'CNC 加工单' : '采购单';
   if (draft.supersedesRequestId) {
-    return `<div class="field full"><div class="info pc-supersede-banner"><span>提交或保存后，将自动顶掉原采购单「<strong>${esc(draft.supersedesTitle || draft.supersedesRequestId)}</strong>」并将其移入回收站（30 天内可恢复）。</span><button type="button" class="text-btn" data-do="clear-supersede">取消顶掉</button></div><input type="hidden" name="supersedesRequestId" value="${esc(draft.supersedesRequestId)}"></div>`;
+    return `<div class="field full"><div class="info pc-supersede-banner"><span>顶掉原${kindWord}：<strong>${esc(draft.supersedesTitle || draft.supersedesRequestId)}</strong></span><button type="button" class="text-btn" data-do="clear-supersede">取消顶掉</button></div><input type="hidden" name="supersedesRequestId" value="${esc(draft.supersedesRequestId)}"></div>`;
   }
-  const revocable = meta?.revocableRequests || [];
+  const revocable = (meta?.revocableRequests || []).filter(r => (r.requestKind || 'procurement') === (draft.requestKind || 'procurement'));
   if (!revocable.length) return '';
-  return field('顶掉已有采购单（选填）',
-    `<select name="supersedesRequestId">${option('', '不顶掉（作为全新采购单）', draft.supersedesRequestId)}${revocable.map(r => option(r.id, `${r.title}（${labels[r.state] || r.state} · ${r.itemCount}项）`, draft.supersedesRequestId)).join('')}</select>`,
-    true, '如本次下单是为了替代之前提交的旧单，可选中旧单；新单生成后旧单自动进入回收站。');
+  return field(`顶掉已有${kindWord}（选填）`,
+    `<select name="supersedesRequestId">${option('', `不顶掉（作为全新${kindWord}）`, draft.supersedesRequestId)}${revocable.map(r => option(r.id, `${r.title}（${rowStateLabel(r)} · ${r.itemCount}项）`, draft.supersedesRequestId)).join('')}</select>`,
+    true);
 }
 
+function renderDraftRejectionNotes(draft) {
+  const notes = Array.isArray(draft?.rejectionNotes) ? draft.rejectionNotes : [];
+  if (!notes.length) return '';
+  return `<div class="pc-reject-note-edit-banner" role="region" aria-label="退回备注提示">
+    <div class="pc-reject-note-edit-head">${icon('alert')}<strong>退回原因与负责人备注（修改前请核对）</strong></div>
+    <ul class="pc-reject-note-list">${notes.map(item => `<li>
+      <div class="pc-reject-note-meta">${badge(actionLabels[item.action] || item.action, item.action === 'reject_note' ? 'amber' : 'red')}<strong>${esc(item.actorName || '审批人')}</strong><span class="subline">${esc(time(item.createdAt))}</span></div>
+      <p class="preserve">${esc(item.note)}</p>
+    </li>`).join('')}</ul>
+  </div>`;
+}
+
+function renderCartScrewSummaryInner(items, draft) {
+  if (!Array.isArray(items) || !items.length || draft?.requestKind === 'cnc') return null;
+  const sum = summarizeScrewGrades(items, { teamId: draft?.teamId, teamName: teamNameById(draft?.teamId) });
+  if (!sum.flagged.length) return null;
+  const parts = [];
+  if (sum.otherCount) parts.push(`<strong>${sum.otherCount}</strong> 项为非 12.9 级`);
+  if (sum.missingCount) parts.push(`<strong>${sum.missingCount}</strong> 项未标注 12.9 级`);
+  return {
+    danger: sum.otherCount > 0,
+    html: `<span class="pc-screw-alert-main">${icon('alert')}<span><strong>12.9级螺丝检测：</strong>当前清单中 ${parts.join('、')}，请核对强度等级。</span></span>${sum.missingCount > 0 ? '<button type="button" class="btn compact" data-do="apply-cart-screw-129">未标项设为 12.9级</button>' : ''}`,
+  };
+}
+function renderCartScrewSummary(items, draft) {
+  const info = renderCartScrewSummaryInner(items, draft);
+  if (!info) return '<div id="pc-cart-screw-summary" class="pc-screw-cart-summary" role="status" hidden></div>';
+  return `<div id="pc-cart-screw-summary" class="pc-screw-cart-summary${info.danger ? ' is-danger' : ''}" role="status">${info.html}</div>`;
+}
+function refreshCartScrewSummaryDom() {
+  const el = $('#pc-cart-screw-summary');
+  if (!el) return;
+  const draft = cart();
+  const info = renderCartScrewSummaryInner(draft?.items, draft);
+  if (!info) {
+    el.hidden = true;
+    el.classList.remove('is-danger');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.toggle('is-danger', info.danger);
+  el.innerHTML = info.html;
+  el.hidden = false;
+}
 function inlineSubmissionPanel(compact = false) {
   const draft = cart(), editing = draft.requestId != null;
+  const isCnc = draft.requestKind === 'cnc';
+  const draftTeamName = teamNameById(draft.teamId);
   const count = draft.items.length, total = draft.items.reduce((sum, it) => sum + (it.unitPriceCents || 0) * it.quantity, 0);
   const listHtml = count
     ? `<div class="pc-draft-items">${draft.items.map((it, i) => {
         const summary = formatItemMetaSummary(it);
-        const editHref = it.kind === 'machining' ? `#machining/${enc(it._key)}` : `#submit/${enc(it._key)}`;
+        const editHref = isCnc ? `#cnc/${enc(it._key)}` : (it.kind === 'machining' ? `#machining/${enc(it._key)}` : `#submit/${enc(it._key)}`);
+        const screwPill = isCnc ? '' : renderScrewGradePill(inspectScrewGrade(it, { teamId: draft.teamId, teamName: draftTeamName }), esc);
         const imgs = (it.images || []).filter(img => img?.id);
         const imgStrip = imgs.length
           ? `<div class="pc-draft-thumbs">${imgs.slice(0, 4).map((img, imgIdx) => `<button type="button" class="pc-mini-thumb-btn" data-do="view-cart-item-image" data-index="${i}" data-img-index="${imgIdx}" title="${esc(img.name || '查看大图')}"><img src="${esc(fileUrl(img.id))}" alt="${esc(img.name || '附图')}" loading="lazy"></button>`).join('')}${imgs.length > 4 ? `<span class="badge">+${imgs.length - 4}</span>` : ''}</div>`
           : '';
         return `<div class="pc-draft-row">
           <div class="pc-draft-main">
-            <div class="pc-draft-name"><strong>${esc(it.name)}</strong> ${badge(itemCategory(it))} <span class="num">${esc(it.quantity)} ${esc(it.unit)}</span></div>
+            <div class="pc-draft-name"><strong>${esc(it.name)}</strong> ${badge(itemCategory(it), isCnc ? 'purple' : '')}${screwPill ? ' ' + screwPill : ''} <span class="num">${esc(it.quantity)} ${esc(it.unit)}</span></div>
             ${summary ? `<div class="subline">${esc(summary)}</div>` : ''}
             ${it.spec && !summary ? `<div class="subline">${esc(it.spec.slice(0, 120))}</div>` : ''}
             ${it.note ? `<div class="subline pc-note-inline"><strong>单件备注：</strong>${esc(it.note)}</div>` : ''}
-            <div class="subline">${it.fileId ? `<a class="badge blue pc-badge-link" href="${esc(fileUrl(it.fileId))}" download>下载 STEP</a>` : ''}${it.drawingFileId ? `<a class="badge blue pc-badge-link" href="${esc(fileUrl(it.drawingFileId))}" download>下载 DWG</a>` : ''}${it.archiveFileId ? `<a class="badge green pc-badge-link" href="${esc(fileUrl(it.archiveFileId))}" download>Gerber.zip</a>` : ''}${imgs.length ? badge(`附图 ${imgs.length} 张`, 'purple') : ''}${it.threads?.length ? badge(`${it.threads.length} 处攻丝`, 'green') : ''}${it.unitPriceCents ? `<span>单价 ${money(it.unitPriceCents)}</span>` : '<span>待核价</span>'}</div>
+            <div class="subline">${it.fileId ? `<a class="badge blue pc-badge-link" href="${esc(fileUrl(it.fileId))}" download>下载 STEP</a>` : ''}${it.drawingFileId ? `<a class="badge blue pc-badge-link" href="${esc(fileUrl(it.drawingFileId))}" download>下载 DWG</a>` : ''}${it.archiveFileId ? `<a class="badge green pc-badge-link" href="${esc(fileUrl(it.archiveFileId))}" download>Gerber.zip</a>` : ''}${imgs.length ? badge(`附图 ${imgs.length} 张`, 'purple') : ''}${it.threads?.length ? badge(`${it.threads.length} 处攻丝`, 'green') : ''}${isCnc ? '' : (it.unitPriceCents ? `<span>单价 ${money(it.unitPriceCents)}</span>` : '<span>待核价</span>')}</div>
+            <div data-cart-stock-slot="${esc(it._key || String(i))}"></div>
             ${imgStrip}
           </div>
           <div class="buttons">
@@ -735,7 +914,7 @@ function inlineSubmissionPanel(compact = false) {
           </div>
         </div>`;
       }).join('')}</div>`
-    : `<div class="pc-draft-empty"><p class="muted">左侧填好物料点「加入本次采购单」后会出现在这里，不同专业/类别可混装在同一单一次提交。</p></div>`;
+    : `<div class="pc-draft-empty"><p class="muted">${isCnc ? '暂无 CNC 零件条目' : '暂无条目'}</p></div>`;
   const requestImagesSlot = `<div class="field full" id="request-images-slot">${renderImageUploader({
     scope: 'request',
     compact: true,
@@ -746,19 +925,28 @@ function inlineSubmissionPanel(compact = false) {
   })}</div>`;
   const form = `<form id="cart-form" class="pc-submit-box">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
-    ${field('采购单标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(defaultRequestTitle(activeDiscipline))}">`, true)}
-    ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager())}
-    ${field(draft.revisionOf ? '本次修复说明' : '申请备注（选填）', `<textarea name="notes" rows="2" maxlength="4000" placeholder="${draft.revisionOf ? '写明本次修正的位置或参数' : '用途说明、期望到货时间等'}">${esc(draft.notes)}</textarea>`, true)}
+    ${field(isCnc ? 'CNC 加工单标题' : '采购单标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
+    ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
+    ${field(draft.revisionOf ? '本次修复说明' : isCnc ? 'CNC 加工说明（选填）' : '申请备注（选填）', `<textarea name="notes" rows="2" maxlength="4000" placeholder="${draft.revisionOf ? '写明本次修正的位置或参数' : isCnc ? '用途、期望完工时间、配作或装夹说明等' : '用途说明、期望到货时间等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
     </div>
-    <div class="mark-section"><div class="metric"><span>已填预算小计（${count} 项）</span><strong>${money(total)}</strong></div></div>
+    ${renderCartScrewSummary(draft.items, draft)}
+    <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
+    ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计（${count} 项）</span><strong>${money(total)}</strong></div></div>`}
     <div class="form-foot">
       ${editing || draft.supersedesRequestId ? '<button type="button" class="text-btn" data-do="local-cart">退出当前单</button>' : ''}
       <button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '存为草稿'}</button>
-      <button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : '提交组长审批'}</button>
+      <button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}</button>
     </div></form>`;
-  return panel(editing ? `正在修改申请单（${count} 项）` : draft.supersedesRequestId ? `重提顶掉原单（${count} 项）` : `本次采购单（${count} 项）`, 'cart',
-    `<div class="panel-body stack">${listHtml}${form}</div>`,
+  const headingText = editing
+    ? `正在修改${isCnc ? ' CNC 申请单' : '申请单'}（${count} 项）`
+    : draft.supersedesRequestId
+      ? `重提顶掉原单（${count} 项）`
+      : isCnc
+        ? `本次 CNC 加工申请单（${count} 项）`
+        : `本次采购单（${count} 项）`;
+  return panel(headingText, isCnc ? 'cube' : 'cart',
+    `<div class="panel-body stack">${renderDraftRejectionNotes(draft)}${listHtml}${form}</div>`,
     count && !compact ? `<a class="btn compact" href="#cart">展开清单视图</a>` : '');
 }
 
@@ -766,9 +954,24 @@ function submitPage(item) {
   const discTitle = disciplines.find(d => d.id === activeDiscipline)?.title || '发起采购';
   const modeTitle = activeDiscipline === 'hardware' ? (activeMode === 'pcb' ? ' · PCB 打样 / SMT' : ' · 电子元器件')
     : activeDiscipline === 'mechanical' ? ' · 机械标准件 / 型材耗材' : '';
+  const canBatch = !item && supportsVendorBatch(activeDiscipline, activeMode);
+  const isBatch = canBatch && disciplineEntryMode === 'batch';
+  if (isBatch) ensureVendorBatchRows(3);
+  const matchedShared = canBatch && preservedFormShared && preservedFormShared.discipline === activeDiscipline && preservedFormShared.mode === activeMode
+    ? preservedFormShared.values
+    : null;
+  const vendorBatch = canBatch
+    ? {
+        active: isBatch,
+        rows: isBatch ? vendorBatchRows : [],
+        shared: matchedShared || {},
+        keepShared: isBatch ? keepSharedBatch : keepSharedSingle,
+        hasPreserved: Boolean(matchedShared),
+      }
+    : null;
   const formHtml = renderDisciplineForm({
     discipline: activeDiscipline, mode: activeMode, item, gerberState,
-    itemImages: itemImageState.images, fileUrl,
+    itemImages: itemImageState.images, vendorBatch, fileUrl,
     esc, icon, field, option, priceInput, categories
   });
   view.innerHTML = workflowBanner({ meta, canSubmitAny: canSubmitAnyTeam(), ownTeams: ownTeams(), esc, icon }) +
@@ -777,12 +980,342 @@ function submitPage(item) {
       <div class="stack">${bodyPanel((item ? '修改条目 · ' : '') + discTitle + modeTitle, 'plus', formHtml)}</div>
       <div class="stack pc-sticky-cart" id="inline-cart-host">${inlineSubmissionPanel()}</div>
     </div>`;
+  updateLiveScrewGrade();
+  scheduleLiveFormStockMatch();
+  scheduleCartStockMatch();
+}
+
+let liveStockTimer = null;
+let liveStockAbort = null;
+let cartStockAbort = null;
+
+function renderLiveStockBanner(result) {
+  const host = $('#pc-live-stock-match');
+  if (!host) return;
+  const stock = result?.stockMatches || [];
+  const transit = result?.transitMatches || [];
+  if (!stock.length && !transit.length) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  const hasStock = stock.length > 0;
+  const rowsHtml = hasStock
+    ? `<ul class="pc-stock-match-list">${stock.map(m => `<li class="pc-stock-match-item">
+        <div class="pc-stock-match-main">
+          ${badge(m.level === 'exact' ? '库存配对命中' : '相近库存', m.level === 'exact' ? 'green' : 'amber')}
+          <strong>${esc(m.name)}</strong>
+          ${m.category ? `<span class="badge">${esc(m.category)}</span>` : ''}
+          ${m.spec ? `<span class="pc-stock-match-spec">${esc(m.spec.slice(0, 90))}</span>` : ''}
+          ${m.location ? `<span class="pc-stock-match-spec">库位：${esc(m.location)}</span>` : ''}
+        </div>
+        <span class="pc-stock-match-qty">库存现有 ${esc(m.quantity)} ${esc(m.unit)}</span>
+      </li>`).join('')}</ul>`
+    : '';
+  const transitHtml = transit.length
+    ? `<div class="pc-stock-transit-note">${icon('clock')} 另有在途/待入库已购项：${transit.map(t => `<strong>${esc(t.name)}</strong>（${esc(t.quantity)} ${esc(t.unit)}${t.applicantName ? ` · ${esc(t.applicantName)}` : ''}）`).join('、')}</div>`
+    : '';
+  host.innerHTML = `<div class="pc-stock-alert${hasStock ? '' : ' is-transit-only'}">
+    <div class="pc-stock-alert-head">
+      <span class="pc-stock-alert-title">${icon('stock')}${hasStock ? `库存配对提醒：仓库已有 ${stock.length} 条匹配物料，请核对库存避免重复发件` : `在途采购提醒：已有 ${transit.length} 条相同或相近物料正在采购/待入库`}</span>
+      ${!meta?.user?.personalOnly ? `<a class="text-btn" href="#stock">查看库存台账</a>` : ''}
+    </div>
+    ${rowsHtml}
+    ${transitHtml}
+  </div>`;
+  host.hidden = false;
+}
+
+function updateVendorBatchMetaDom() {
+  const filled = vendorBatchRows.filter(r => !isVendorBatchRowEmpty(r)).length;
+  const label = $('#pc-vbatch-submit-label');
+  if (label) label.textContent = `批量加入本次采购单${filled ? `（${filled} 件）` : ''}`;
+  const hint = $('#pc-vbatch-row-hint');
+  if (hint) hint.textContent = `（共 ${vendorBatchRows.length} 行，空行自动忽略；数量留空默认 1）`;
+}
+function refreshVendorBatchTable(focusIndex = -1) {
+  const form = $('#discipline-form');
+  const tbody = $('#pc-vbatch-tbody');
+  if (!form || !tbody) return;
+  const shared = inputs(form);
+  tbody.innerHTML = vendorBatchRows
+    .map((row, index) => renderVendorBatchRowHtml({ row, index, discipline: form.dataset.discipline, shared, esc }))
+    .join('');
+  updateVendorBatchMetaDom();
+  updateLiveScrewGrade();
+  if (focusIndex >= 0) {
+    tbody.querySelector(`input[data-vbatch-row="${focusIndex}"][data-vbatch-field="name"]`)?.focus?.({ preventScroll: true });
+  }
+}
+function updateLiveScrewGrade() {
+  const form = $('#discipline-form');
+  const host = $('#pc-live-screw-grade');
+  if (!form || !host) return;
+  if (form.dataset.discipline !== 'mechanical') {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  const f = inputs(form);
+  const sharedSub = (f.subCategory || '').trim();
+  const sharedMat = (f.material || '').trim();
+  const sharedCat = (f.category || '标准件').trim();
+  const sharedNote = (f.itemNote || '').trim();
+
+  if (form.dataset.entryMode === 'batch') {
+    const candidates = [];
+    for (let i = 0; i < vendorBatchRows.length; i++) {
+      const row = vendorBatchRows[i] || {};
+      const slot = form.querySelector(`[data-vbatch-grade-row="${i}"]`);
+      if (isVendorBatchRowEmpty(row)) {
+        if (slot) slot.innerHTML = '';
+        continue;
+      }
+      const item = {
+        kind: 'standard',
+        discipline: 'mechanical',
+        category: sharedCat,
+        name: row.name,
+        spec: row.spec || row.name,
+        material: String(row.material ?? '').trim() || sharedMat,
+        subCategory: sharedSub,
+        note: sharedNote,
+      };
+      const check = inspectScrewGrade(item, { discipline: 'mechanical' });
+      if (slot) slot.innerHTML = renderScrewGradePill(check, esc);
+      candidates.push(item);
+    }
+    const sum = summarizeScrewGrades(candidates, { discipline: 'mechanical' });
+    if (!sum.total) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    if (!sum.flagged.length) {
+      host.innerHTML = `<div class="pc-screw-alert is-ok"><span class="pc-screw-alert-main">${icon('check')}<strong>12.9级螺丝检测通过：</strong>当前 ${sum.okCount} 件螺丝均已标注 12.9 级。</span></div>`;
+      host.hidden = false;
+      return;
+    }
+    const parts = [];
+    if (sum.okCount) parts.push(`${sum.okCount} 件已确认 12.9 级`);
+    if (sum.otherCount) parts.push(`<strong>${sum.otherCount} 件为非 12.9 级</strong>`);
+    if (sum.missingCount) parts.push(`<strong>${sum.missingCount} 件未标注 12.9 级</strong>`);
+    const cls = sum.otherCount > 0 ? ' is-danger' : '';
+    const fixBtn = sum.missingCount > 0
+      ? '<button type="button" class="btn compact" data-do="apply-batch-screw-129">未标螺丝全部设为 12.9级</button>'
+      : '';
+    host.innerHTML = `<div class="pc-screw-alert${cls}"><span class="pc-screw-alert-main">${icon('alert')}<span><strong>12.9级螺丝检测：</strong>${parts.join('，')}。请核实强度等级。</span></span>${fixBtn}</div>`;
+    host.hidden = false;
+    return;
+  }
+
+  const check = inspectScrewGrade({
+    kind: 'standard',
+    discipline: 'mechanical',
+    category: sharedCat,
+    name: f.name || '',
+    spec: f.spec || '',
+    material: sharedMat,
+    subCategory: sharedSub,
+    note: sharedNote,
+  }, { discipline: 'mechanical' });
+  if (!check.isScrew) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  if (check.status === 'ok_12_9') {
+    host.innerHTML = `<div class="pc-screw-alert is-ok"><span class="pc-screw-alert-main">${icon('check')}<strong>${esc(check.label)}：</strong>${esc(check.message)}</span></div>`;
+    host.hidden = false;
+    return;
+  }
+  const isDanger = check.status === 'warn_other_grade';
+  const btnText = check.hasCommaTypo ? '修正为 12.9' : (isDanger ? '改材质为 12.9级' : '一键标为 12.9级');
+  host.innerHTML = `<div class="pc-screw-alert${isDanger ? ' is-danger' : ''}"><span class="pc-screw-alert-main">${icon('alert')}<span><strong>${esc(check.label)}：</strong>${esc(check.message)}</span></span><button type="button" class="btn compact" data-do="apply-screw-129">${esc(btnText)}</button></div>`;
+  host.hidden = false;
+}
+
+function scheduleLiveFormStockMatch(immediate = false) {
+  clearTimeout(liveStockTimer);
+  liveStockAbort?.abort();
+  const run = async () => {
+    const form = $('#discipline-form') || $('#machine-form');
+    const host = $('#pc-live-stock-match');
+    if (!form || !host) return;
+    let query = null;
+    if (form.id === 'discipline-form') {
+      if (form.dataset.entryMode === 'batch') {
+        const row = activeVendorBatchRow >= 0 ? vendorBatchRows[activeVendorBatchRow] : null;
+        if (row) {
+          const f = inputs(form);
+          const rName = String(row.name ?? '').trim();
+          const rSpec = String(row.spec ?? '').trim();
+          if (rName.length >= 2 || rSpec.length >= 3) {
+            query = {
+              key: 'live',
+              name: rName,
+              spec: rSpec || (form.dataset.discipline === 'mechanical' ? rName : ''),
+              category: (f.category || '').trim(),
+              material: String(row.material ?? '').trim() || (f.material || '').trim(),
+              package: '',
+              lcscCode: '',
+            };
+          }
+        }
+      } else {
+        query = extractFormMatchQuery(form, inputs);
+      }
+    } else if (form.id === 'machine-form') {
+      const f = inputs(form);
+      const name = (f.name || '').trim();
+      const spec = (f.spec || '').trim();
+      const material = (f.material || '').trim();
+      const category = (f.category || document.querySelector('[name="category"][form="machine-form"]')?.value || '').trim();
+      if (name.length >= 2 || spec.length >= 3) {
+        query = { key: 'live', name, spec, material, category };
+      }
+    }
+    if (!query) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    const ctrl = new AbortController();
+    liveStockAbort = ctrl;
+    try {
+      const draft = cart();
+      const res = await api('/inventory/match', {
+        method: 'POST',
+        signal: ctrl.signal,
+        data: { items: [query], excludeRequestId: draft?.requestId || '' },
+      });
+      if (ctrl.signal.aborted) return;
+      renderLiveStockBanner(res?.results?.[0] || null);
+    } catch {
+      /* Ignore transient network or aborted match checks during typing. */
+    }
+  };
+  if (immediate) run();
+  else liveStockTimer = setTimeout(run, 200);
+}
+
+function renderCartItemStockPill(hit) {
+  if (!hit || (!hit.hasStock && !hit.hasTransit)) return '';
+  if (hit.hasStock) {
+    const top = hit.stockMatches[0];
+    const extra = hit.stockMatches.length > 1 ? ` 等 ${hit.stockMatches.length} 项` : '';
+    return `<div class="pc-stock-pill${hit.hasExactStock ? ' is-exact' : ''}">${icon('stock')}库存已有：${esc(top.name)}（${esc(top.quantity)} ${esc(top.unit)}${top.location ? ` · ${esc(top.location)}` : ''}）${esc(extra)}</div>`;
+  }
+  const t = hit.transitMatches[0];
+  return `<div class="pc-stock-pill">${icon('clock')}在途待入库：${esc(t.name)}（${esc(t.quantity)} ${esc(t.unit)}）</div>`;
+}
+
+function scheduleCartStockMatch() {
+  cartStockAbort?.abort();
+  const summaryEl = $('#pc-cart-stock-summary');
+  if (!summaryEl && !view.querySelector('[data-cart-stock-slot]')) return;
+  const draft = cart();
+  const items = Array.isArray(draft?.items) ? draft.items : [];
+  if (!items.length) {
+    if (summaryEl) { summaryEl.hidden = true; summaryEl.innerHTML = ''; }
+    return;
+  }
+  const ctrl = new AbortController();
+  cartStockAbort = ctrl;
+  const payloadItems = items.map((it, i) => ({
+    key: String(it._key || i),
+    name: it.name || '',
+    spec: it.spec || '',
+    category: itemCategory(it),
+    material: it.material || '',
+    package: it.meta?.package || '',
+    lcscCode: it.meta?.lcscCode || '',
+  }));
+  api('/inventory/match', {
+    method: 'POST',
+    signal: ctrl.signal,
+    data: { items: payloadItems, excludeRequestId: draft.requestId || '' },
+  }).then(res => {
+    if (ctrl.signal.aborted || !Array.isArray(res?.results)) return;
+    const byKey = new Map(res.results.map(r => [r.key, r]));
+    let stockHitCount = 0;
+    for (const r of res.results) {
+      if (r.hasStock) stockHitCount++;
+    }
+    for (const slot of view.querySelectorAll('[data-cart-stock-slot]')) {
+      const k = slot.dataset.cartStockSlot;
+      slot.innerHTML = renderCartItemStockPill(byKey.get(k));
+    }
+    const curSummary = $('#pc-cart-stock-summary');
+    if (curSummary) {
+      if (stockHitCount > 0) {
+        curSummary.innerHTML = `<span>${icon('stock')} <strong>库存配对提醒：</strong>当前清单中有 <strong>${stockHitCount}</strong> 项在本地仓库已有库存，请确认数量避免重复采购。</span>${!meta?.user?.personalOnly ? `<a class="text-btn" href="#stock">查看库存</a>` : ''}`;
+        curSummary.hidden = false;
+      } else {
+        curSummary.hidden = true;
+        curSummary.innerHTML = '';
+      }
+    }
+  }).catch(() => {});
 }
 
 function saveDisciplineForm(form) {
   const key = form.dataset.key || '';
+  if (!key && form.dataset.entryMode === 'batch') {
+    const built = buildVendorBatchItems({
+      form,
+      inputs,
+      rows: vendorBatchRows,
+      safeUrl,
+      cents,
+      itemImages: itemImageState.images,
+    });
+    if (cart().items.length + built.length > 1000) throw new Error('本次采购单最多 1000 项，请先提交当前单。');
+    if (form.dataset.discipline === 'mechanical') {
+      const sum = summarizeScrewGrades(built, { discipline: 'mechanical' });
+      if (sum.flagged.length) {
+        if (!window.confirm(formatScrewConfirmText(sum.flagged, '批量加入本次采购单'))) return;
+        for (const { item } of sum.flagged) item._screwAck = true;
+      }
+    }
+    const f = inputs(form);
+    keepSharedBatch = Boolean(f.keepVendor);
+    preservedFormShared = keepSharedBatch
+      ? { discipline: form.dataset.discipline, mode: form.dataset.mode, values: pickSharedFormValues(form, KEEP_AFTER_ADD_KEYS) }
+      : null;
+    if (!cart().title) cart().title = defaultRequestTitle(built[0].discipline || activeDiscipline);
+    const items = cart().items;
+    for (const line of built) items.push({ ...line, _key: toKey() });
+    remember();
+    vendorBatchRows = [blankVendorBatchRow(), blankVendorBatchRow(), blankVendorBatchRow()];
+    activeVendorBatchRow = -1;
+    gerberState = null;
+    imageUploadSeq++;
+    resetItemImages('', []);
+    const vendorTag = built[0].vendor ? `（${built[0].vendor}）` : '';
+    notify(`已批量加入 ${built.length} 件物品到右侧采购单${vendorTag}，可继续添加或直接点右侧「提交组长审批」。`);
+    submitPage(null);
+    return;
+  }
   const original = key ? cart().items.find(it => it._key === key) : null;
   const line = buildDisciplineItem({ form, inputs, safeUrl, cents, original, gerberState, itemImages: itemImageState.images });
+  if (!key && cart().items.length + 1 > 1000) throw new Error('本次采购单最多 1000 项，请先提交当前单。');
+  if (line.discipline === 'mechanical') {
+    const check = inspectScrewGrade(line, { discipline: 'mechanical' });
+    if (check.status === 'warn_missing' || check.status === 'warn_other_grade') {
+      if (!window.confirm(formatScrewConfirmText([{ item: line, check }], key ? '保存修改' : '加入本次采购单'))) return;
+      line._screwAck = true;
+    } else {
+      delete line._screwAck;
+    }
+  }
+  if (!key && supportsVendorBatch(form.dataset.discipline, form.dataset.mode)) {
+    const f = inputs(form);
+    keepSharedSingle = Boolean(f.keepVendor);
+    preservedFormShared = keepSharedSingle
+      ? { discipline: form.dataset.discipline, mode: form.dataset.mode, values: pickSharedFormValues(form, KEEP_AFTER_ADD_KEYS) }
+      : null;
+  }
   if (!cart().title) cart().title = defaultRequestTitle(line.discipline || activeDiscipline);
   upsertLine(line, key);
   gerberState = null;
@@ -830,8 +1363,8 @@ function viewerPanel(id, initial) {
     <div class="viewer-tools" data-viewer="${id}">
       <button class="btn compact" type="button" data-tool="rotate" aria-pressed="true">旋转</button><button class="btn compact" type="button" data-tool="pan" aria-pressed="false">平移</button>
       <button class="btn compact" type="button" data-tool="in" aria-label="放大模型">＋</button><button class="btn compact" type="button" data-tool="out" aria-label="缩小模型">−</button>
-      <button class="btn compact" type="button" data-tool="fit">${icon('fit')}适应窗口</button><small>拖动旋转，滚轮缩放</small></div>
-    <p id="${id}-meta" class="viewer-meta">模型单位：毫米</p></section>`;
+      <button class="btn compact" type="button" data-tool="fit">${icon('fit')}适应窗口</button></div>
+    <p id="${id}-meta" class="viewer-meta"></p></section>`;
 }
 function statusText(id, message, error = false) {
   const box = $(`#${id}-status`);
@@ -851,7 +1384,7 @@ function viewerError(error) {
   return /webgl/i.test(error.message) ? '当前浏览器无法启动 WebGL。请启用硬件加速后重新打开模型。' : error.message;
 }
 function suggest(name, list, value, placeholder) {
-  return `<input name="${name}" list="choices-${name}" maxlength="120" value="${esc(value)}" placeholder="${esc(placeholder)}"><datalist id="choices-${name}">${list.map(text => option(text, text)).join('')}</datalist>`;
+  return renderComboInput({ name, id: `choices-${name}`, values: list, current: value, placeholder, maxlength: 120, esc });
 }
 function markList(list, notes, editable) {
   if (!list?.length) return '<p class="muted">还没有孔位标注。</p>';
@@ -890,7 +1423,6 @@ function marksPanel() {
   const value = plain ? 'plain' : prior?.thread || 'plain', custom = !plain && !threadTypes.includes(value);
   return `<div class="panel-head"><h2>${icon('tag')}孔位标注 <span class="counter">${m.marks.length}</span></h2></div><div class="panel-body">
     ${m.conflicts?.length ? `<p class="inline-error" role="alert">孔 ${m.conflicts.join('、')} 的旧标注不一致，请点对应孔位重新选择。</p>` : ''}
-    <p class="muted">点孔位选择不攻丝或螺纹规格。攻丝深度由铨洲识别。</p>
     ${face ? `<form id="mark-form" class="mark-section"><div class="mark-title"><strong>${esc(faceLabel(face))}</strong>${badge('当前选中', 'amber')}</div><div class="fields mark-section">
       ${field('孔类型', `<select name="threadType">${option('plain','不攻丝',value)}${threadTypes.map(t => option(t, t, value)).join('')}${option('custom', '自定义规格', custom ? 'custom' : value)}</select>`)}
       <label class="field" id="thread-custom"${custom ? '' : ' hidden'}><span>自定义螺纹</span><input name="custom" maxlength="64" placeholder="例如：M10 × 1.25" value="${esc(custom ? value : '')}"${custom ? ' required' : ' disabled'}></label>
@@ -970,43 +1502,69 @@ function attachHolePicker(m, factory, viewer, holes) {
     applyMarks(marks);
   });
 }
-function machineForm(m) {
+function machineForm(m, { cncMode = false } = {}) {
   const v = m.values;
   return `<form id="machine-form">${implicitSubmitGuard}<div class="fields">
-    ${field('加工件名称', `<input name="name" value="${esc(v.name)}" maxlength="120" required>`, true)}
-    ${field('加工厂商 / 渠道（选填）', suggest('vendor', mechanicalVendors, v.vendor, '如 铨洲 / 嘉立创CNC / 嘉立创3D打印'))}
-    ${field('加工工艺细分（选填）', suggest('process', mechanicalProcesses, v.process, '如 CNC三轴 / 碳板切割 / 钣金折弯'))}
-    ${field('材料', suggest('material', materials, v.material, '如 铝合金 6061 / 碳纤维板 / 光敏树脂'))}
-    ${field('表面处理', suggest('surface', surfaces, v.surface, '如 本色 / 阳极氧化黑 / 喷砂'))}
+    ${field(cncMode ? 'CNC 零件名称' : '加工件名称', `<input name="name" value="${esc(v.name)}" maxlength="120" required placeholder="${cncMode ? '例如：底盘电机安装板 / 拨盘支架' : ''}">`, true)}
+    ${cncMode ? '<input type="hidden" name="category" value="CNC">' : ''}
+    ${cncMode ? '' : field('加工厂商 / 渠道（选填）', suggest('vendor', mechanicalVendors, v.vendor, '如 铨洲 / 嘉立创CNC / 嘉立创3D打印'))}
+    ${field('加工工艺细分（选填）', suggest('process', mechanicalProcesses, v.process, cncMode ? '如 CNC三轴 / CNC四轴 / 钻孔攻丝 / 车床' : '如 CNC三轴 / 碳板切割 / 钣金折弯'))}
+    ${field('材料', suggest('material', materials, v.material, '如 铝合金 6061 / 铝合金 7075 / POM 赛钢'))}
+    ${field('表面处理', suggest('surface', surfaces, v.surface, '如 本色 / 去毛刺倒角 / 阳极氧化黑'))}
     ${field('公差与粗糙度（选填）', suggest('tolerance', mechanicalTolerances, v.tolerance, '如 GB/T 1804-m / ±0.05mm / 按图纸'), true)}
     ${field('数量（' + m.unit + '）', `<input name="quantity" type="number" min="1" max="1000000" step="1" value="${esc(v.quantity)}" required>`)}
-    ${field('预算单价（元）', `<input name="price" type="text" inputmode="decimal" pattern="[0-9]+(\\.[0-9]{1,2})?" value="${esc(v.price)}" placeholder="可留空待询价">`)}
-    ${field('其他加工要求（选填）', `<textarea name="spec" rows="2" maxlength="1200" placeholder="填写沉头孔、配作、热处理、检验或包装要求">${esc(v.spec)}</textarea>`, true)}
+    ${cncMode ? '' : field('预算单价（元）', `<input name="price" type="text" inputmode="decimal" pattern="[0-9]+(\\.[0-9]{1,2})?" value="${esc(v.price)}" placeholder="可留空待询价">`)}
+    ${field(cncMode ? '加工要求 / 关键尺寸说明（选填）' : '其他加工要求（选填）', `<textarea name="spec" rows="2" maxlength="1200" placeholder="${cncMode ? '填写板厚、沉头孔、配作、定位基准或无图纸时的外形尺寸说明' : '填写沉头孔、配作、热处理、检验或包装要求'}">${esc(v.spec)}</textarea>`, true)}
     ${field('单件备注（选填）', `<textarea name="note" rows="2" maxlength="1000" placeholder="例如：此件优先加工 / 送到几号工位 / 与哪件配作">${esc(v.note)}</textarea>`, true)}
     <div class="field full" id="item-images-slot">${renderImageUploader({ scope: 'item', images: m.images || [], esc, icon, fileUrl })}</div>
-    </div><div class="form-foot"><small>STEP 原件与孔位标注自动存入机械盘。</small>${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add" disabled>${icon('plus')}${m.key ? '保存加工件修改' : '加入本次采购单'}</button>`}</div></form>`;
+    </div><div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div class="form-foot">${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add"${cncMode ? '' : ' disabled'}>${icon('plus')}${m.key ? '保存零件修改' : cncMode ? '加入本次 CNC 申请单' : '加入本次采购单'}</button>`}</div></form>`;
 }
 function fileNames(m) {
   return `<div class="subline">${icon('file')}${esc(m.stepName || (m.fileId ? '已保存 STEP' : '尚未选择 STEP'))}</div><div class="subline">${icon('file')}${esc(m.drawingName || (m.drawingFileId ? '已附 DWG' : '无配套 DWG'))}${m.drawing || m.drawingFileId ? '<button class="text-btn" type="button" data-do="remove-dwg">移除 DWG</button>' : ''}</div>`;
 }
-async function machiningPage(item, signal) {
-  if (!machine || machine.key !== (item?._key || '') || machine.basket !== baskets.active) machine = startMachine(item);
+async function cncPage(item, signal) {
+  if (!machine || machine.key !== (item?._key || '') || machine.basket !== baskets.active || !machine.cncMode) {
+    machine = startMachine(item);
+    machine.cncMode = true;
+    machine.values.category = 'CNC';
+  }
   const m = machine;
   m.ready = false;
   m.refreshHoles = null;
-  const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true, '每个文件最大 64 MiB，可同时选择一个模型和一张同名图纸。')}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
+  const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG（选填）', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true)}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
+  const hasStep = Boolean(m.step || m.fileId);
+  const available = Boolean(hasStep || m.drawing || m.drawingFileId);
+  const skip = `<label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available) ? 'checked' : ''} ${hasStep && !m.marks.length ? '' : 'disabled'}> 此件无需攻丝</label>`;
+  view.innerHTML =
+    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 CNC 图纸 STEP / DWG（选填）', 'upload', attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`)}${viewerPanel('model', '尚未选择 STEP（选填；无 3D 模型也可直接在右侧填写零件信息或附草图）')}</div><div class="stack">${hasStep ? bodyPanel('候选孔识别', 'tag', '<div id="machine-candidates"><p class="muted">正在载入 STEP…</p></div>') + `<section id="marks-panel" class="panel">${marksPanel()}</section>` : ''}${bodyPanel(m.key ? '修改 CNC 零件参数' : 'CNC 零件与加工参数', 'cube', (hasStep ? skip : '') + machineForm(m, { cncMode: true }))}</div></div>` +
+    `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`;
+  updateMachineButton();
+  scheduleLiveFormStockMatch();
+  scheduleCartStockMatch();
+  if (!m.step && !m.fileId) return;
+  await loadMachine(m, signal);
+}
+async function machiningPage(item, signal) {
+  if (!machine || machine.key !== (item?._key || '') || machine.basket !== baskets.active || machine.cncMode) machine = startMachine(item);
+  const m = machine;
+  m.cncMode = false;
+  m.ready = false;
+  m.refreshHoles = null;
+  const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true)}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
   const hasStep=Boolean(m.step || m.fileId), available=Boolean(hasStep || m.drawing || m.drawingFileId), editingBatch=route().name==='batch-part';
   const processes=['CNC', '碳纤维', '玻璃纤维', '铝方管', '3D打印', '板材', '其他'];
   const typeField=field('加工类别', `<select name="category" form="machine-form" required ${available?'':'disabled'}>${option('','选择类别',m.values.category)}${processes.map(p=>option(p,p,m.values.category)).join('')}</select>`,true);
   const skip=`<label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available)?'checked':''} ${hasStep&&!m.marks.length?'':'disabled'}> 此件无需攻丝</label>`;
   const position = batchEditing() && workbenchUI.reviewPosition(m.key);
   const topChrome = editingBatch
-    ? title(`逐件标注 ${position.index} / ${position.total} · ${m.values.name}`, '勾选需要攻丝的孔，确认数量后保存。', btnLink('#import','返回待提交清单','back'))
+    ? title(`逐件标注 ${position.index} / ${position.total} · ${m.values.name}`, '', btnLink('#import','返回待提交清单','back'))
     : workflowBanner({ meta, canSubmitAny: canSubmitAnyTeam(), ownTeams: ownTeams(), esc, icon }) + renderDisciplineHeader({ activeDiscipline: 'mechanical', activeMode: 'machining', allowedIds: allowedDisciplineIds(), esc, icon });
   view.innerHTML = topChrome +
-    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + bodyPanel('选择类别','part',typeField) + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('第一步：导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + bodyPanel('第二步：选择加工类别','part',typeField) + viewerPanel('model','导入模型后可旋转、缩放和点选孔壁。')}</div><div class="stack">${bodyPanel('第三步：候选孔自动识别','tag','<div id="machine-candidates"><p class="muted">载入 STEP 后可按孔径勾选螺纹。</p></div>')}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('第四步：厂商、材质、工艺与公差','part',skip+machineForm(m))}</div></div>` +
+    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + bodyPanel('选择类别','part',typeField) + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + bodyPanel('选择加工类别','part',typeField) + viewerPanel('model','尚未选择 STEP')}</div><div class="stack">${bodyPanel('候选孔识别','tag','<div id="machine-candidates"><p class="muted">尚未载入 STEP</p></div>')}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
     (editingBatch ? '' : `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`);
   updateMachineButton();
+  scheduleLiveFormStockMatch();
+  if (!editingBatch) scheduleCartStockMatch();
   if (!m.step && !m.fileId) return;
   await loadMachine(m, signal);
 }
@@ -1014,6 +1572,10 @@ function updateMachineButton() {
   if (!machine || !$('#machine-add')) return;
   const hasStep = Boolean(machine.step || machine.fileId);
   const hasDrawingOnly = !hasStep && Boolean(machine.drawing || machine.drawingFileId);
+  if (machine.cncMode) {
+    $('#machine-add').disabled = Boolean(hasStep && !machine.ready && !machine.skipPreview);
+    return;
+  }
   $('#machine-add').disabled=!(machine.values.category && (hasDrawingOnly || (hasStep && (machine.ready || machine.skipPreview))));
   refreshBatchControls();
 }
@@ -1062,7 +1624,18 @@ function takeFiles(list, drawingOnly) {
   if (steps.length + drawings.length !== files.length || steps.length > 1 || drawings.length > 1 || (drawingOnly && steps.length)) throw new Error('一次可导入一个 STEP 和一张同名 DWG。');
   const step = steps[0], drawing = drawings[0], m = machine;
   const modelName = step?.name || m.stepName;
-  if (!step && !m.step && !m.fileId) throw new Error('请先选 STEP 或同时选择 STEP 和同名 DWG。');
+  if (!step && !m.step && !m.fileId) {
+    if (m.cncMode && drawing) {
+      const oldStem = m.drawingName.replace(/\.[^.]+$/, '');
+      const newStem = drawing.name.replace(/\.[^.]+$/, '');
+      if (!m.values.name || m.values.name === oldStem) m.values.name = newStem;
+      m.drawing = drawing; m.drawingName = drawing.name; m.drawingFileId = null;
+      $('#file-names').innerHTML = fileNames(m);
+      updateMachineButton();
+      return;
+    }
+    throw new Error('请先选 STEP 或同时选择 STEP 和同名 DWG。');
+  }
   if (drawing && modelName && stem(modelName) !== stem(drawing.name)) throw new Error('请选与 STEP 主文件名一致的 DWG。');
   if (step) {
     const oldStem = m.stepName.replace(/\.[^.]+$/, '');
@@ -1206,41 +1779,48 @@ async function uploadImagesToScope(scope, rawFiles, fromPaste = false) {
 }
 async function saveMachine(form, advance) {
   const m = machine, f = inputs(form);
+  const isCnc = Boolean(m.cncMode || route().name === 'cnc');
   if (m.conflicts?.length) throw Error('请先确认同一孔位的不同标注。');
   if (m.editingCallout) throw Error('请先应用或关闭模型上的孔位编辑。');
   if ((m.images || []).some(img => img.uploading)) throw new Error('参考图片正在上传，请稍候。');
   const hasStep = Boolean(m.step || m.fileId), hasDrawing = Boolean(m.drawing || m.drawingFileId);
   if (batchEditing() && hasStep && !m.marks.length && !m.skipPreview) throw Error('请标注螺纹孔，或确认此件无需攻丝。');
-  if (!hasStep && !hasDrawing) throw new Error('请先导入 STEP 模型或 DWG 图纸。');
-  if (!f.category) throw new Error('请选择加工类别。');
+  if (!isCnc && !hasStep && !hasDrawing) throw new Error('请先导入 STEP 模型或 DWG 图纸。');
+  const category = isCnc ? 'CNC' : f.category;
+  if (!category) throw new Error('请选择加工类别。');
   if (hasStep && !m.ready && !m.skipPreview) throw new Error('请等待预览，或确认此件无需攻丝。');
   if (m.picked) throw new Error('请先保存当前螺纹标注，或点“取消选中”。');
-  if (!f.name.trim()) throw new Error('请填写加工件名称。');
+  if (!f.name.trim()) throw new Error(isCnc ? '请填写 CNC 零件名称。' : '请填写加工件名称。');
   const surface = (f.surface || '').trim(), tolerance = (f.tolerance || '').trim();
   const spec = [f.spec.trim(), surface ? `表面处理：${surface}` : '', tolerance ? `公差要求：${tolerance}` : '', ...m.marks.map(t => {
     const note = m.notes.get(faceKey(t));
     return note ? `孔备注[${faceLabel(t)}]：${note}` : '';
   })].filter(Boolean).join('\n');
-  const amount = cents(f.price.trim());
+  const amount = isCnc ? 0 : cents((f.price || '').trim());
   if (m.step && !m.fileId) m.fileId = await upload(m.step);
   if (m.drawing && !m.drawingFileId) m.drawingFileId = await upload(m.drawing);
   const images = (m.images || []).filter(img => img?.id).map(({ id, name, size, mimeType }) => ({ id, name: name || '参考图片', size, mimeType }));
-  const line = { kind: 'machining', discipline: 'mechanical', vendor: (f.vendor || '').trim(), category:f.category, name: f.name.trim(), quantity: Number(f.quantity), unit: m.unit, unitPriceCents: amount, spec, note: (f.note || '').trim(),
-    material: f.material.trim(), process: (f.process || m.values.process || '').trim(), fileId: m.fileId, drawingFileId: m.drawingFileId,
+  const itemKind = (m.fileId || m.drawingFileId) ? 'machining' : 'standard';
+  const line = { kind: itemKind, discipline: 'mechanical', vendor: (f.vendor || '').trim(), category, name: f.name.trim(), quantity: Number(f.quantity), unit: m.unit, unitPriceCents: amount, spec, note: (f.note || '').trim(),
+    material: (f.material || '').trim(), process: (f.process || m.values.process || '').trim(), fileId: m.fileId, drawingFileId: m.drawingFileId,
     images, imageFileIds: images.map(img => img.id),
-    threads: m.marks.filter(mark => mark.kind !== 'plain'),
-    plainHoles: m.marks.filter(mark => mark.kind === 'plain').map(({meshIndex, faceIndex, point}) => ({meshIndex, faceIndex, point})),
+    threads: itemKind === 'machining' && m.fileId ? m.marks.filter(mark => mark.kind !== 'plain') : [],
+    plainHoles: itemKind === 'machining' && m.fileId ? m.marks.filter(mark => mark.kind === 'plain').map(({meshIndex, faceIndex, point}) => ({meshIndex, faceIndex, point})) : [],
     meta: { ...(surface ? { surface } : {}), ...(tolerance ? { tolerance } : {}) },
     _stepName: m.stepName, _drawingName: m.drawingName };
   if (route().name==='batch-part') {
     machine=null; workbenchUI.saveReview(m.key,line,advance); return;
   }
   const wasEdit = Boolean(m.key);
-  if (!cart().title) cart().title = defaultRequestTitle('mechanical');
+  if (!cart().title) cart().title = isCnc ? defaultCncTitle() : defaultRequestTitle('mechanical');
   upsertLine(line,m.key);
   machine = null;
-  notify(wasEdit ? `已更新加工件「${line.name}」。` : `加工件「${line.name}」已加入下方采购单，可继续导入下一件或直接点下方「提交组长审批」。`);
-  if (wasEdit) go('#submit');
+  notify(wasEdit
+    ? `已更新${isCnc ? ' CNC 零件' : '加工件'}「${line.name}」。`
+    : isCnc
+      ? `CNC 零件「${line.name}」已加入下方 CNC 申请单，可继续添加或直接点下方「提交 CNC 审批（组长批）」。`
+      : `加工件「${line.name}」已加入下方采购单，可继续导入下一件或直接点下方「提交组长审批」。`);
+  if (wasEdit) go(isCnc ? '#cnc' : '#submit');
   else await render();
   $('#inline-cart-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1248,7 +1828,7 @@ async function saveMachine(form, advance) {
 function lineTable(items, context, parentReq = null, activeIndex = -1) {
   const showProgress = context === 'request';
   const headers = showProgress
-    ? ['截图与物料规格（点击品名看单件详情）', '单件备注', '数量 / 单价', '进度追踪 / 入库情况', '操作']
+    ? ['截图与物料规格', '单件备注', '数量 / 单价', '进度追踪 / 入库情况', '操作']
     : ['截图与物料规格', '单件备注', '数量', '预算单价', '操作'];
   return table(headers, items.map((it, i) => {
     const machining = it.kind === 'machining', link = safeUrl(it.url);
@@ -1269,15 +1849,17 @@ function lineTable(items, context, parentReq = null, activeIndex = -1) {
     }
     if (it.archiveFileId) actions.push(`<a class="btn compact" href="${esc(fileUrl(it.archiveFileId))}" download>${icon('file')}Gerber (.zip)</a>`);
     if (link) actions.push(`<a class="btn compact" href="${esc(link)}" target="_blank" rel="noopener noreferrer">链接 ${icon('link')}</a>`);
-    if (it.quoteId && canQuote()) actions.push(btnLink('#quote/'+enc(it.quoteId),'报价回执','file'));
-    if (it.revisionId) actions.push(btnLink(reqHash(it.revisionId),'查看修复 · '+(labels[it.revisionState] || it.revisionState || ''),'clock'));
-    if (it.returnRevisionId) actions.push(btnLink(reqHash(it.returnRevisionId),'查看修订单 · '+(labels[it.returnRevisionState] || it.returnRevisionState || ''),'clock'));
+    if (it.quoteId && canQuote() && !isCncRow(parentReq)) actions.push(btnLink('#quote/'+enc(it.quoteId),'报价回执','file'));
+    if (it.revisionId) actions.push(btnLink(reqHash(it.revisionId),'查看修复 · '+rowStateLabel(it.revisionState, parentReq?.requestKind),'clock'));
+    if (it.returnRevisionId) actions.push(btnLink(reqHash(it.returnRevisionId),'查看修订单 · '+rowStateLabel(it.returnRevisionState, parentReq?.requestKind),'clock'));
     const hasItemImages = Array.isArray(it.images) && it.images.some(img => img?.id);
     if (!showProgress && hasItemImages) {
       actions.push(`<button type="button" class="btn compact" data-do="view-cart-item-image" data-index="${i}" data-img-index="0">${icon('image')}查看附图</button>`);
     }
     if (context === 'cart') {
-      const editHref = machining ? `#machining/${enc(it._key)}` : `#submit/${enc(it._key)}`;
+      const editHref = cart()?.requestKind === 'cnc'
+        ? `#cnc/${enc(it._key)}`
+        : (machining ? `#machining/${enc(it._key)}` : `#submit/${enc(it._key)}`);
       actions.push(`<a class="btn compact" href="${editHref}">修改</a>`, `<button type="button" class="text-btn" data-do="remove-line" data-index="${i}">移除</button>`);
     }
     const thumb = renderVisualThumb(it, {
@@ -1293,7 +1875,8 @@ function lineTable(items, context, parentReq = null, activeIndex = -1) {
         ? `<button type="button" class="pc-row-title-btn" data-do="preview" data-source="${context}" data-index="${i}">${esc(it.name)}</button>`
         : `<span class="item-name">${esc(it.name)}</span>`;
     const summaryBlock = renderItemSummaryBlock(it, { esc, badge, titleHtml, parentReq });
-    const firstCol = `<div class="pc-visual-cell">${thumb}${summaryBlock}</div>`;
+    const cartStockSlot = context === 'cart' ? `<div data-cart-stock-slot="${esc(it._key || String(i))}"></div>` : '';
+    const firstCol = `<div class="pc-visual-cell">${thumb}<div>${summaryBlock}${cartStockSlot}</div></div>`;
     const noteCell = `<td class="pc-note-cell">${it.note ? `<div class="pc-note-text" title="${esc(it.note)}">${esc(it.note)}</div>` : '<span class="muted">—</span>'}</td>`;
     if (showProgress) {
       return `<tr class="pc-clickable-row${i === activeIndex ? ' pc-current' : ''}${returned ? ' pc-row-returned' : ''}" data-detail-row="${i}" tabindex="0">
@@ -1309,6 +1892,7 @@ function lineTable(items, context, parentReq = null, activeIndex = -1) {
 }
 function cartPage() {
   const draft = cart(), editing = draft.requestId != null;
+  const isCnc = draft.requestKind === 'cnc';
   const count = draft.items.length, total = draft.items.reduce((sum, it) => sum + (it.unitPriceCents || 0) * it.quantity, 0);
   const requestImagesSlot = `<div class="field full" id="request-images-slot">${renderImageUploader({
     scope: 'request',
@@ -1320,25 +1904,41 @@ function cartPage() {
   })}</div>`;
   const form = `<form id="cart-form">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
-    ${field('申请标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(defaultRequestTitle(activeDiscipline))}">`, true)}
-    ${teamField(draft.teamId,!editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager())}
-    ${field(draft.revisionOf?'本次修复说明':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明本次修正的位置或参数':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
+    ${field(isCnc ? 'CNC 加工单标题' : '申请标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
+    ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
+    ${field(draft.revisionOf?'本次修复说明':isCnc?'CNC 加工说明（选填）':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明本次修正的位置或参数':isCnc?'用途、期望完工时间、配作或装夹说明等':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
-    </div><div class="mark-section"><div class="metric"><span>已填预算小计</span><strong>${money(total)}</strong></div>${draft.items.some(it => !it.unitPriceCents) ? '<small>含待核价条目，最终金额以采购订单为准。</small>' : ''}</div>
-    <div class="form-foot"><button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '保存草稿'}</button><button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : '提交组长审批'}</button></div></form>`;
-  const subtitle = editing ? '正在修改已有申请，保存后可再次提交组长审批。' : draft.supersedesRequestId ? `正在修改并准备顶掉原采购单「${draft.supersedesTitle || draft.supersedesRequestId}」，提交后原单自动移入回收站。` : '不同专业和类别的物料可一起提交给本组组长。';
-  view.innerHTML = title(editing ? '编辑申请单' : draft.supersedesRequestId ? '重提顶掉原单' : '本次采购单清单', subtitle, additions()) + `<div class="layout"><div class="stack">${panel(`采购条目（${count}）`, 'cart', count ? lineTable(draft.items, 'cart') : empty('cart', '采购单为空', '前往「发起采购」按专业添加物料，或从表格批量导入。', btnLink('#submit', '去发起采购', 'plus', true)))} ${editing || draft.supersedesRequestId ? '<div><button class="text-btn" data-do="local-cart">退出当前单，返回新采购单</button></div>' : ''}</div>${bodyPanel('提交审批信息', 'file', form)}</div><p class="subline">${cartMemoryOnly ? '当前浏览器仅能临时保存未提交清单，请在关闭前存为草稿或提交。' : '待提交清单保存在当前标签页；点「存为草稿」或「提交组长审批」后永久保存到 NAS。'}</p>`;
+    </div>
+    ${renderCartScrewSummary(draft.items, draft)}
+    <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
+    ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计</span><strong>${money(total)}</strong></div></div>`}
+    <div class="form-foot"><button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '保存草稿'}</button><button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}</button></div></form>`;
+  const headingText = editing
+    ? (isCnc ? '编辑 CNC 加工申请单' : '编辑申请单')
+    : draft.supersedesRequestId
+      ? (isCnc ? '重提顶掉原 CNC 单' : '重提顶掉原单')
+      : (isCnc ? '本次 CNC 加工清单' : '本次采购单清单');
+  view.innerHTML = title(headingText, '', additions()) +
+    `${renderDraftRejectionNotes(draft)}<div class="layout"><div class="stack">${panel(`${isCnc ? 'CNC 零件条目' : '采购条目'}（${count}）`, isCnc ? 'cube' : 'cart', count ? lineTable(draft.items, 'cart', { teamId: draft.teamId, teamName: teamNameById(draft.teamId) }) : empty(isCnc ? 'cube' : 'cart', isCnc ? 'CNC 申请单为空' : '采购单为空', '', btnLink(isCnc ? '#cnc' : '#submit', isCnc ? '去发起 CNC' : '去发起采购', isCnc ? 'cube' : 'plus', true)))} ${editing || draft.supersedesRequestId ? `<div><button class="text-btn" data-do="local-cart">退出当前单，返回新${isCnc ? ' CNC 申请单' : '采购单'}</button></div>` : ''}</div>${bodyPanel('提交审批信息', 'file', form)}</div>`;
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
+  scheduleCartStockMatch();
 }
 async function saveCart(form, submit) {
   const current = cart(), key = baskets.active;
-  if (!current.items.length) throw new Error('请先加入一个采购条目。');
-  if ((current.images || []).some(img => img.uploading)) throw new Error('采购单附图正在上传，请稍候。');
+  const isCnc = current.requestKind === 'cnc';
+  if (!current.items.length) throw new Error(isCnc ? '请先加入一个 CNC 零件条目。' : '请先加入一个采购条目。');
+  if ((current.images || []).some(img => img.uploading)) throw new Error('申请单附图正在上传，请稍候。');
   const f = inputs(form);
   const imageFileIds = (current.images || []).filter(img => img?.id).map(img => img.id);
   const payload = { title: f.title.trim(), notes: f.notes.trim(), items: current.items.map(sendLine), imageFileIds };
+  if (current.requestId == null) payload.requestKind = isCnc ? 'cnc' : 'procurement';
   if (!payload.title) throw new Error('请填写申请标题。');
   if (Object.hasOwn(f,'teamId')) payload.teamId = f.teamId;
+  if (submit && !isCnc) {
+    const checkTeamId = payload.teamId || current.teamId || '';
+    const sum = summarizeScrewGrades(current.items.filter(it => !it._screwAck), { teamId: checkTeamId, teamName: teamNameById(checkTeamId) });
+    if (sum.flagged.length && !window.confirm(formatScrewConfirmText(sum.flagged, '提交组长审批'))) return;
+  }
   const supersedesId = current.requestId == null ? (current.supersedesRequestId || (f.supersedesRequestId || '').trim()) : '';
   const atomicSupersedeSubmit = Boolean(current.requestId == null && supersedesId && submit);
   if (supersedesId) {
@@ -1351,13 +1951,19 @@ async function saveCart(form, submit) {
     : await api(reqUrl(current.requestId), { method: 'PATCH', data: payload });
   // The draft now exists on the NAS. On a failed submit, retry its action, never recreate the cart.
   const id = saved.request.id;
-  if (key === 'local') baskets.drafts.local = freshCart(); else delete baskets.drafts[key];
-  baskets.active = 'local';
+  if (key === 'local') baskets.drafts.local = freshCart('procurement');
+  else if (key === 'cnc') baskets.drafts.cnc = freshCart('cnc');
+  else delete baskets.drafts[key];
+  baskets.active = isCnc ? 'cnc' : 'local';
   machine = null;
-  syncDisciplineTeam();
+  if (!isCnc) syncDisciplineTeam();
   remember();
+  let finalState = saved.request?.state || '';
   if (submit && !atomicSupersedeSubmit) {
-    try { await api(`${reqUrl(id)}/actions`, { method: 'POST', data: { action: 'submit' } }); }
+    try {
+      const submittedRes = await api(`${reqUrl(id)}/actions`, { method: 'POST', data: { action: 'submit' } });
+      finalState = submittedRes.request?.state || finalState;
+    }
     catch (error) {
       notify(`草稿已保存，提交审核失败。${error.message}`, true);
       meta = await api('/meta').catch(() => meta); navigation.update(meta);
@@ -1366,19 +1972,36 @@ async function saveCart(form, submit) {
     }
   }
   meta = await api('/meta').catch(() => meta); navigation.update(meta);
+  const kindWord = isCnc ? 'CNC 加工单' : '采购单';
+  const submitMsg = finalState === 'ordered'
+    ? (isCnc ? 'CNC 加工申请已提交并自动完成审批，已进入「加工中」。' : '采购申请已提交并自动完成全部审批，已进入待入库。')
+    : finalState === 'approved'
+      ? (isCnc ? 'CNC 加工申请已提交并自动通过组长初审，等待 CNC 负责人审批。' : '采购申请已提交并自动通过组长初审，等待采购负责人审批。')
+      : (isCnc ? 'CNC 加工申请已提交，等待审核组长审批（并已通知组长与 CNC 负责人）。' : '申请已提交，等待本组组长审核。');
   notify(supersedesId
-    ? (submit ? '新申请已提交，原采购单已顶掉并移入回收站（30 天内可恢复）。' : '新草稿已保存，原采购单已顶掉并移入回收站（30 天内可恢复）。')
-    : (submit ? '申请已提交，等待本组组长审核。' : '申请已保存。'));
+    ? (submit ? `新${kindWord}已提交，原${kindWord}已顶掉并移入回收站（30 天内可恢复）。` : `新草稿已保存，原${kindWord}已顶掉并移入回收站（30 天内可恢复）。`)
+    : (submit ? submitMsg : `${kindWord}草稿已保存。`));
   go(reqHash(id));
 }
 function editRequest() {
   const key = `request-${request.id}`;
   if (!baskets.drafts[key]) {
     const editableItems = request.items.filter(it => it.quoteState !== 'returned' && !it.returnReason);
-    baskets.drafts[key] = { requestId: request.id, revisionOf:request.revisionOf, title: request.title, notes: request.notes || '', teamId:request.teamId, applicantId:request.applicantId,
+    baskets.drafts[key] = {
+      requestKind: request.requestKind || 'procurement',
+      requestId: request.id,
+      revisionOf: request.revisionOf,
+      title: request.title,
+      notes: request.notes || '',
+      teamId: request.teamId,
+      applicantId: request.applicantId,
+      rejectionNotes: request.rejectionNotes || [],
       images: (request.images || []).map(img => ({ id: img.id, name: img.name, size: img.size, mimeType: img.mimeType })),
-      supersedesRequestId: '', supersedesTitle: '',
-      items: editableItems.map(it => ({ ...sendLine(it), images: (it.images || []).map(img => ({ id: img.id, name: img.name, size: img.size, mimeType: img.mimeType })), archiveFileName: it.archiveFileName || '', _key: toKey(), _stepName: it.fileName || '', _drawingName: it.drawingFileName || '' })) };
+      supersedesRequestId: '', supersedesTitle: '', supersedesUpdatedAt: '',
+      items: editableItems.map(it => ({ ...sendLine(it), images: (it.images || []).map(img => ({ id: img.id, name: img.name, size: img.size, mimeType: img.mimeType })), archiveFileName: it.archiveFileName || '', _key: toKey(), _stepName: it.fileName || '', _drawingName: it.drawingFileName || '' }))
+    };
+  } else {
+    baskets.drafts[key].rejectionNotes = request.rejectionNotes || [];
   }
   baskets.active = key;
   machine = null;
@@ -1395,7 +2018,7 @@ function canWithdrawRow(row) {
 async function withdrawRequestAction(targetRow, button, { openEditor = true, note = '', skipConfirm = false } = {}) {
   if (!targetRow) return;
   const titleText = targetRow.title || '该采购单';
-  if (!skipConfirm && !window.confirm(`确认主动撤回采购单「${titleText}」${openEditor ? '并重新修改' : '为草稿'}？\n\n撤回后将立即从审批队列移出并转为草稿，修改完成后可重新提交组长审批。`)) {
+  if (!skipConfirm && !window.confirm(`确认主动撤回采购单「${titleText}」${openEditor ? '并重新修改' : '为草稿'}？`)) {
     return;
   }
   await write(button, async () => {
@@ -1421,23 +2044,25 @@ function canTrashRow(row) {
   if (row.state === 'stocked' || row.state === 'received' || Number(row.stockedItemCount || 0) > 0) return false;
   const owner = String(row.applicantId) === String(meta.user.id);
   const lead = leadsTeam(row.teamId);
-  const chief = Boolean(meta.procurementChief);
+  const handler = isCncRow(row) ? Boolean(meta.cncManager) : Boolean(meta.procurementChief);
   const admin = Boolean(meta.user.superAdmin || projectManager());
   if (row.state === 'ordered') {
-    return isUnplacedOrder(row) && (chief || lead || admin);
+    if (isCncRow(row)) return handler || lead || admin;
+    return isUnplacedOrder(row) && (handler || lead || admin);
   }
   if (row.state === 'approved') {
-    if (Number(row.quotePendingCount || 0) > 0) return false;
-    return owner || lead || chief || admin;
+    if (!isCncRow(row) && Number(row.quotePendingCount || 0) > 0) return false;
+    return owner || lead || handler || admin;
   }
   if (row.state === 'draft') return owner || lead || admin;
-  return owner || lead || chief || admin;
+  return owner || lead || handler || admin;
 }
 function canManageTrashRow(row) {
   if (!meta || !row || !row.trashedAt) return false;
+  const handler = isCncRow(row) ? Boolean(meta.cncManager) : Boolean(meta.procurementChief);
   return String(row.applicantId) === String(meta.user.id) ||
     leadsTeam(row.teamId) ||
-    Boolean(meta.procurementChief) ||
+    handler ||
     Boolean(meta.user.superAdmin || projectManager());
 }
 async function supersedeRequest(targetRow) {
@@ -1445,9 +2070,11 @@ async function supersedeRequest(targetRow) {
   const key = `supersede-${row.id}`;
   const activeItems = (row.items || []).filter(it => it.quoteState !== 'returned' && !it.returnReason);
   baskets.drafts[key] = {
+    requestKind: row.requestKind || 'procurement',
     title: row.title,
     teamId: row.teamId,
     notes: row.notes || '',
+    rejectionNotes: row.rejectionNotes || [],
     images: (row.images || []).map(img => ({ id: img.id, name: img.name, size: img.size, mimeType: img.mimeType })),
     supersedesRequestId: row.id,
     supersedesTitle: row.title,
@@ -1465,12 +2092,12 @@ async function supersedeRequest(targetRow) {
   baskets.active = key;
   machine = null;
   remember();
-  notify(`已载入原采购单「${row.title}」内容，修改后提交将自动顶掉原单并移入回收站。`);
+  notify(`已载入原${isCncRow(row) ? ' CNC 加工单' : '采购单'}「${row.title}」内容，修改后提交将自动顶掉原单并移入回收站。`);
   go('#cart');
 }
 async function trashRequestAction(targetRow, button) {
   if (!targetRow) return;
-  const reason = window.prompt(`确认撤销采购单「${targetRow.title}」并移入回收站？\n（回收站将保留 ${meta?.trashRetentionDays || 30} 天，期间可随时恢复）\n\n可填写撤销原因（选填）：`, '');
+  const reason = window.prompt(`确认撤销采购单「${targetRow.title}」并移入回收站？\n撤销原因（选填）：`, '');
   if (reason === null) return;
   await write(button, async () => {
     await api(`${reqUrl(targetRow.id)}/trash`, { method: 'POST', data: { reason: reason.trim() } });
@@ -1494,7 +2121,7 @@ async function restoreRequestAction(id, titleText, button) {
   });
 }
 async function purgeRequestAction(id, titleText, button) {
-  if (!window.confirm(`确认彻底删除采购单「${titleText || id}」？\n\n删除后不可恢复，该单未被引用的附件图片与模型也会一并清理。`)) return;
+  if (!window.confirm(`确认彻底删除采购单「${titleText || id}」？`)) return;
   await write(button, async () => {
     await api(`/trash/${enc(id)}`, { method: 'DELETE' });
     meta = await api('/meta'); navigation.update(meta);
@@ -1507,10 +2134,14 @@ function mayEdit(row) {
   return !row?.trashedAt && (projectManager() || leadsTeam(row.teamId) || row.applicantId === meta.user.id) && ['draft','rejected'].includes(row.state);
 }
 function canReturnOrderRole(row) {
+  if (isCncRow(row)) {
+    return Boolean(meta.cncManager || leadsTeam(row.teamId) || meta.user.superAdmin || projectManager());
+  }
   return Boolean(meta.procurementChief || leadsTeam(row.teamId) || meta.user.superAdmin || projectManager());
 }
 function isUnplacedOrder(row) {
   if (!row || row.trashedAt || row.state !== 'ordered') return false;
+  if (isCncRow(row)) return false;
   if (Number(row.stockedItemCount || 0) > 0) return false;
   if (Array.isArray(row.parcels) && row.parcels.length > 0) return false;
   if (Number(row.logistics?.parcelCount || 0) > 0) return false;
@@ -1520,32 +2151,94 @@ function isUnplacedOrder(row) {
 function actionsFor(row) {
   if (!row || row.trashedAt) return [];
   const owner = String(row.applicantId) === String(meta.user.id);
+  const isCnc = isCncRow(row);
   if ((owner || leadsTeam(row.teamId) || meta.user.superAdmin) && mayEdit(row)) return ['submit'];
   if (row.state === 'submitted' && ((row.reviewerIds || []).includes(meta.user.id) || (!owner && meta.user.superAdmin))) return row.activeItemCount === 0 ? [] : ['approve','reject'];
+  if (isCnc) {
+    if (row.state === 'approved' && (meta.cncManager || meta.user.superAdmin)) {
+      return row.activeItemCount === 0 ? [] : ['cncApprove', 'cncReject'];
+    }
+    if (row.state === 'ordered' && Number(row.stockedItemCount || 0) === 0) {
+      if (meta.cncManager || meta.user.superAdmin) {
+        return row.activeItemCount === 0 ? ['cncProcessingReject'] : ['cncComplete', 'cncProcessingReject'];
+      }
+      if (canReturnOrderRole(row)) return ['cncProcessingReject'];
+    }
+    return [];
+  }
   if (row.state === 'approved' && (meta.procurementChief || meta.user.superAdmin)) return row.activeItemCount===0 || row.quotePendingCount ? [] : row.items?.some(it=>it.quoteId)?['chiefApprove']:['chiefApprove','chiefReject'];
   if (isUnplacedOrder(row) && canReturnOrderRole(row)) return ['orderReject'];
   return [];
 }
+const REJECT_ACTIONS = new Set(['reject', 'chiefReject', 'orderReject', 'cncReject', 'cncProcessingReject']);
 function actionForm(actions, row = request) {
-  if (!actions.length) {
-    if (row?.state === 'ordered' && Number(row?.stockedItemCount || 0) === 0 && canReturnOrderRole(row)) {
-      return bodyPanel('未下单退回说明', 'alert', '<p class="muted">本单已关联订单或快递包裹。若厂家不接单或已取消订单需退回给发起人，请先在「订单发货与菜鸟驿站物流」中移除已取消的包裹，回到「未下单」状态后即可退回。</p>');
-    }
-    return '';
-  }
-  const names = {submit:'提交组长审批',approve:'组长审批通过（转交采购）',reject:'退回组员修改',chiefApprove:'采购审批通过（转入待入库）',chiefReject:'退回修改',orderReject:'从未下单退回给申请人'};
-  const onlyOrderReject = actions.length === 1 && actions[0] === 'orderReject';
+  if (!actions.length) return '';
+  const isCnc = isCncRow(row);
+  const names = {
+    submit: isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批',
+    approve: isCnc ? '组长批通过（转交 CNC 负责人）' : '组长审批通过（转交采购）',
+    reject: '退回修改',
+    chiefApprove: '采购审批通过（转入待入库）',
+    chiefReject: '退回修改',
+    orderReject: '从未下单退回给申请人',
+    cncApprove: 'CNC 负责人批通过（开始加工）',
+    cncReject: '退回修改',
+    cncComplete: '加工完成（转入待入库）',
+    cncProcessingReject: '加工中退回修改',
+  };
+  const onlyReject = actions.every(a => REJECT_ACTIONS.has(a));
+  const hasReject = actions.some(a => REJECT_ACTIONS.has(a));
   let fields = '';
   if (actions.includes('chiefApprove')) {
     fields += field('采购单号 / 订单号（选填）', '<input name="orderReference" maxlength="120">', true);
     fields += field('供应商（选填）', '<input name="supplier" maxlength="120">', true);
     fields += field('物流单号（选填）', '<input name="trackingNumber" maxlength="120">', true);
   }
-  if (onlyOrderReject) {
-    fields += `<p class="muted">厂家不给做、缺货或工艺受限时，本组组长或采购负责人可将当前「未下单」采购退回给发起人（${esc(row?.applicantName || '申请人')}）修改或更换方案。</p>`;
-  }
-  fields += field(onlyOrderReject ? '退回原因（必填）' : '审批 / 操作备注', `<textarea name="note" maxlength="1000"${onlyOrderReject ? ' required' : ''} placeholder="${onlyOrderReject ? '请写明退回原因，例如：厂家反馈不给做 / 超加工极限 / 缺货停产，请调整后重提' : '审批意见、退回修改原因等'}"></textarea>`, true);
-  return bodyPanel(onlyOrderReject ? '未下单退回' : '审批处理', onlyOrderReject ? 'back' : 'check', `<form id="action-form" class="action-form" data-request-id="${esc(row?.id || '')}"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${['reject','chiefReject','orderReject'].includes(a) ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
+  const noteLabel = onlyReject
+    ? '退回备注 / 原因（必填）'
+    : hasReject
+      ? '审批 / 退回备注（退回时必填）'
+      : '审批 / 操作备注';
+  const notePlaceholder = onlyReject
+    ? (isCnc
+        ? '请写明退回原因或加工修改建议，例如：结构干涉 / 刀具不可达 / 余量不足，请修改图纸后重提'
+        : '请写明退回原因，例如：厂家反馈不给做 / 超加工极限 / 缺货停产，请调整后重提')
+    : hasReject
+      ? '通过可留空；点「退回修改」时必须填写退回原因或修改备注'
+      : (actions.includes('cncComplete') ? '选填：可备注加工完工情况、取件位置或检验说明' : '审批意见或操作备注（选填）');
+  const headingTitle = onlyReject
+    ? (isCnc ? 'CNC 加工退回' : '未下单退回')
+    : actions.includes('cncComplete')
+      ? 'CNC 加工进度处理'
+      : '审批处理';
+  const headingIcon = onlyReject ? 'back' : actions.includes('cncComplete') ? 'cube' : 'check';
+  fields += field(noteLabel, `<textarea name="note" maxlength="1000"${onlyReject ? ' required' : ''} placeholder="${esc(notePlaceholder)}"></textarea>`, true);
+  return bodyPanel(headingTitle, headingIcon, `<form id="action-form" class="action-form" data-request-id="${esc(row?.id || '')}"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${REJECT_ACTIONS.has(a) ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
+}
+function renderRejectionNotesPanel(row) {
+  if (!row || row.trashedAt || row.state !== 'rejected') return '';
+  const notes = Array.isArray(row.rejectionNotes) ? row.rejectionNotes : [];
+  const listHtml = notes.length
+    ? `<ul class="pc-reject-note-list">${notes.map(item => `<li class="pc-reject-note-item${item.action === 'reject_note' ? ' is-supplement' : ''}">
+        <div class="pc-reject-note-meta">
+          ${badge(actionLabels[item.action] || item.action, item.action === 'reject_note' ? 'amber' : 'red')}
+          <strong>${esc(item.actorName || '审批人')}</strong>
+          ${item.adminOverride ? badge('代办') : ''}
+          <span class="subline">${esc(time(item.createdAt))}</span>
+        </div>
+        <p class="preserve">${esc(item.note)}</p>
+      </li>`).join('')}</ul>`
+    : '<p class="muted">暂无退回备注记录。</p>';
+  const addForm = row.canAddRejectNote
+    ? `<form id="reject-note-form" class="action-form pc-reject-note-form" data-request-id="${esc(row.id)}">
+        <div class="fields">${field('在退回单中补充备注（组长 / 负责人可见并同步申请人）', '<textarea name="note" rows="2" maxlength="2000" required placeholder="例如：补充修改尺寸、公差要求、材料替换建议或重提注意事项…"></textarea>', true)}</div>
+        <div class="actions"><button type="submit" class="btn primary">${icon('file')}保存退回备注</button></div>
+      </form>`
+    : '';
+  return `<section class="panel pc-reject-notes-panel" aria-label="退回单备注">
+    <div class="panel-head"><h2>${icon('alert')}退回原因与负责人备注 <span class="counter">${notes.length}</span></h2></div>
+    <div class="panel-body stack">${listHtml}${addForm}</div>
+  </section>`;
 }
 const eventNames = {quote_prepare:'创建铨洲送报批次',quote_result:'记录零件报价',quote_cancel:'撤销送报',quote_return:'采购退回零件', ...labels, ...actionLabels, created: '创建草稿', updated: '修改申请', edit: '修改申请', resubmit: '重新提交' };
 async function selectDetailItem(index, userInitiated = false) {
@@ -1600,7 +2293,7 @@ async function selectDetailItem(index, userInitiated = false) {
     if (entries.length) {
       stageEl.innerHTML = renderInlinePhotoStage(entries, 0, { esc, icon, targetAttr: 'data-detail-img' });
     } else {
-      stageEl.innerHTML = `<div class="pc-preview-message">${renderVisualThumb(item, { esc, parentReq: request })}<span>${item.drawingFileId ? '已附 DWG 二维图纸，可点击下方「下载 DWG」查看。' : '此物料无 STEP 三维模型或上传图片。'}</span></div>`;
+      stageEl.innerHTML = `<div class="pc-preview-message">${renderVisualThumb(item, { esc, parentReq: request })}<span>${item.drawingFileId ? '已附 DWG 二维图纸' : '暂无预览图'}</span></div>`;
     }
     return;
   }
@@ -1632,25 +2325,26 @@ async function detailPage(id, signal) {
   const row = request = result.request;
   const firstVisual = row.items.findIndex(it => it.fileId || it.images?.length);
   detailSelectedIndex = firstVisual >= 0 ? firstVisual : 0;
+  const isCnc = isCncRow(row);
   const timeline = row.events.length ? `<ol class="timeline">${row.events.map(event => `<li>${icon('clock')}<div><strong>${esc(eventNames[event.action] || event.action)}</strong> · ${esc(event.actorName)} ${event.adminOverride ? badge('代办') : ''}<div class="subline">${esc(time(event.createdAt))}</div>${event.note ? `<p class="preserve">${esc(event.note)}</p>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">暂无操作记录。</p>';
   const allChiefNames = row.chiefName || (meta.chiefs?.length ? meta.chiefs.map(c => c.name).join('、') : meta.chief?.name) || '待管理员指定';
-  const data = `<dl class="data-pairs">${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${pair('已填预算', money(row.totalCents))}${row.orderReference ? pair('订单号', row.orderReference) : ''}${row.supplier ? pair('供应商', row.supplier) : ''}${row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
+  const allCncNames = row.cncManagerName || (meta.cncManagers?.length ? meta.cncManagers.map(c => c.name).join('、') : meta.cncPrincipal?.name) || '待管理员指定';
+  const data = `<dl class="data-pairs">${pair('申请类型', isCnc ? 'CNC 加工申请' : '普通采购申请')}${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${isCnc ? pair('CNC 负责人', allCncNames) : pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${isCnc ? '' : pair('已填预算', money(row.totalCents))}${!isCnc && row.orderReference ? pair('订单号', row.orderReference) : ''}${!isCnc && row.supplier ? pair('供应商', row.supplier) : ''}${!isCnc && row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
   const canEdit = mayEdit(row), actions = actionsFor(row), canWithdraw = canWithdrawRow(row), canTrash = canTrashRow(row), canManageTrash = canManageTrashRow(row);
   const withdrawBox = canWithdraw
     ? bodyPanel(
         '主动撤回与修改',
         'back',
         `<form id="withdraw-form" class="action-form" data-request-id="${esc(row.id)}" data-title="${esc(row.title)}">
-          <p class="muted">当前处于「${esc(labels[row.state] || row.state)}」阶段，采购尚未确认购买。可随时主动撤回为草稿，修改物料、数量、单件备注或附件后重新提交组长审批。</p>
-          <div class="fields">${field('撤回说明（选填）', '<textarea name="note" rows="2" maxlength="2000" placeholder="例如：补充漏填物料 / 调整规格或数量 / 修改单件备注"></textarea>', true)}</div>
+          <div class="fields">${field('撤回说明（选填）', '<textarea name="note" rows="2" maxlength="2000" placeholder="例如：补充漏填零件 / 调整规格或数量 / 修改单件备注"></textarea>', true)}</div>
           <div class="actions">
             <button type="submit" class="btn primary" name="after" value="edit">${icon('back')}撤回并重新修改</button>
             <button type="submit" class="btn" name="after" value="draft">仅撤回为草稿</button>
           </div>
         </form>`
       )
-    : (!row.trashedAt && row.state === 'approved' && String(row.applicantId) === String(meta.user.id) && Number(row.quotePendingCount || 0) > 0
-      ? bodyPanel('暂不可主动撤回', 'alert', `<p class="muted">本单当前有 ${esc(row.quotePendingCount)} 件零件正在铨洲报价核对中；如需撤回修改，请先联系采购负责人撤销送报。</p>`)
+    : (!row.trashedAt && !isCnc && row.state === 'approved' && String(row.applicantId) === String(meta.user.id) && Number(row.quotePendingCount || 0) > 0
+      ? bodyPanel('暂不可主动撤回', 'alert', `<p class="muted">铨洲核价中（${esc(row.quotePendingCount)} 件）</p>`)
       : '');
   const origin=row.revisionOf;
   const returnOrigin = row.returnedFrom;
@@ -1658,43 +2352,46 @@ async function detailPage(id, signal) {
     ? bodyPanel(
         '单件退回说明',
         'alert',
-        `<div class="stack"><div class="subline">退回人：<strong>${esc(returnOrigin.actorName || '审批人')}</strong>${returnOrigin.createdAt ? ` · ${esc(time(returnOrigin.createdAt))}` : ''}${returnOrigin.sourceState ? ` · 退回阶段：${esc(labels[returnOrigin.sourceState] || returnOrigin.sourceState)}` : ''}</div><p class="preserve">${esc(returnOrigin.reason)}</p><div class="buttons">${btnLink(reqHash(returnOrigin.requestId), `查看原采购单「${returnOrigin.requestTitle || '原申请'}」`, 'back')}</div></div>`
+        `<div class="stack"><div class="subline">退回人：<strong>${esc(returnOrigin.actorName || '审批人')}</strong>${returnOrigin.createdAt ? ` · ${esc(time(returnOrigin.createdAt))}` : ''}${returnOrigin.sourceState ? ` · 退回阶段：${esc(rowStateLabel(returnOrigin.sourceState, row.requestKind))}` : ''}</div><p class="preserve">${esc(returnOrigin.reason)}</p><div class="buttons">${btnLink(reqHash(returnOrigin.requestId), `查看原申请单「${returnOrigin.requestTitle || '原申请'}」`, 'back')}</div></div>`
       )
     : '';
-  const repair=origin ? bodyPanel('退回问题与修复','alert',`<p class="preserve">${esc(origin.reason)}</p><div class="buttons">${btnLink(reqHash(origin.requestId),'查看原申请','back')}<a class="btn compact" href="${fileUrl(origin.fileId)}" download>下载退回 STEP</a></div>` + (row.revisions||[]).map((rev,i)=>`<p><b>第 ${i+1} 次送审</b> · ${esc(time(rev.createdAt))}</p><p class="preserve">${esc(rev.note)}</p><a class="btn compact" href="${fileUrl(rev.fileId)}" download>下载送审 STEP</a> · ${esc(rev.snapshot.category || rev.snapshot.process)} · ${rev.snapshot.quantity} 件 · ${rev.snapshot.threads.length} 处攻丝`).join('')) : '';
-  const warehouseBox = !row.trashedAt && ['ordered','received'].includes(row.state)
-    ? bodyPanel('待拍照入库', 'stock', `<div class="stack"><p class="muted">采购已审批通过，到货后请前往入库管理逐项拍照确认入库。</p><div class="actions">${btnLink('/warehouse/#pending', '去入库管理拍照入库', 'stock', true)}</div></div>`)
+  const repair=origin ? bodyPanel('退回问题与修复','alert',`<p class="preserve">${esc(origin.reason)}</p>${origin.parentNotes ? `<div class="pc-note-callout pc-note-request"><strong>原采购单申请说明</strong><p class="preserve">${esc(origin.parentNotes)}</p></div>` : ''}<div class="buttons">${btnLink(reqHash(origin.requestId),'查看原申请','back')}<a class="btn compact" href="${fileUrl(origin.fileId)}" download>下载退回 STEP</a></div>` + (row.revisions||[]).map((rev,i)=>`<p><b>第 ${i+1} 次送审</b> · ${esc(time(rev.createdAt))}</p><p class="preserve">${esc(rev.note)}</p><a class="btn compact" href="${fileUrl(rev.fileId)}" download>下载送审 STEP</a> · ${esc(rev.snapshot.category || rev.snapshot.process)} · ${rev.snapshot.quantity} 件 · ${rev.snapshot.threads.length} 处攻丝`).join('')) : '';
+  const canGoWarehouse = isCnc ? row.state === 'received' : ['ordered','received'].includes(row.state);
+  const warehouseBox = !row.trashedAt && canGoWarehouse
+    ? bodyPanel('待拍照入库', 'stock', `<div class="actions">${btnLink('/warehouse/#pending', '去入库管理拍照入库', 'stock', true)}</div>`)
     : !row.trashedAt && row.state === 'stocked'
-      ? bodyPanel('已完成入库', 'check', `<div class="stack"><p class="muted">本单全部物料均已拍照验收并入库。</p><div class="actions">${btnLink('/warehouse/#received', '查看入库照片与凭证', 'stock')}</div></div>`)
+      ? bodyPanel('已完成入库', 'check', `<div class="actions">${btnLink('/warehouse/#received', '查看入库照片与凭证', 'stock')}</div>`)
       : '';
 
-  const logisticsBox = row.trashedAt ? '' : renderRequestLogisticsPanel(row, meta, {
+  const logisticsBox = (row.trashedAt || isCnc) ? '' : renderRequestLogisticsPanel(row, meta, {
     esc, icon, time, editingParcelId, mcpCandidates: detailMcpCandidates,
   });
+
+  const rejectNotesBox = renderRejectionNotesPanel(row);
 
   const trashBanner = row.trashedAt
     ? `<section class="panel pc-trash-banner" role="region" aria-label="回收站状态">
         <div class="pc-trash-banner-main">
           <div class="pc-track-Headline">
             ${row.trashType === 'superseded' ? badge('回收站 · 已被顶掉', 'purple') : badge('回收站 · 已撤销', 'amber')}
-            ${badge(`原状态：${labels[row.state] || row.state}`)}
+            ${badge(`原状态：${rowStateLabel(row)}`)}
             <strong>${row.remainingDays > 0 ? `剩余 ${row.remainingDays} 天后自动彻底清理` : '即将到期自动彻底清理'}</strong>
           </div>
           <div class="subline">
             移入人：${esc(row.trashedByName || '—')} · 移入时间：${esc(time(row.trashedAt))} · 到期清理：${esc(time(row.expiresAt))}
             ${row.trashReason ? ` · 原因：${esc(row.trashReason)}` : ''}
-            ${row.supersededById ? ` · <a href="${esc(reqHash(row.supersededById))}">查看顶掉它的新采购单「${esc(row.supersededByTitle || '点击查看')}」 ›</a>` : ''}
+            ${row.supersededById ? ` · <a href="${esc(reqHash(row.supersededById))}">查看顶掉它的新申请单「${esc(row.supersededByTitle || '点击查看')}」 ›</a>` : ''}
           </div>
         </div>
         ${canManageTrash ? `<div class="buttons">
-          <button type="button" class="btn primary" data-do="restore-request">${icon('refresh')}恢复此采购单</button>
+          <button type="button" class="btn primary" data-do="restore-request">${icon('refresh')}恢复此申请单</button>
           <button type="button" class="btn danger" data-do="purge-request">${icon('trash')}彻底删除</button>
         </div>` : ''}
       </section>`
     : '';
 
   const reqImagesPanel = row.images?.length
-    ? bodyPanel(`采购单附图（${row.images.length}）`, 'image', `<div class="pc-detail-req-gallery">${row.images.map((img, i) => `<div class="pc-side-gallery-item">
+    ? bodyPanel(`申请单附图（${row.images.length}）`, 'image', `<div class="pc-detail-req-gallery">${row.images.map((img, i) => `<div class="pc-side-gallery-item">
         <button type="button" class="pc-side-gallery-thumb" data-do="view-req-image" data-index="${i}" title="查看大图：${esc(img.name)}">
           <img src="${esc(fileUrl(img.id))}" alt="${esc(img.name)}" loading="lazy">
         </button>
@@ -1706,7 +2403,8 @@ async function detailPage(id, signal) {
     : '';
 
   const headerActions = [
-    row.trashedAt ? badge('回收站中', 'amber') : (row.activeItemCount===0?badge('全部零件已退回','amber'):stateBadge(row.state)),
+    isCnc ? badge('CNC 加工单', 'purple') : '',
+    row.trashedAt ? badge('回收站中', 'amber') : (row.activeItemCount===0?badge('全部零件已退回','amber'):stateBadge(row)),
     canEdit ? '<button type="button" class="btn" data-do="edit-request">编辑申请</button>' : '',
     canWithdraw ? `<button type="button" class="btn primary" data-do="withdraw-request">${icon('back')}撤回并修改</button>` : '',
     canTrash ? `<button type="button" class="btn" data-do="supersede-request">${icon('refresh')}修改重提（顶掉此单）</button>` : '',
@@ -1718,7 +2416,7 @@ async function detailPage(id, signal) {
     ? `<a href="#trash">${icon('back')} 返回回收站</a> · <a href="#requests">采购工作台</a>`
     : `<a href="#requests">${icon('back')} 返回采购工作台</a>`;
 
-  view.innerHTML = `<div class="breadcrumb">${backLink}</div>` + title(row.title, '', headerActions) + trashBanner + (row.trashedAt ? '' : renderRequestTrackerBanner(row, meta, { esc, icon })) + `<div class="layout pc-detail-layout"><div class="stack">${repair}${itemRepair}${logisticsBox}${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request', row, detailSelectedIndex))}${reqImagesPanel}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><aside class="stack pc-detail-side">${row.items.length ? '<section class="panel" id="detail-preview-panel"></section>' : ''}${bodyPanel('申请信息', 'file', data)}${actionForm(actions)}${withdrawBox}${warehouseBox}</aside></div>`;
+  view.innerHTML = `<div class="breadcrumb">${backLink}</div>` + title(row.title, '', headerActions) + trashBanner + (row.trashedAt ? '' : renderRequestTrackerBanner(row, meta, { esc, icon })) + `<div class="layout pc-detail-layout"><div class="stack">${rejectNotesBox}${repair}${itemRepair}${logisticsBox}${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request', row, detailSelectedIndex))}${reqImagesPanel}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><aside class="stack pc-detail-side">${row.items.length ? '<section class="panel" id="detail-preview-panel"></section>' : ''}${bodyPanel('申请信息', 'file', data)}${actionForm(actions, row)}${withdrawBox}${warehouseBox}</aside></div>`;
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
   if (row.items.length) selectDetailItem(detailSelectedIndex, false);
 }
@@ -1728,15 +2426,34 @@ async function applyAction(form, action) {
   }
   if (!action || !actionsFor(request).includes(action)) throw new Error('当前账号或申请状态不支持此操作，请刷新申请单。');
   const f = inputs(form);
-  if (['reject','chiefReject','orderReject'].includes(action) && !f.note.trim()) throw new Error('请填写退回原因，便于申请人修改。');
+  if (REJECT_ACTIONS.has(action) && !f.note.trim()) throw new Error('请填写退回备注 / 原因，便于申请人修改。');
   const data = { action };
   for (const key of ['note', 'supplier', 'orderReference', 'trackingNumber', 'location']) if (f[key]?.trim()) data[key] = f[key].trim();
   const id = request.id;
-  await api(`${reqUrl(id)}/actions`, { method: 'POST', data });
+  const isCnc = isCncRow(request);
+  const actionRes = await api(`${reqUrl(id)}/actions`, { method: 'POST', data });
+  const nextState = actionRes?.request?.state || '';
   delete baskets.drafts[`request-${id}`];
-  if (baskets.active === `request-${id}`) baskets.active = 'local';
+  if (baskets.active === `request-${id}`) baskets.active = isCnc ? 'cnc' : 'local';
   remember();
-  notify(action === 'chiefApprove' ? '采购审批通过，物料已进入待入库。' : action === 'approve' ? '审核已通过，已转交采购总负责人。' : action === 'orderReject' ? '已从未下单退回给申请人修改。' : `已完成${actionLabels[action]}。`);
+  const doneMsg = action === 'chiefApprove'
+    ? '采购审批通过，物料已进入待入库。'
+    : action === 'approve'
+      ? (nextState === 'ordered'
+        ? (isCnc ? '组长批已通过，且已触发 CNC 负责人自动审批并进入「加工中」。' : '初审已通过，且已触发采购终审自动审批，物料已进入待入库。')
+        : (isCnc ? '组长批已通过，已转交 CNC 负责人审批并发送飞书通知。' : '审核已通过，已转交采购总负责人。'))
+      : action === 'cncApprove'
+        ? 'CNC 负责人批已通过，已进入「加工中」。'
+        : action === 'cncComplete'
+          ? 'CNC 加工已完成，已转入「待入库」，可前往入库管理拍照入库。'
+          : action === 'cncReject'
+            ? 'CNC 负责人已退回该加工单，退回备注已记录。'
+            : action === 'cncProcessingReject'
+              ? '已从加工中退回给申请人修改，退回备注已记录。'
+              : action === 'orderReject'
+                ? '已从未下单退回给申请人修改。'
+                : `已完成${actionLabels[action]}。`;
+  notify(doneMsg);
   meta = await api('/meta'); navigation.update(meta);
   await render();
 }
@@ -1762,6 +2479,10 @@ function closePreview() {
 const disciplineTitleMap = Object.fromEntries(disciplines.map(d => [d.id, d.title]));
 const metaLabels = [
   ['subCategory', '细分类别'],
+  ['rawShape', '原料形状'],
+  ['lengthMm', '长'],
+  ['widthMm', '宽'],
+  ['heightMm', '高'],
   ['surface', '表面处理'],
   ['tolerance', '公差与粗糙度'],
   ['layers', '板子层数'],
@@ -1781,15 +2502,18 @@ function canReturnSingleItem(item, row = request) {
   if (!meta || !row || !item || row.trashedAt) return false;
   if (item.returnReason || item.quoteState === 'returned') return false;
   if (row.itemReceipts?.[item.id] || item.receiptId) return false;
-  if (['pending', 'issue'].includes(item.quoteState)) return false;
+  if (!isCncRow(row) && ['pending', 'issue'].includes(item.quoteState)) return false;
   const owner = String(row.applicantId) === String(meta.user.id);
   if (row.state === 'submitted') {
     return Boolean((row.reviewerIds || []).includes(meta.user.id) || (!owner && meta.user.superAdmin));
   }
   if (row.state === 'approved') {
-    return Boolean(meta.procurementChief || meta.user.superAdmin);
+    return isCncRow(row)
+      ? Boolean(meta.cncManager || meta.user.superAdmin)
+      : Boolean(meta.procurementChief || meta.user.superAdmin);
   }
   if (row.state === 'ordered') {
+    if (isCncRow(row)) return canReturnOrderRole(row);
     return isUnplacedOrder(row) && canReturnOrderRole(row);
   }
   return false;
@@ -1860,7 +2584,7 @@ async function openItemDetail(index, sourceRow = request) {
     ? badge('已单独退回', 'red')
     : itemReceipt
       ? badge('已拍照入库', 'green')
-      : stateBadge(row.state);
+      : stateBadge(row);
   const navBtns = items.length > 1
     ? `<button type="button" class="btn compact" data-do="item-detail-prev" ${idx <= 0 ? 'disabled' : ''}>‹ 上一件</button><span class="counter">${idx + 1} / ${items.length}</span><button type="button" class="btn compact" data-do="item-detail-next" ${idx >= items.length - 1 ? 'disabled' : ''}>下一件 ›</button>`
     : '';
@@ -1869,17 +2593,17 @@ async function openItemDetail(index, sourceRow = request) {
     item.drawingFileId ? `<a class="btn compact" href="${esc(fileUrl(item.drawingFileId))}" download>下载 DWG</a>` : '',
     item.archiveFileId ? `<a class="btn compact" href="${esc(fileUrl(item.archiveFileId))}" download>${icon('file')}Gerber (.zip)</a>` : '',
     safeUrl(item.url) ? `<a class="btn compact" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">打开商品链接 ${icon('link')}</a>` : '',
-    item.quoteId && canQuote() ? btnLink('#quote/' + enc(item.quoteId), '报价回执', 'file') : '',
-    item.revisionId ? btnLink(reqHash(item.revisionId), '查看修复 · ' + (labels[item.revisionState] || ''), 'clock') : '',
-    item.returnRevisionId ? btnLink(reqHash(item.returnRevisionId), '查看修订单 · ' + (labels[item.returnRevisionState] || ''), 'clock') : '',
+    item.quoteId && canQuote() && !isCncRow(row) ? btnLink('#quote/' + enc(item.quoteId), '报价回执', 'file') : '',
+    item.revisionId ? btnLink(reqHash(item.revisionId), '查看修复 · ' + rowStateLabel(item.revisionState, row.requestKind), 'clock') : '',
+    item.returnRevisionId ? btnLink(reqHash(item.returnRevisionId), '查看修订单 · ' + rowStateLabel(item.returnRevisionState, row.requestKind), 'clock') : '',
     itemReceipt?.hasPhoto !== false && itemReceipt?.receiptId ? `<a class="btn compact" href="/api/warehouse/receipts/${enc(itemReceipt.receiptId)}/photo" target="_blank" rel="noopener">查看入库照片</a>` : '',
-    route().name !== 'request' ? `<a class="btn compact" href="${esc(reqHash(row.id))}" data-do="close-preview">进入完整采购单</a>` : '',
+    route().name !== 'request' ? `<a class="btn compact" href="${esc(reqHash(row.id))}" data-do="close-preview">进入完整申请单</a>` : '',
   ].filter(Boolean).join('');
 
   const visualPane = item.fileId
     ? `<div class="stack pc-item-detail-visual">
         ${viewerPanel('preview', '正在读取原始 STEP…')}
-        ${bodyPanel('孔位与加工标注', 'tag', `<p id="preview-pick" class="muted">点击三维模型孔壁或标注可定位查看。</p>${markList(marks, parsedSpec.notes, false)}`)}
+        ${bodyPanel('孔位与加工标注', 'tag', `<p id="preview-pick" class="muted"></p>${markList(marks, parsedSpec.notes, false)}`)}
         ${photos.length ? renderSideImageGallery(photos, { esc, icon, title: '上传图片 / 附图', zoomAttr: 'data-item-modal-img-zoom' }) : ''}
       </div>`
     : photos.length
@@ -1887,25 +2611,22 @@ async function openItemDetail(index, sourceRow = request) {
           ${bodyPanel(`参考图片 / 附图（${photos.length}）`, 'image', `<div id="item-modal-photo-stage" class="pc-inline-preview pc-item-modal-photo">${renderInlinePhotoStage(photos, 0, { esc, icon, targetAttr: 'data-item-modal-img' })}</div>`)}
         </div>`
       : `<div class="stack pc-item-detail-visual">
-          ${bodyPanel('货品外观 / 图纸', 'part', `<div class="pc-preview-message">${renderVisualThumb(item, { esc, parentReq: row })}<span>${item.drawingFileId ? '已附 DWG 二维图纸，可点击右侧「下载 DWG」查看。' : item.archiveFileId ? '已附 Gerber 制板压缩包，可点击右侧下载。' : '此货品无 STEP 三维模型或上传图片。'}</span></div>`)}
+          ${bodyPanel('货品外观 / 图纸', 'part', `<div class="pc-preview-message">${renderVisualThumb(item, { esc, parentReq: row })}<span>${item.drawingFileId ? '已附 DWG 二维图纸' : item.archiveFileId ? '已附 Gerber 压缩包' : '暂无预览图'}</span></div>`)}
         </div>`;
 
   const noteCard = item.note
     ? `<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">${esc(item.note)}</p></div>`
     : '';
+  const reqNoteCard = row.notes
+    ? `<div class="pc-note-callout pc-note-request"><strong>整单申请备注</strong><p class="preserve">${esc(row.notes)}</p></div>`
+    : '';
 
-  const stageHint = row.state === 'submitted'
-    ? '当前处于「待组长审批」阶段'
-    : row.state === 'approved'
-      ? '当前处于「待采购审批」阶段'
-      : '当前处于「未下单」阶段';
   let returnSection = '';
   if (canReturn) {
     returnSection = bodyPanel(
       '单独退回此货品',
       'back',
       `<form id="item-return-form" class="action-form pc-item-return-card" data-request-id="${esc(row.id)}" data-item-id="${esc(item.id)}" data-item-name="${esc(item.name)}">
-        <p class="muted">${esc(stageHint)}。仅将此件退回给申请人（<strong>${esc(row.applicantName)}</strong>）生成独立修订单修改重提；本采购单内其余未退回货品不受影响、可继续审批采购。若本单全部货品均被单独退回，原单将自动移入回收站并由修订单替代。</p>
         <div class="fields">${field('单独退回原因（必填）', '<textarea name="reason" rows="3" maxlength="2000" required placeholder="例如：规格型号不对 / 数量需修改 / 缺少图纸或链接 / 厂家不接单，请修改后重新提交"></textarea>', true)}</div>
         <p class="inline-error" id="item-detail-error" role="alert" hidden></p>
         <div class="actions"><button class="btn danger" type="submit">${icon('back')}单独退回此货品</button></div>
@@ -1916,21 +2637,19 @@ async function openItemDetail(index, sourceRow = request) {
     const revState = item.returnRevisionState || item.revisionState;
     const reasonText = item.returnReason || item.quoteReason || '该货品已退回。';
     const whoLine = item.returnActorName
-      ? `<div class="subline">退回人：<strong>${esc(item.returnActorName)}</strong>${item.returnCreatedAt ? ` · ${esc(time(item.returnCreatedAt))}` : ''}${item.returnSourceState ? ` · 阶段：${esc(labels[item.returnSourceState] || item.returnSourceState)}` : ''}</div>`
+      ? `<div class="subline">退回人：<strong>${esc(item.returnActorName)}</strong>${item.returnCreatedAt ? ` · ${esc(time(item.returnCreatedAt))}` : ''}${item.returnSourceState ? ` · 阶段：${esc(rowStateLabel(item.returnSourceState, row.requestKind))}` : ''}</div>`
       : '';
     returnSection = bodyPanel(
       '已单独退回记录',
       'alert',
-      `<div class="stack">${whoLine}<p class="preserve">${esc(reasonText)}</p>${revId ? `<div class="buttons">${btnLink(reqHash(revId), '前往修订单 · ' + (labels[revState] || revState || '查看'), 'clock')}</div>` : ''}</div>`
+      `<div class="stack">${whoLine}<p class="preserve">${esc(reasonText)}</p>${revId ? `<div class="buttons">${btnLink(reqHash(revId), '前往修订单 · ' + rowStateLabel(revState, row.requestKind), 'clock')}</div>` : ''}</div>`
     );
   } else if (['pending', 'issue'].includes(item.quoteState) && canQuote()) {
-    returnSection = bodyPanel('铨洲报价核对中', 'file', `<div class="stack"><p class="muted">该零件当前正在铨洲报价批次中，请在报价回执页按零件退回或撤销送报。</p><div class="buttons">${btnLink('#quote/' + enc(item.quoteId), '打开报价回执', 'file')}</div></div>`);
-  } else if (row.state === 'ordered' && !isUnplacedOrder(row) && canReturnOrderRole(row) && !itemReceipt) {
-    returnSection = bodyPanel('单件退回说明', 'alert', '<p class="muted">本采购单已关联订单或快递包裹，无法直接退回。若厂家取消订单，请先在详情页移除关联包裹恢复「未下单」状态后再单独退回。</p>');
+    returnSection = bodyPanel('铨洲报价核对中', 'file', `<div class="buttons">${btnLink('#quote/' + enc(item.quoteId), '打开报价回执', 'file')}</div>`);
   }
 
   const infoPane = `<div class="stack pc-item-detail-info">
-    ${noteCard}
+    ${noteCard}${reqNoteCard}
     ${bodyPanel('货品详细信息', 'part', `<div class="stack">${renderItemDetailMetaPairs(item, row)}${cleanSpec ? `<div><div class="subline">完整规格 / 加工要求</div><p class="preserve pc-spec">${esc(cleanSpec)}</p></div>` : ''}${!item.note ? '<div class="subline">单件备注：—</div>' : ''}${links ? `<div class="buttons">${links}</div>` : ''}</div>`)}
     ${bodyPanel('当前状态与进度', 'clock', renderItemProgressCell(item, row, { esc }))}
     ${returnSection}
@@ -1941,7 +2660,7 @@ async function openItemDetail(index, sourceRow = request) {
       <div class="actions">${navBtns}<button type="button" class="btn compact" data-do="close-preview" aria-label="关闭详情">${icon('close')}</button></div>
     </div>
     <div class="dialog-body pc-item-detail-grid">${visualPane}${infoPane}</div>`;
-  dialog.showModal();
+  markDialogOpened(dialog);
 
   if (item.fileId) {
     try {
@@ -2000,7 +2719,7 @@ function openImagePreview(images, startIndex = 0, titleText = '', returnTo = nul
   dialog.classList.add('pc-image-modal');
   lightbox = { images: list, index: Math.max(0, Math.min(startIndex, list.length - 1)), title: titleText, returnTo };
   renderLightboxContent();
-  dialog.showModal();
+  markDialogOpened(dialog);
 }
 function pickPreview(face, focus = false) {
   const activeModal = modal || itemModal;
@@ -2016,8 +2735,8 @@ async function openPreview(item) {
   const ctx = modal = { item, controller: new AbortController(), viewer: null };
   const signal = ctx.controller.signal;
   dialog.classList.add('pc-cad-modal');
-  $('#preview-content').innerHTML = `<div class="dialog-head"><h2 id="preview-title">3D 模型预览 · ${esc(item.name)}</h2><div class="actions"><a class="btn compact" href="${esc(fileUrl(item.fileId))}" download>下载 STEP</a>${item.drawingFileId ? `<a class="btn compact" href="${esc(fileUrl(item.drawingFileId))}" download>下载 DWG</a>` : ''}<button class="btn compact" data-do="close-preview" aria-label="关闭预览">${icon('close')}</button></div></div><div class="dialog-body pc-cad-modal-body">${viewerPanel('preview', '正在读取原始 STEP…')}${bodyPanel('孔位与加工标注', 'tag', `<p id="preview-pick" class="muted">点击三维模型孔壁或标注可定位查看。</p>${markList(itemHoleMarks(item), detailSpecs(item.spec).notes, false)}`)}</div>`;
-  dialog.showModal();
+  $('#preview-content').innerHTML = `<div class="dialog-head"><h2 id="preview-title">3D 模型预览 · ${esc(item.name)}</h2><div class="actions"><a class="btn compact" href="${esc(fileUrl(item.fileId))}" download>下载 STEP</a>${item.drawingFileId ? `<a class="btn compact" href="${esc(fileUrl(item.drawingFileId))}" download>下载 DWG</a>` : ''}<button class="btn compact" data-do="close-preview" aria-label="关闭预览">${icon('close')}</button></div></div><div class="dialog-body pc-cad-modal-body">${viewerPanel('preview', '正在读取原始 STEP…')}${bodyPanel('孔位与加工标注', 'tag', `<p id="preview-pick" class="muted"></p>${markList(itemHoleMarks(item), detailSpecs(item.spec).notes, false)}`)}</div>`;
+  markDialogOpened(dialog);
   try {
     const [response, factory] = await Promise.all([fetchChecked(fileUrl(item.fileId), { signal }), viewerFactory()]);
     const buffer = await response.arrayBuffer();
@@ -2051,24 +2770,45 @@ function viewerTool(button) {
 let remoteQuery = '', remotePages = [''], nextRemotePage = '';
 const syncNames = { pending: '待同步', synced: '已同步', failed: '同步失败' };
 function stockRows(items, remote = false) {
-  if (!items.length) return empty('stock', '没有符合条件的库存', remote ? '可以调整关键词再查询。' : '完成入库后，物料数量和库位会显示在这里。');
+  if (!items.length) return empty('stock', '没有符合条件的库存', '');
   const headers = ['物料名称', '规格', '库存数量', '库位'];
   if (!remote) headers.push('更新时间');
   return table(headers, items.map(it => `<tr><td class="item-name">${esc(it.name)}${remote ? '' : '<div>' + badge(it.category) + '</div>'}</td><td class="preserve">${esc(it.spec || '—')}</td><td class="num">${esc(it.quantity)} ${esc(it.unit)}</td><td>${esc(it.location || '—')}</td>${remote ? '' : `<td class="num">${esc(time(it.updatedAt))}</td>`}</tr>`));
 }
 function receiptRows(receipts) {
-  if (!receipts.length) return empty('clock', '暂无入库流水', '入库后可在此查看入库人和飞书同步状态。');
-  return table(['物料 / 申请单', '数量', '库位', '入库人', '时间', '飞书流水'], receipts.map(receipt => `<tr><td><a class="item-name" href="${esc(reqHash(receipt.requestId))}">${esc(receipt.itemName)}</a><div>${badge(receipt.category)}${receipt.teamName ? ' ' + badge(receipt.teamName, 'blue') : ''}</div></td><td>${esc(receipt.quantity)} ${esc(receipt.unit || '')}</td><td>${esc(receipt.location || '—')}</td><td><strong>${esc(receipt.actorName || '—')}</strong></td><td class="num">${esc(time(receipt.createdAt))}</td><td>${badge(syncNames[receipt.feishuStatus] || receipt.feishuStatus || '未知', ({ synced: 'green', failed: 'red', pending: 'amber' })[receipt.feishuStatus])}</td></tr>`));
+  if (!receipts.length) return empty('clock', '暂无入库流水', '');
+  return table(['物料 / 申请单', '单件备注', '数量', '库位', '入库人', '时间', '飞书流水'], receipts.map(receipt => {
+    const noteHtml = [
+      receipt.note ? `<div class="pc-note-text" title="${esc(receipt.note)}">${esc(receipt.note)}</div>` : '',
+      receipt.requestNotes ? `<div class="pc-note-req-sub" title="申请备注：${esc(receipt.requestNotes)}">申请备注：${esc(receipt.requestNotes)}</div>` : '',
+    ].filter(Boolean).join('') || '<span class="muted">—</span>';
+    return `<tr><td><a class="item-name" href="${esc(reqHash(receipt.requestId))}">${esc(receipt.itemName)}</a><div>${badge(receipt.category)}${receipt.teamName ? ' ' + badge(receipt.teamName, 'blue') : ''}</div></td><td class="pc-note-cell">${noteHtml}</td><td>${esc(receipt.quantity)} ${esc(receipt.unit || '')}</td><td>${esc(receipt.location || '—')}</td><td><strong>${esc(receipt.actorName || '—')}</strong></td><td class="num">${esc(time(receipt.createdAt))}</td><td>${badge(syncNames[receipt.feishuStatus] || receipt.feishuStatus || '未知', ({ synced: 'green', failed: 'red', pending: 'amber' })[receipt.feishuStatus])}</td></tr>`;
+  }));
+}
+function notifyStatusCard(info, canRetry) {
+  if (!info) return '';
+  const statusLabel = info.configured ? badge('机器人已配置', 'green') : badge('待配置机器人凭据', 'amber');
+  const retryBtn = canRetry && info.configured && (info.failed > 0 || info.pending > 0)
+    ? '<button type="button" class="btn compact" data-do="retry-feishu-notify">立即补发通知</button>'
+    : '';
+  const counts = `<div class="subline">已送达 ${esc(info.sent)} 条 · 待发送 ${esc(info.pending + (info.sending || 0))} 条 · 失败 ${esc(info.failed)} 条${info.skipped ? ` · 跳过 ${esc(info.skipped)} 条` : ''}</div>`;
+  return bodyPanel(
+    '飞书采购提交通知',
+    'refresh',
+    `<div class="actions">${statusLabel}${retryBtn}</div>${counts}${info.lastError ? `<p class="subline">最近错误 · ${esc(info.lastError)}</p>` : ''}`
+  );
 }
 function syncPanel(status) {
-  const sync = hasRole('storekeeper') && status.baseConfigured ? '<button type="button" class="btn compact" data-do="sync-feishu">同步入库流水</button>' : '';
+  const canSyncWarehouse = Boolean((meta?.user?.role === 'admin' && !meta?.user?.personalOnly) || meta?.myRoles?.some(r => r.role === 'storekeeper'));
+  const sync = canSyncWarehouse && status.baseConfigured ? '<button type="button" class="btn compact" data-do="sync-feishu">同步入库流水</button>' : '';
   const counts = `<div class="subline">待同步 ${esc(status.pending)} 条 · 已同步 ${esc(status.synced)} 条 · 失败 ${esc(status.failed)} 条</div>`;
   const statusLabel = status.baseConfigured ? badge('流水表已配置', 'green') : badge('流水表未配置', 'amber');
-  return bodyPanel('飞书入库流水', 'refresh', `<div class="actions">${statusLabel}${sync}</div>${!status.baseConfigured ? `<p class="subline">${status.configured ? '已配置飞书应用，还需配置入库流水表。' : '在 NAS 配置飞书应用和入库流水表后可同步。'}</p>` : ''}${counts}${status.lastError ? `<p class="subline">最近错误 · ${esc(status.lastError)}</p>` : ''}`);
+  const warehouseCard = bodyPanel('飞书入库流水', 'refresh', `<div class="actions">${statusLabel}${sync}</div>${counts}${status.lastError ? `<p class="subline">最近错误 · ${esc(status.lastError)}</p>` : ''}`);
+  return warehouseCard + notifyStatusCard(status.notifications, Boolean(meta?.manageDuties || meta?.procurementChief || meta?.cncManager || hasRole('storekeeper')));
 }
 async function inventoryPage(signal) {
   const remote = route().key === 'feishu';
-  view.innerHTML = title('物料库存', '按物料名称、规格、车组或入库人查询数量、库位与流水。') + `<div class="stack"><div class="actions">${remote ? btnLink('#inventory', '本地库存', 'stock') : badge('本地库存', 'blue')}${remote ? badge('飞书现有库存', 'blue') : btnLink('#inventory/feishu', '飞书现有库存', 'layers')}</div><section class="panel"><form class="toolbar" id="inventory-filter">${searchBox(remote ? remoteQuery : stockQuery, remote ? '搜索名称或规格' : '搜索名称、规格、车组或入库人')}${remote ? '' : `<select name="category" aria-label="采购类别">${option('', '全部类别', stockKind)}${categoryOptions(stockKind)}</select>`}<button class="btn">查询</button></form><div id="stock-results">${loading('正在读取库存…')}</div></section><div id="stock-extra" class="stack"></div><div id="sync-status">${loading('正在读取飞书配置状态…')}</div></div>`;
+  view.innerHTML = title('物料库存', '') + `<div class="stack"><div class="actions">${remote ? btnLink('#inventory', '本地库存', 'stock') : badge('本地库存', 'blue')}${remote ? badge('飞书现有库存', 'blue') : btnLink('#inventory/feishu', '飞书现有库存', 'layers')}</div><section class="panel"><form class="toolbar" id="inventory-filter">${searchBox(remote ? remoteQuery : stockQuery, remote ? '搜索名称或规格' : '搜索名称、规格、单件备注、车组或入库人')}${remote ? '' : `<select name="category" aria-label="采购类别">${option('', '全部类别', stockKind)}${categoryOptions(stockKind)}</select>`}<button class="btn">查询</button></form><div id="stock-results">${loading('正在读取库存…')}</div></section><div id="stock-extra" class="stack"></div><div id="sync-status">${loading('正在读取飞书配置状态…')}</div></div>`;
   async function drawSync() {
     try {
       const status = await api('/feishu/status', { signal });
@@ -2091,7 +2831,7 @@ async function inventoryPage(signal) {
   const status = await drawSync();
   if (signal.aborted) return;
   if (status && status.inventoryConfigured === false) {
-    $('#stock-results').innerHTML = empty('layers', '飞书库存表尚未配置', '请由项管在 NAS 配置现有仓库表及其字段映射。');
+    $('#stock-results').innerHTML = empty('layers', '飞书库存表尚未配置', '');
     return;
   }
   const query = new URLSearchParams({ q: remoteQuery });
@@ -2114,6 +2854,16 @@ async function syncFeishu() {
   notify(`入库流水同步完成。已同步 ${result.synced} 条，失败 ${result.failed} 条，待同步 ${result.pending} 条。`, result.failed > 0);
   await render();
 }
+async function retryFeishuNotifications() {
+  const result = await api('/notifications/retry', { method: 'POST', data: {} });
+  notify(
+    result.lastError && result.batchSent === 0 && result.failed > 0
+      ? `飞书通知补发失败：${result.lastError}`
+      : `飞书通知补发完成。本次送达 ${result.batchSent ?? 0} 条，待发送 ${result.pending ?? 0} 条，失败 ${result.failed ?? 0} 条。`,
+    result.failed > 0
+  );
+  await render();
+}
 function memberLabel(user) {
   const status = user.directoryPending == null ? '站点账号' : user.directoryPending ? '待首次登录' : '';
   const parts = [user.name || user.username, user.departments, user.clubOffice, user.role === 'admin' ? '网站管理员' : '', status, '账号 ' + user.id];
@@ -2126,10 +2876,10 @@ async function permissionsPage(signal) {
   const current = await api('/meta', { signal });
   if (signal.aborted) return;
   meta = current;
-  $('#admin-link').hidden = !projectManager();
+  $('#admin-link').hidden = !meta.canAccessAdmin;
   navigation.update(meta);
-  if (!meta.manageDuties && !meta.cainiaoManager && !meta.procurementChief) {
-    view.innerHTML = empty('lock', '需要管理员或菜鸟驿站负责人权限', '车组负责人、全队采购负责人与菜鸟驿站负责人仅由管理员设置；菜鸟驿站扫码登录仅向已任命的菜鸟驿站负责人开放。', btnLink('#progress', '查看采购流程进度', 'truck', true));
+  if (!meta.manageDuties && !meta.cainiaoManager && !meta.procurementChief && !meta.cncManager) {
+    view.innerHTML = empty('lock', '需要管理员或相关负责人权限', '', btnLink('#progress', '查看采购流程进度', 'truck', true));
     return;
   }
 
@@ -2159,24 +2909,32 @@ async function permissionsPage(signal) {
     });
   }
 
+  const notifyInfo = (meta.manageDuties || meta.procurementChief || meta.cncManager)
+    ? await api('/notifications/status', { signal }).catch(() => null)
+    : null;
+  if (signal.aborted) return;
+  const notifyPanel = notifyStatusCard(notifyInfo, Boolean(meta.manageDuties || meta.procurementChief || meta.cncManager));
+
   const allChiefNames = (meta.chiefs || []).map(c => c.name).join('、') || '暂未指定';
+  const allCncNames = (meta.cncManagers || []).map(c => c.name).join('、') || '暂未指定';
   const allCainiaoNames = (meta.cainiaoManagers || []).map(c => c.name).join('、') || '暂未指定';
 
   if (!meta.manageDuties) {
+    const readOnlyPairs = `<dl class="data-pairs">${pair('全队采购负责人', allChiefNames)}${pair('CNC 负责人', allCncNames)}${pair('菜鸟驿站负责人', allCainiaoNames)}</dl>`;
     if (meta.cainiaoManager) {
-      const cainiaoReadOnly = `<p class="muted">当前菜鸟驿站负责人：<strong>${esc(allCainiaoNames)}</strong>；全队采购负责人：<strong>${esc(allChiefNames)}</strong>（职责任命仅管理员可修改）。你作为菜鸟驿站负责人，可在正下方扫码登录菜鸟驿站 / 淘宝 / 京东账号并自动同步采购订单与取件码。</p>`;
-      view.innerHTML = title('菜鸟驿站账号与订单同步', '菜鸟驿站负责人独立于采购负责人，扫码登录后自动全量同步并匹配站内采购快递。') +
+      view.innerHTML = title('菜鸟驿站账号与订单同步', '') +
         '<div class="stack">' +
-          bodyPanel('菜鸟驿站负责人', 'truck', cainiaoReadOnly, '<span class="badge">仅管理员可修改任命</span>') +
+          bodyPanel('当前负责人', 'truck', readOnlyPairs) +
+          notifyPanel +
           cainiaoBelowChief +
         '</div>';
       if (activeQrSession?.active) startQrPolling();
       return;
     }
-    const chiefReadOnly = `<p class="muted">当前全队采购负责人：<strong>${esc(allChiefNames)}</strong>；当前菜鸟驿站负责人：<strong>${esc(allCainiaoNames)}</strong>。两项职责已独立分开：采购负责人负责全队采购二审、送铨洲报价与汇总导出；菜鸟驿站扫码登录与快递同步由菜鸟驿站负责人独立操作。</p>`;
-    view.innerHTML = title('负责人与菜鸟驿站状态', '全队采购负责人与菜鸟驿站负责人职责名单（只读）。') +
+    view.innerHTML = title('负责人与通知状态', '') +
       '<div class="stack">' +
-        bodyPanel('职责分工说明', 'lock', chiefReadOnly, '<span class="badge">仅管理员可修改任命</span>') +
+        bodyPanel('当前负责人', 'lock', readOnlyPairs) +
+        notifyPanel +
         cainiaoBelowChief +
       '</div>';
     return;
@@ -2185,36 +2943,38 @@ async function permissionsPage(signal) {
   const teamForm = `<form id="team-form"><div class="fields">
     ${field('车组名称', '<input name="name" maxlength="100" placeholder="例如：步兵车组" required>', true)}
     </div><div class="form-foot"><button class="btn">创建车组</button></div></form>`;
-  view.innerHTML = title('负责人设置', '管理员可分别独立设置车组负责人、全队采购负责人与菜鸟驿站负责人（均支持多人）；菜鸟驿站与采购负责人互不绑定。', projectManager() ? btnLink('/admin/', '账号管理', 'team') : '') +
+  view.innerHTML = title('负责人设置', '', meta.canAccessAdmin ? btnLink('/admin/#duties', '职务管理', 'team') : '') +
     '<div class="stack">' +
-      panel('车组负责人', 'team', '<div id="team-leaders"></div>') +
-      panel('全队采购负责人', 'lock', '<div id="chief-leaders"></div>', '<span class="muted">负责采购二审、送铨洲报价与汇总导出 · 支持多人</span>') +
-      panel('菜鸟驿站负责人', 'truck', '<div id="cainiao-leaders"></div>', '<span class="muted">独立负责菜鸟 / 淘宝 / 京东扫码登录与快递同步 · 支持多人</span>') +
+      panel('车组采购审批', 'team', '<div id="team-leaders"></div>') +
+      panel('全队采购审批', 'lock', '<div id="chief-leaders"></div>') +
+      panel('CNC 负责人审批', 'cube', '<div id="cnc-leaders"></div>') +
+      panel('菜鸟驿站负责人', 'truck', '<div id="cainiao-leaders"></div>') +
+      notifyPanel +
       (meta.rosterEnabled ? '' : bodyPanel('创建车组', 'plus', teamForm)) +
       cainiaoBelowChief +
     '</div>';
 
   mountTeamLeaders($('#team-leaders'), {
     meta, initialTeam, memberLabel,
-    onSave:(button,data,editing) => write(button,async () => {
-      await api('/assignments',{method:editing ? 'PATCH' : 'PUT',data});
-      notify(editing ? '车组负责人已变更。' : '车组负责人已添加。'); await render();
-    }),
-    onRemove:(button,lead) => write(button,async () => {
-      const {removed} = await api('/assignments',{method:'DELETE',data:{teamId:lead.teamId,userId:lead.userId,role:'lead'}});
-      notify(removed ? '这条车组负责人任命已删除。' : '这条任命已不存在。'); await render();
+    onOverride:(button,data,msg) => write(button,async () => {
+      await api('/approver-overrides',{method:'POST',data});
+      notify(msg); await render();
     })
   });
 
   mountChiefEditors($('#chief-leaders'), {
     meta, memberLabel,
-    onSave:(button,data,editing) => write(button,async () => {
-      await api('/chiefs',{method:editing ? 'PATCH' : 'POST',data});
-      notify(editing ? '全队采购负责人已变更。' : '已添加全队采购负责人。'); await render();
-    }),
-    onRemove:(button,chief) => write(button,async () => {
-      const {removed} = await api('/chiefs',{method:'DELETE',data:{userId:chief.userId}});
-      notify(removed ? `已移除${chief.name}的采购负责人职责。` : '该任命已不存在。'); await render();
+    onOverride:(button,data,msg) => write(button,async () => {
+      await api('/approver-overrides',{method:'POST',data});
+      notify(msg); await render();
+    })
+  });
+
+  mountCncEditors($('#cnc-leaders'), {
+    meta, memberLabel,
+    onOverride:(button,data,msg) => write(button,async () => {
+      await api('/approver-overrides',{method:'POST',data});
+      notify(msg); await render();
     })
   });
 
@@ -2267,6 +3027,7 @@ function saveFormTyping(element) {
       cart().supersedesUpdatedAt = match?.updatedAt || '';
     }
     remember();
+    if (element.name === 'teamId') refreshCartScrewSummaryDom();
   }
   if (form?.id === 'machine-form' && Object.hasOwn(machine.values, element.name)) machine.values[element.name] = element.value;
 }
@@ -2300,6 +3061,22 @@ async function uploadGerber(chosen) {
 view.addEventListener('input', event => {
   const el = event.target;
   saveFormTyping(el);
+  if (el.dataset.vbatchRow !== undefined && el.dataset.vbatchField) {
+    const idx = Number(el.dataset.vbatchRow);
+    if (Number.isInteger(idx) && idx >= 0) {
+      ensureVendorBatchRows(idx + 1);
+      vendorBatchRows[idx][el.dataset.vbatchField] = el.value;
+      activeVendorBatchRow = idx;
+      updateVendorBatchMetaDom();
+      updateLiveScrewGrade();
+      if (['name', 'spec', 'material'].includes(el.dataset.vbatchField)) scheduleLiveFormStockMatch();
+    }
+    return;
+  }
+  if (el.form?.id === 'discipline-form' || el.form?.id === 'machine-form') {
+    if (el.form.id === 'discipline-form') updateLiveScrewGrade();
+    scheduleLiveFormStockMatch();
+  }
   if (el.form?.dataset.parcelForm && ['pickupCode', 'pickupStation', 'carrier', 'trackingNumber'].includes(el.name)) {
     el.dataset.smsAutofill = el.value.trim() ? 'manual' : '';
     return;
@@ -2336,8 +3113,11 @@ view.addEventListener('change', async event => {
     }
     if (el.form?.id === 'progress-filter-form' && (el.tagName === 'SELECT' || el.type === 'checkbox')) {
       const f = inputs(el.form);
+      const prevKind = progressFilters.requestKind;
       progressFilters.q = (f.q || '').trim();
       progressFilters.teamId = f.teamId || '';
+      progressFilters.requestKind = f.requestKind || '';
+      if (prevKind !== progressFilters.requestKind) progressFilters.stage = '';
       progressFilters.mine = Boolean(f.mine);
       progressFilters.hideStocked = Boolean(f.hideStocked);
       await render();
@@ -2370,8 +3150,24 @@ view.addEventListener('change', async event => {
     }
     if (el.id==='machine-no-taps') { machine.skipPreview=el.checked; if(el.checked)selectMark(null); updateMachineButton(); }
     if (el.name==='category' && el.form?.id==='machine-form') updateMachineButton();
-    if (el.id === 'pick-step' || el.id === 'pick-drawing') { takeFiles(el.files, el.id === 'pick-drawing'); el.value = ''; }
+    if (el.id === 'pick-step' || el.id === 'pick-drawing') { takeFiles(el.files, el.id === 'pick-drawing'); el.value = ''; scheduleLiveFormStockMatch(true); }
     if (el.id === 'pick-gerber') { const chosen = el.files[0]; el.value = ''; await uploadGerber(chosen); }
+    if (el.form?.id === 'discipline-form' || el.form?.id === 'machine-form') {
+      if (el.form.id === 'discipline-form') {
+        if (el.name === 'keepVendor') {
+          if (el.form.dataset.entryMode === 'batch') keepSharedBatch = el.checked;
+          else keepSharedSingle = el.checked;
+        }
+        updateLiveScrewGrade();
+      }
+      scheduleLiveFormStockMatch();
+    }
+    if (el.form?.id === 'discipline-form' && el.name === 'rawShape') {
+      const unitCtrl = el.form.elements.namedItem('unit');
+      if (unitCtrl && ['', '块', '根'].includes(unitCtrl.value.trim())) {
+        unitCtrl.value = el.value === '棒材' ? '根' : '块';
+      }
+    }
     if (el.form?.id === 'mark-form') {
       if (el.name === 'threadType') {
         const type = el.form.elements.threadType.value;
@@ -2463,8 +3259,11 @@ view.addEventListener('submit', async event => {
       }
       case 'progress-filter-form': {
         const f = inputs(form);
+        const prevKind = progressFilters.requestKind;
         progressFilters.q = (f.q || '').trim();
         progressFilters.teamId = f.teamId || '';
+        progressFilters.requestKind = f.requestKind || '';
+        if (prevKind !== progressFilters.requestKind) progressFilters.stage = '';
         progressFilters.mine = Boolean(f.mine);
         progressFilters.hideStocked = Boolean(f.hideStocked);
         await render(); return;
@@ -2500,6 +3299,18 @@ view.addEventListener('submit', async event => {
         await write(button, () => saveCart(form, intent === 'submit'));
         return;
       case 'action-form': await write(button, () => applyAction(form, intent)); return;
+      case 'reject-note-form': {
+        const reqId = form.dataset.requestId;
+        const note = (inputs(form).note || '').trim();
+        if (!reqId) throw new Error('申请单信息无效，请刷新页面后重试。');
+        if (!note) throw new Error('请填写退回备注内容。');
+        await write(button, async () => {
+          await api(`${reqUrl(reqId)}/actions`, { method: 'POST', data: { action: 'addRejectNote', note } });
+          notify('已在退回单中补充备注。');
+          await render();
+        });
+        return;
+      }
       case 'withdraw-form': {
         const reqId = form.dataset.requestId;
         const targetRow = (request && request.id === reqId) ? request : { id: reqId, title: form.dataset.title || '' };
@@ -2668,7 +3479,10 @@ document.addEventListener('click', async event => {
         if (route().name === 'cart') cartPage();
         else {
           const host = $('#inline-cart-host');
-          if (host) host.innerHTML = inlineSubmissionPanel(route().name === 'machining' || (route().name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining'));
+          if (host) {
+            host.innerHTML = inlineSubmissionPanel(route().name === 'cnc' || route().name === 'machining' || (route().name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining'));
+            scheduleCartStockMatch();
+          }
         }
         return;
       }
@@ -2693,13 +3507,173 @@ document.addEventListener('click', async event => {
       case 'boot': await boot(); return;
       case 'reload': await render(); return;
       case 'reset-filters': Object.assign(filters, { q: '', state: '', mine: false }); await render(); return;
-      case 'reset-progress-filters': Object.assign(progressFilters, { stage: '', teamId: '', q: '', mine: false, hideStocked: false }); await render(); return;
+      case 'reset-progress-filters': Object.assign(progressFilters, { stage: '', teamId: '', requestKind: '', q: '', mine: false, hideStocked: false }); await render(); return;
       case 'remove-line': {
         cart().items.splice(index, 1);
         remember();
         const host = $('#inline-cart-host');
-        if (host) host.innerHTML = inlineSubmissionPanel(route().name === 'machining' || (route().name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining'));
+        if (host) {
+          host.innerHTML = inlineSubmissionPanel(route().name === 'cnc' || route().name === 'machining' || (route().name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining'));
+          scheduleCartStockMatch();
+        }
         else cartPage();
+        return;
+      }
+      case 'entry-mode': {
+        const nextEntry = el.dataset.entryMode === 'batch' ? 'batch' : 'single';
+        if (!supportsVendorBatch(activeDiscipline, activeMode) || nextEntry === disciplineEntryMode) return;
+        const form = $('#discipline-form');
+        if (form && !form.dataset.key) {
+          const sharedVals = pickSharedFormValues(form, VENDOR_BATCH_SHARED_KEYS);
+          if (nextEntry === 'batch') {
+            const f = inputs(form);
+            const curName = (f.name || '').trim();
+            const curSpec = (f.spec || '').trim();
+            const curQty = (f.quantity || '').trim();
+            if (curName || curSpec) {
+              vendorBatchRows = [{ name: curName, spec: curSpec, quantity: curQty, unit: '', price: '', material: '' }];
+            }
+            ensureVendorBatchRows(3);
+            preservedFormShared = { discipline: activeDiscipline, mode: activeMode, values: sharedVals };
+          } else {
+            const first = vendorBatchRows.find(r => !isVendorBatchRowEmpty(r));
+            if (first) {
+              sharedVals.name = first.name || '';
+              sharedVals.spec = first.spec || '';
+              if (first.quantity) sharedVals.quantity = first.quantity;
+            }
+            preservedFormShared = { discipline: activeDiscipline, mode: activeMode, values: sharedVals };
+          }
+          activeVendorBatchRow = -1;
+        }
+        disciplineEntryMode = nextEntry;
+        submitPage(null);
+        return;
+      }
+      case 'reset-discipline-form': {
+        preservedFormShared = null;
+        vendorBatchRows = [blankVendorBatchRow(), blankVendorBatchRow(), blankVendorBatchRow()];
+        activeVendorBatchRow = -1;
+        imageUploadSeq++;
+        resetItemImages('', []);
+        submitPage(null);
+        return;
+      }
+      case 'batch-add-row': {
+        const nextIdx = vendorBatchRows.length;
+        vendorBatchRows.push(blankVendorBatchRow());
+        refreshVendorBatchTable(nextIdx);
+        return;
+      }
+      case 'batch-add-five': {
+        const nextIdx = vendorBatchRows.length;
+        for (let i = 0; i < 5; i++) vendorBatchRows.push(blankVendorBatchRow());
+        refreshVendorBatchTable(nextIdx);
+        return;
+      }
+      case 'batch-remove-row': {
+        if (!Number.isInteger(index) || index < 0 || index >= vendorBatchRows.length) return;
+        if (vendorBatchRows.length > 1) vendorBatchRows.splice(index, 1);
+        else vendorBatchRows[0] = blankVendorBatchRow();
+        if (activeVendorBatchRow >= vendorBatchRows.length) activeVendorBatchRow = vendorBatchRows.length - 1;
+        refreshVendorBatchTable();
+        return;
+      }
+      case 'batch-toggle-paste': {
+        const box = $('#pc-vendor-batch-paste');
+        if (!box) return;
+        box.hidden = !box.hidden;
+        if (!box.hidden) $('#pc-vendor-batch-paste-text')?.focus?.();
+        return;
+      }
+      case 'batch-apply-paste': {
+        const ta = $('#pc-vendor-batch-paste-text');
+        const parsed = parseVendorBatchLines(ta?.value || '', { defaultQuantity: '' });
+        if (!parsed.length) throw new Error('未识别到可解析的物品行，请每行至少填写一件物品名称。');
+        while (vendorBatchRows.length && isVendorBatchRowEmpty(vendorBatchRows[vendorBatchRows.length - 1])) {
+          vendorBatchRows.pop();
+        }
+        const startIdx = vendorBatchRows.length;
+        if (startIdx + parsed.length > 1000) throw new Error('单批最多 1000 行，请分批粘贴。');
+        vendorBatchRows.push(...parsed);
+        ensureVendorBatchRows(Math.max(3, vendorBatchRows.length));
+        if (ta) ta.value = '';
+        const box = $('#pc-vendor-batch-paste');
+        if (box) box.hidden = true;
+        refreshVendorBatchTable(startIdx);
+        notify(`已解析并追加 ${parsed.length} 行，请核对数量与 12.9 级检测后点击「批量加入本次采购单」。`);
+        return;
+      }
+      case 'apply-screw-129': {
+        const form = $('#discipline-form');
+        if (!form || form.dataset.discipline !== 'mechanical' || form.dataset.entryMode === 'batch') return;
+        const f = inputs(form);
+        const target = { name: f.name || '', spec: f.spec || '', material: f.material || '', note: f.itemNote || '' };
+        const check = inspectScrewGrade({ ...target, kind: 'standard', discipline: 'mechanical', category: f.category || '标准件', subCategory: f.subCategory || '' }, { discipline: 'mechanical' });
+        if (!check.isScrew || check.status === 'ok_12_9') return;
+        fixScrewGradeTo129(target, check);
+        if (form.elements.name) form.elements.name.value = target.name;
+        if (form.elements.spec) form.elements.spec.value = target.spec;
+        if (form.elements.material) form.elements.material.value = target.material;
+        if (form.elements.itemNote) form.elements.itemNote.value = target.note;
+        updateLiveScrewGrade();
+        scheduleLiveFormStockMatch();
+        return;
+      }
+      case 'apply-batch-screw-129': {
+        const form = $('#discipline-form');
+        if (!form || form.dataset.discipline !== 'mechanical' || form.dataset.entryMode !== 'batch') return;
+        let updated = 0;
+        if (form.elements.material && /(?<!\d)12[,，]9(?!\d)/.test(form.elements.material.value)) {
+          form.elements.material.value = form.elements.material.value.replace(GRADE_129_COMMA_GLOBAL_RE, '12.9');
+          updated++;
+        }
+        const f = inputs(form);
+        for (let i = 0; i < vendorBatchRows.length; i++) {
+          const row = vendorBatchRows[i];
+          if (!row || isVendorBatchRowEmpty(row)) continue;
+          const check = inspectScrewGrade({
+            kind: 'standard',
+            discipline: 'mechanical',
+            category: f.category || '标准件',
+            name: row.name,
+            spec: row.spec || row.name,
+            material: String(row.material ?? '').trim() || (f.material || '').trim(),
+            subCategory: f.subCategory || '',
+            note: f.itemNote || '',
+          }, { discipline: 'mechanical' });
+          if (check.status !== 'warn_missing') continue;
+          const target = { name: row.name || '', spec: row.spec || '', material: row.material || '', note: '' };
+          if (fixScrewGradeTo129(target, check)) {
+            row.name = target.name;
+            row.spec = target.spec;
+            row.material = target.material;
+            updated++;
+          }
+        }
+        refreshVendorBatchTable();
+        notify(updated ? `已将 ${updated} 行未标等级的螺丝设为 12.9级。` : '没有需要补标 12.9 级的螺丝。');
+        return;
+      }
+      case 'apply-cart-screw-129': {
+        const draft = cart();
+        const sum = summarizeScrewGrades(draft.items, { teamId: draft.teamId, teamName: teamNameById(draft.teamId) });
+        let updated = 0;
+        for (const { item, check } of sum.flagged) {
+          if (check.status === 'warn_missing' && fixScrewGradeTo129(item, check)) {
+            delete item._screwAck;
+            updated++;
+          }
+        }
+        if (updated) remember();
+        const host = $('#inline-cart-host');
+        if (host) {
+          host.innerHTML = inlineSubmissionPanel(route().name === 'cnc' || route().name === 'machining' || (route().name === 'submit' && activeDiscipline === 'mechanical' && activeMode === 'machining'));
+          scheduleCartStockMatch();
+        } else {
+          cartPage();
+        }
+        notify(updated ? `已将采购单中 ${updated} 项未标等级的螺丝设为 12.9级。` : '没有需要补标 12.9 级的螺丝。');
         return;
       }
       case 'remove-gerber': {
@@ -2730,8 +3704,17 @@ document.addEventListener('click', async event => {
       }
       case 'close-preview': closePreview(); return;
       case 'edit-request': editRequest(); return;
-      case 'local-cart': baskets.active = 'local'; machine = null; syncDisciplineTeam(); remember(); if (route().name === 'cart') cartPage(); else await render(); return;
+      case 'local-cart': {
+        const wasCnc = cart()?.requestKind === 'cnc';
+        baskets.active = wasCnc ? 'cnc' : 'local';
+        machine = null;
+        if (!wasCnc) syncDisciplineTeam();
+        remember();
+        if (route().name === 'cart') cartPage(); else await render();
+        return;
+      }
       case 'sync-feishu': await write(el, syncFeishu); return;
+      case 'retry-feishu-notify': await write(el, retryFeishuNotifications); return;
       case 'mcp-sync':
       case 'mcp-sync-inline':
         await write(el, async () => {
@@ -2858,7 +3841,11 @@ dialog.addEventListener('submit', async event => {
   }
 });
 dialog.addEventListener('close', () => { if (!dialog.open) disposeModal(); });
-dialog.addEventListener('click', event => { if (event.target === dialog) closePreview(); });
+dialog.addEventListener('click', event => {
+  if (!isDialogBackdropClick(dialog, event)) return;
+  if (dialog.querySelector('#item-return-form textarea')?.value.trim()) return;
+  closePreview();
+});
 view.addEventListener('focusin', event => {
   const scope = event.target?.closest?.('[data-image-scope]')?.dataset.imageScope;
   if (scope) lastImageScope = scope;
@@ -2870,7 +3857,7 @@ view.addEventListener('pointerdown', event => {
 document.addEventListener('paste', event => {
   if (!meta || saving || dialog.open) return;
   const r = route().name;
-  if (!['submit', 'material', 'standard', 'machining', 'cart', 'batch-part'].includes(r)) return;
+  if (!['submit', 'cnc', 'raw-material', 'material', 'standard', 'machining', 'cart', 'batch-part'].includes(r)) return;
   const files = extractClipboardImages(event.clipboardData, event.target);
   if (!files.length) return;
   event.preventDefault();
@@ -2945,5 +3932,6 @@ const defaultTeamId = () => {
   return matched?.id || cart()?.teamId || '';
 };
 const canUseMachining = () => allowedDisciplineIds().includes('mechanical');
-workbenchUI = createWorkbench({quoteUI,canQuote,api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,itemHoleMarks,go,render,viewerFactory,openPreview,openItemDetail,canReturnSingleItem,openImagePreview,canWithdrawRow,canTrashRow,setTrashCount:count=>navigation.setTrashCount(count),fileUrl,stateBadge,actionsFor,actionForm,teamField,defaultTeamId,canUseMachining,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
+installProcurementCombos(document);
+workbenchUI = createWorkbench({quoteUI,canQuote,api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,itemHoleMarks,go,render,viewerFactory,openPreview,openItemDetail,canReturnSingleItem,openImagePreview,canWithdrawRow,canTrashRow,setTrashCount:count=>navigation.setTrashCount(count),fileUrl,stateBadge,actionsFor,actionForm,renderRejectionNotesPanel,teamField,defaultTeamId,canUseMachining,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
 boot();

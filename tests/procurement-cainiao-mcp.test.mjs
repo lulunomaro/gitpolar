@@ -662,7 +662,8 @@ test('Cainiao auto full-sync on login, automatic matching without manual review,
       icon,
       time,
     });
-    assert.ok(cainiaoPanelHtml.includes('菜鸟驿站负责人扫码登录后'));
+    assert.ok(cainiaoPanelHtml.includes('菜鸟驿站登录与订单同步'));
+    assert.ok(!cainiaoPanelHtml.includes('菜鸟驿站负责人扫码登录后'));
     assert.ok(!cainiaoPanelHtml.includes('选择采购单…'));
   });
 

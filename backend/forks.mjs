@@ -7,6 +7,7 @@ import { git, branches, ZERO, createRepository, repoPath } from './git.mjs';
 import { resolveForkRepoGroup } from './repo-groups.mjs';
 import { objectPath } from './lfs.mjs';
 import { fail } from './auth.mjs';
+import { getUserDisplayName, notifyRepoChange, recordRepoParticipant } from './notifications.mjs';
 
 export const rootId = (repo) =>
   db.prepare('SELECT root_id FROM repo_forks WHERE repo_id=?').get(repo.id)?.root_id || repo.id;
@@ -72,6 +73,16 @@ export async function forkRepository(source, user, name, requestedGroup) {
   );
   const created = repository(name);
   if (!created) return created;
+  recordRepoParticipant(created.id, user.id, 'creator');
+  notifyRepoChange({
+    repo: source,
+    actor: user,
+    eventType: 'repo_forked',
+    title: `仓库「${source.name}」被派生为「${created.name}」`,
+    body: `${getUserDisplayName(user)} 创建了派生仓库「${created.name}」`,
+    linkUrl: `/#/repos/${encodeURIComponent(created.name)}`,
+    meta: { forkRepo: created.name },
+  });
   const { group_name: groupName = '', ...rest } = created;
   return { ...rest, group: groupName };
 }

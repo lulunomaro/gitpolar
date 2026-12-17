@@ -92,6 +92,24 @@ test('standrobot串口 serves adapted Web Serial workbench, navigation labels, a
     assert.equal(caRes.status, 200);
     assert.equal(await caRes.text(), dummyCert);
 
+    const caCmdRes = await atHost('10.24.4.208', '/serial/install-lan-ca.cmd');
+    assert.equal(caCmdRes.status, 200);
+    assert.ok(caCmdRes.text.includes(Buffer.from(dummyCert).toString('base64')));
+    assert.match(caCmdRes.text, /certutil -user -addstore Root/);
+
+    const caPsRes = await atHost('10.24.4.208', '/serial/install-lan-ca.ps1');
+    assert.equal(caPsRes.status, 200);
+    assert.ok(caPsRes.text.includes(Buffer.from(dummyCert).toString('base64')));
+    assert.match(caPsRes.text, /certutil\.exe -user -addstore Root/);
+
+    const appJsText = await (await fetch(origin + '/serial/app.js')).text();
+    assert.ok(appJsText.includes('USB_COM_PORT_FILTERS'));
+    assert.ok(appJsText.includes('0x0483') && appJsText.includes('0x1A86') && appJsText.includes('0x303A'));
+    assert.ok(html.includes('only-usb-com'));
+    assert.ok(html.includes('serial-cert-dialog'));
+    assert.ok(html.includes('gp-serial-tabs'));
+    assert.ok(html.includes('gp-serial-heading'));
+
     // 2. Site-wide naming check for standrobot串口
     for (const rel of ['ui/navigation.js', 'ui/shell.js', 'ui/github-app.js', 'app.js', 'ui/guide.js']) {
       const content = await readFile(new URL(rel, root), 'utf8');

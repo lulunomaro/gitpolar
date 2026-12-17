@@ -56,33 +56,59 @@
 }
 .co-tabs a {
   padding: 8px 6px;
-  color: inherit;
+  color: var(--muted, #59636e);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 6px 6px 0 0;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.co-tabs a:hover {
+  color: var(--text, #1f2328);
+  background: var(--hover, #eff2f5);
+  text-decoration: none;
 }
 .co-tabs [aria-current] {
-  border-bottom: 2px solid #fd8c73;
+  color: var(--text, #1f2328);
+  border-bottom: 2px solid var(--orange, #fd8c73);
   font-weight: 600;
 }
 .co-state {
   display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border-radius: 2em;
   padding: 2px 9px;
-  background: #59636e;
-  color: white;
+  background: var(--muted, #59636e);
+  color: #fff;
   font-size: 12px;
   font-weight: 600;
 }
 .co-state.open,
+.co-state.done,
 .co-state.success {
-  background: #1a7f37;
+  background: var(--green, #1f883d);
+}
+.co-state.in_progress,
+.co-state.running {
+  background: #9a6700;
 }
 .co-state.merged {
-  background: #8250df;
+  background: var(--purple, #8250df);
 }
 .co-state.failure {
-  background: #b62324;
+  background: var(--danger, #cf222e);
 }
 .co-state.running {
-  background: #825400;
+  background: #9a6700;
+}
+:root[data-theme='dark'] .co-state.merged {
+  background: #8957e5;
+}
+:root[data-theme='dark'] .co-state.failure {
+  background: #da3633;
+}
+:root[data-theme='dark'] .co-state.running {
+  background: #9e6a03;
 }
 .co-body,
 .co-comment p {

@@ -99,10 +99,33 @@ async function api(path, options = {}) {
   return payload;
 }
 
+const DEFAULT_COMPLETION_STATES = [
+  { id: 'todo', label: '待处理' },
+  { id: 'in_progress', label: '处理中' },
+  { id: 'done', label: '已完成' },
+  { id: 'deferred', label: '暂不处理' },
+];
+
+function completionIconName(comp) {
+  switch (comp) {
+    case 'done': return 'check-circle';
+    case 'in_progress': return 'clock';
+    case 'deferred': return 'circle';
+    default: return 'circle';
+  }
+}
+
+function completionBadge(item, large = false) {
+  const comp = item.completion || 'todo';
+  const label = item.completionLabel || (DEFAULT_COMPLETION_STATES.find(c => c.id === comp)?.label || '待处理');
+  return `<span class="issue-badge comp-${esc(comp)}${large ? ' comp-large' : ''}">${icon(completionIconName(comp))}${esc(label)}</span>`;
+}
+
 const state = {
   scope: 'all', // 'all' | 'site' | 'repo'
   repo: '',
   state: 'open', // 'open' | 'closed' | 'all'
+  completion: '', // '' | 'todo' | 'in_progress' | 'done' | 'deferred'
   category: '',
   mine: false,
   q: '',
@@ -171,6 +194,7 @@ function syncFiltersFromParams(params) {
   const scopeParam = params?.get('scope');
   const repoParam = (params?.get('repo') || '').trim();
   const stateParam = params?.get('state');
+  const compParam = (params?.get('completion') || '').trim();
   const sortParam = params?.get('sort');
   state.repo = repoParam;
   state.scope = repoParam
@@ -179,6 +203,7 @@ function syncFiltersFromParams(params) {
       ? scopeParam
       : 'all';
   state.state = ['open', 'closed', 'all'].includes(stateParam) ? stateParam : 'open';
+  state.completion = ['todo', 'in_progress', 'done', 'deferred'].includes(compParam) ? compParam : '';
   state.category = state.scope === 'repo' ? '' : (params?.get('category') || '');
   state.mine = params?.get('mine') === '1';
   state.q = params?.get('q') || '';
@@ -190,6 +215,7 @@ function buildListHash(overrides = {}) {
     scope: state.scope,
     repo: state.repo,
     state: state.state,
+    completion: state.completion,
     category: state.category,
     mine: state.mine,
     q: state.q,
@@ -200,6 +226,7 @@ function buildListHash(overrides = {}) {
   if (next.scope && next.scope !== 'all') qs.set('scope', next.scope);
   if (next.repo) qs.set('repo', next.repo);
   if (next.state && next.state !== 'open') qs.set('state', next.state);
+  if (next.completion) qs.set('completion', next.completion);
   if (next.category) qs.set('category', next.category);
   if (next.mine) qs.set('mine', '1');
   if (next.q) qs.set('q', next.q);
@@ -218,7 +245,6 @@ function renderLoginGate() {
   app.innerHTML = `<section class="issue-gate">
     ${icon('issue-opened')}
     <h1>登录 gitpolar Issue 中心</h1>
-    <p>登录后即可给网站本体或任意代码仓库提交 Issue、反馈问题与参与讨论。</p>
     <a class="issue-btn primary" href="/login/?returnTo=${returnTo}">前往登录</a>
   </section>`;
 }
@@ -237,6 +263,9 @@ function categoryBadge(item) {
 
 function renderList(hub) {
   const { counts, scopedCounts, repos, categories, issues } = hub;
+  const completionStates = hub.completionStates || DEFAULT_COMPLETION_STATES;
+  const compCounts = hub.completionCounts || { todo: 0, in_progress: 0, done: 0, deferred: 0 };
+  const totalInState = Object.values(compCounts).reduce((a, b) => a + Number(b || 0), 0);
   const headingTitle = state.repo
     ? `仓库 Issue · ${state.repo}`
     : state.scope === 'site'
@@ -249,20 +278,20 @@ function renderList(hub) {
     <section class="issue-nav-card">
       <div class="issue-nav-title"><span>视图筛选</span></div>
       <div class="issue-nav-list">
-        <button type="button" class="issue-nav-item${!state.mine && !state.repo && state.scope === 'all' ? ' active' : ''}" data-filter-scope="all">
-          <span class="issue-nav-label">${icon('issue-opened')}全部 Issue</span>
+        <button type="button" class="issue-nav-item${!state.mine && !state.repo && state.scope === 'all' ? ' active' : ''}" data-filter-scope="all" data-kind="all"${!state.mine && !state.repo && state.scope === 'all' ? ' aria-current="page"' : ''}>
+          <span class="issue-nav-label">${icon('issue-opened')}<span>全部 Issue</span></span>
           <span class="issue-count">${counts.allOpen}</span>
         </button>
-        <button type="button" class="issue-nav-item${!state.mine && state.scope === 'site' ? ' active' : ''}" data-filter-scope="site">
-          <span class="issue-nav-label">${icon('globe')}网站本体（gitpolar）</span>
+        <button type="button" class="issue-nav-item${!state.mine && state.scope === 'site' ? ' active' : ''}" data-filter-scope="site" data-kind="site"${!state.mine && state.scope === 'site' ? ' aria-current="page"' : ''}>
+          <span class="issue-nav-label">${icon('globe')}<span>网站本体（gitpolar）</span></span>
           <span class="issue-count">${counts.siteOpen}</span>
         </button>
-        <button type="button" class="issue-nav-item${!state.mine && !state.repo && state.scope === 'repo' ? ' active' : ''}" data-filter-scope="repo">
-          <span class="issue-nav-label">${icon('repo')}全部仓库 Issue</span>
+        <button type="button" class="issue-nav-item${!state.mine && !state.repo && state.scope === 'repo' ? ' active' : ''}" data-filter-scope="repo" data-kind="repo"${!state.mine && !state.repo && state.scope === 'repo' ? ' aria-current="page"' : ''}>
+          <span class="issue-nav-label">${icon('repo')}<span>全部仓库 Issue</span></span>
           <span class="issue-count">${counts.repoOpen}</span>
         </button>
-        <button type="button" class="issue-nav-item${state.mine ? ' active' : ''}" data-filter-mine="1">
-          <span class="issue-nav-label">${icon('person')}我提交的</span>
+        <button type="button" class="issue-nav-item${state.mine ? ' active' : ''}" data-filter-mine="1" data-kind="mine"${state.mine ? ' aria-current="page"' : ''}>
+          <span class="issue-nav-label">${icon('person')}<span>我提交的</span></span>
           <span class="issue-count">${counts.mineOpen}</span>
         </button>
       </div>
@@ -272,8 +301,8 @@ function renderList(hub) {
       <div class="issue-nav-title"><span>按仓库筛选</span><span>${repos.length} 个仓库</span></div>
       <div class="issue-nav-list">
         ${repos.length ? repos.map(r => `
-          <button type="button" class="issue-nav-item${state.repo === r.name ? ' active' : ''}" data-filter-repo="${esc(r.name)}" title="${esc(r.description || r.name)}">
-            <span class="issue-nav-label">${icon('repo')}${esc(r.name)}</span>
+          <button type="button" class="issue-nav-item${state.repo === r.name ? ' active' : ''}" data-filter-repo="${esc(r.name)}" data-kind="repo:${esc(r.name)}"${state.repo === r.name ? ' aria-current="page"' : ''} title="${esc(r.description || r.name)}">
+            <span class="issue-nav-label">${icon('repo')}<span>${esc(r.name)}</span></span>
             <span class="issue-count">${r.openCount}</span>
           </button>
         `).join('') : '<p class="issue-loading">暂无仓库</p>'}
@@ -287,12 +316,21 @@ function renderList(hub) {
           ? `#site/${item.number}`
           : `#repo/${enc(item.repo)}/${item.number}`;
         const labelHtml = (item.labels || []).map(l => `<span class="issue-badge">${esc(l.name)}</span>`).join('');
-        return `<li class="issue-row">
-          <span class="issue-state-dot ${item.state}" title="${item.state === 'open' ? '开放中' : '已关闭'}">${icon(item.state === 'closed' ? 'issue-closed' : 'issue-opened')}</span>
+        const comp = item.completion || 'todo';
+        const dotIcon = comp === 'done' ? 'check-circle' : item.state === 'closed' ? 'issue-closed' : 'issue-opened';
+        const dotClass = comp === 'done' ? 'done' : item.state;
+        const inlineSelect = item.canMarkCompletion
+          ? `<select class="issue-row-comp-select comp-${esc(comp)}" data-inline-completion ${issueTargetAttrs(item)} aria-label="标记 Issue #${item.number} 完成情况" title="标记完成情况">
+              ${completionStates.map(cs => `<option value="${esc(cs.id)}"${comp === cs.id ? ' selected' : ''}>${esc(cs.label)}</option>`).join('')}
+            </select>`
+          : '';
+        return `<li class="issue-row${comp === 'done' ? ' is-done' : ''}">
+          <span class="issue-state-dot ${dotClass}" title="${item.state === 'open' ? '开放中' : '已关闭'} · ${esc(item.completionLabel || '待处理')}">${icon(dotIcon)}</span>
           <div class="issue-row-body">
             <div class="issue-row-title-line">
               ${targetBadge(item)}
               ${categoryBadge(item)}
+              ${completionBadge(item)}
               <a class="issue-row-link" href="${href}">${esc(item.title)}</a>
               ${labelHtml}
             </div>
@@ -300,17 +338,19 @@ function renderList(hub) {
               <span>${item.target === 'site' ? `网站 #${item.number}` : `${esc(item.repo)} #${item.number}`}</span>
               <span>·</span>
               <span>${esc(item.authorName || item.author)} 提交于 ${esc(formatTime(item.createdAt))}</span>
-              ${item.updatedAt && item.updatedAt !== item.createdAt ? `<span>· 更新于 ${esc(formatTime(item.updatedAt))}</span>` : ''}
+              ${comp === 'done' && item.completedAt ? `<span>· ${esc(item.completedByName || '已完成')} 完成于 ${esc(formatTime(item.completedAt))}</span>` : (item.updatedAt && item.updatedAt !== item.createdAt ? `<span>· 更新于 ${esc(formatTime(item.updatedAt))}</span>` : '')}
             </div>
           </div>
-          <div class="issue-row-comments">${item.commentCount > 0 ? `${icon('comment')}<span>${item.commentCount}</span>` : ''}</div>
+          <div class="issue-row-right">
+            ${inlineSelect}
+            <div class="issue-row-comments">${item.commentCount > 0 ? `${icon('comment')}<span>${item.commentCount}</span>` : ''}</div>
+          </div>
         </li>`;
       }).join('')}</ul>`
     : `<div class="issue-empty">
         ${icon('issue-opened')}
         <strong>当前筛选下暂无 Issue</strong>
-        <p>你可以调整筛选条件，或直接点击右上角按钮提交一个新的网站或仓库 Issue。</p>
-        <button type="button" class="issue-btn primary" data-open-create="default">${icon('plus')}新建 Issue</button>
+        <button type="button" class="issue-btn primary" data-open-create="${state.repo ? 'repo' : 'default'}">${icon('plus')}新建 Issue</button>
       </div>`;
 
   const catSelect = state.scope !== 'repo' && !state.repo
@@ -320,16 +360,26 @@ function renderList(hub) {
       </select>`
     : '';
 
+  const compSelect = `<select id="issue-completion-select" aria-label="按完成情况筛选">
+      <option value="">全部完成情况</option>
+      ${completionStates.map(c => `<option value="${esc(c.id)}"${state.completion === c.id ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
+    </select>`;
+
+  const compBar = `<div class="issue-comp-bar" role="group" aria-label="按完成情况快速筛选">
+      <span class="issue-comp-bar-label">完成情况：</span>
+      <button type="button" class="issue-comp-chip${!state.completion ? ' active' : ''}" data-filter-completion="">全部 <span>${totalInState}</span></button>
+      ${completionStates.map(c => `<button type="button" class="issue-comp-chip${state.completion === c.id ? ' active' : ''}" data-filter-completion="${esc(c.id)}">${icon(completionIconName(c.id))}${esc(c.label)} <span>${Number(compCounts[c.id] || 0)}</span></button>`).join('')}
+    </div>`;
+
+  const headActions = state.repo && !hub.user.personalOnly
+    ? `<div class="issue-head-actions"><a class="issue-btn" href="/#/repos/${enc(state.repo)}">${icon('repo')}前往仓库</a></div>`
+    : '';
+
   app.innerHTML = `<header class="issue-head">
       <div class="issue-head-copy">
         <h1>${icon('issue-opened')}${esc(headingTitle)}</h1>
-        <p>所有成员均可给网站本体（gitpolar）或任意代码仓库提交 Issue、反馈 Bug 与参与讨论。</p>
       </div>
-      <div class="issue-head-actions">
-        ${state.repo && !hub.user.personalOnly ? `<a class="issue-btn" href="/#/repos/${enc(state.repo)}">${icon('repo')}前往仓库</a>` : ''}
-        <button type="button" class="issue-btn" data-open-create="site">${icon('globe')}给网站提 Issue</button>
-        <button type="button" class="issue-btn primary" data-open-create="${state.repo ? 'repo' : 'default'}">${icon('plus')}新建 Issue</button>
-      </div>
+      ${headActions}
     </header>
     <div class="issue-layout">
       ${sidebar}
@@ -337,9 +387,10 @@ function renderList(hub) {
         <div class="issue-toolbar">
           <form id="issue-search-form" class="issue-search-form">
             <span class="issue-search-icon">${icon('search')}</span>
-            <input name="q" type="search" value="${esc(state.q)}" placeholder="搜索标题、#编号、仓库名、分类或提交人…" aria-label="搜索 Issue">
+            <input name="q" type="search" value="${esc(state.q)}" placeholder="搜索标题、#编号、仓库名、分类、完成情况或提交人…" aria-label="搜索 Issue">
           </form>
           ${catSelect}
+          ${compSelect}
           <select id="issue-sort-select" aria-label="排序方式">
             <option value="updated"${state.sort === 'updated' ? ' selected' : ''}>最近更新</option>
             <option value="newest"${state.sort === 'newest' ? ' selected' : ''}>最新创建</option>
@@ -349,12 +400,16 @@ function renderList(hub) {
         <section class="issue-box">
           <header class="issue-box-head">
             <div class="issue-state-tabs" role="tablist" aria-label="按状态筛选">
-              <button type="button" class="issue-state-tab${state.state === 'open' ? ' active' : ''}" data-filter-state="open">${icon('issue-opened')}开放中 <span class="issue-count">${scopedCounts.open}</span></button>
-              <button type="button" class="issue-state-tab${state.state === 'closed' ? ' active' : ''}" data-filter-state="closed">${icon('issue-closed')}已关闭 <span class="issue-count">${scopedCounts.closed}</span></button>
-              <button type="button" class="issue-state-tab${state.state === 'all' ? ' active' : ''}" data-filter-state="all">全部 <span class="issue-count">${scopedCounts.total}</span></button>
+              <button type="button" role="tab" class="issue-state-tab${state.state === 'open' ? ' active' : ''}" data-filter-state="open" data-kind="open" aria-selected="${String(state.state === 'open')}">${icon('issue-opened')}开放中 <span class="issue-count">${scopedCounts.open}</span></button>
+              <button type="button" role="tab" class="issue-state-tab${state.state === 'closed' ? ' active' : ''}" data-filter-state="closed" data-kind="closed" aria-selected="${String(state.state === 'closed')}">${icon('issue-closed')}已关闭 <span class="issue-count">${scopedCounts.closed}</span></button>
+              <button type="button" role="tab" class="issue-state-tab${state.state === 'all' ? ' active' : ''}" data-filter-state="all" data-kind="all" aria-selected="${String(state.state === 'all')}">全部 <span class="issue-count">${scopedCounts.total}</span></button>
             </div>
-            <button type="button" class="issue-btn compact" data-refresh-list>${icon('history')}刷新</button>
+            <div class="issue-head-actions">
+              <button type="button" class="issue-btn compact" data-refresh-list>${icon('sync')}刷新</button>
+              ${issues.length ? `<button type="button" class="issue-btn compact primary" data-open-create="${state.repo ? 'repo' : 'default'}">${icon('plus')}新建 Issue</button>` : ''}
+            </div>
           </header>
+          ${compBar}
           ${rowsHtml}
         </section>
       </section>
@@ -367,6 +422,7 @@ function eventLabel(ev) {
     case 'reopened': return '重新打开了此 Issue';
     case 'edited': return '编辑了此 Issue';
     case 'category': return '修改了分类';
+    case 'completion': return '将完成情况标记为';
     case 'updated metadata': return '更新了标签或负责人';
     default: return ev || '更新了状态';
   }
@@ -375,6 +431,8 @@ function eventLabel(ev) {
 function renderDetail(issue, hub) {
   const isSite = issue.target === 'site';
   const categories = hub?.categories || [];
+  const completionStates = hub?.completionStates || DEFAULT_COMPLETION_STATES;
+  const curComp = issue.completion || 'todo';
   const stateClass = issue.state === 'closed' ? 'state-closed' : 'state-open';
   const stateText = issue.state === 'closed' ? '已关闭' : '开放中';
   const stateIcon = issue.state === 'closed' ? 'issue-closed' : 'issue-opened';
@@ -413,8 +471,15 @@ function renderDetail(issue, hub) {
 
   const postsHtml = (issue.posts || []).map(p => {
     if (p.event !== 'comment') {
+      const evIcon = p.event === 'closed'
+        ? 'issue-closed'
+        : p.event === 'reopened'
+          ? 'issue-opened'
+          : p.event === 'completion'
+            ? 'check-circle'
+            : 'history';
       return `<div class="issue-event-row">
-        ${icon(p.event === 'closed' ? 'issue-closed' : p.event === 'reopened' ? 'issue-opened' : 'history')}
+        ${icon(evIcon)}
         <span><strong>${esc(p.authorName || p.author)}</strong> ${esc(eventLabel(p.event))}${p.body ? `：${esc(p.body)}` : ''} · ${esc(formatTime(p.createdAt))}</span>
       </div>`;
     }
@@ -426,12 +491,26 @@ function renderDetail(issue, hub) {
     </article>`;
   }).join('');
 
+  const completionBox = `<section class="issue-side-box">
+      <h3>完成情况</h3>
+      ${issue.canMarkCompletion
+        ? `<div class="issue-comp-switch" role="group" aria-label="标记 Issue 完成情况">
+            ${completionStates.map(cs => `<button type="button" class="issue-comp-btn${curComp === cs.id ? ' active' : ''}" data-mark-completion="${esc(cs.id)}" aria-pressed="${String(curComp === cs.id)}" ${targetAttrs}>${icon(completionIconName(cs.id))}${esc(cs.label)}</button>`).join('')}
+          </div>`
+        : `<div>${completionBadge(issue, true)}</div>`}
+      ${curComp === 'done' && issue.completedAt
+        ? `<div class="issue-row-meta"><span>由 <strong>${esc(issue.completedByName || issue.completedBy || '管理员')}</strong> 确认完成于 ${esc(formatTime(issue.completedAt))}</span></div>`
+        : ''}
+    </section>`;
+
   const sideMeta = `<aside class="issue-side-panel">
+    ${completionBox}
     <section class="issue-side-box">
       <h3>Issue 信息</h3>
       <div class="issue-side-kv">
         <div><span>所属目标</span><strong>${isSite ? '网站本体（gitpolar）' : esc(issue.repo)}</strong></div>
         <div><span>当前状态</span><strong>${stateText}</strong></div>
+        <div><span>完成进度</span><strong>${esc(issue.completionLabel || '待处理')}</strong></div>
         <div><span>提交人</span><strong>${esc(issue.authorName || issue.author)}</strong></div>
         <div><span>创建时间</span><strong>${esc(formatTime(issue.createdAt))}</strong></div>
         <div><span>最近更新</span><strong>${esc(formatTime(issue.updatedAt))}</strong></div>
@@ -453,8 +532,12 @@ function renderDetail(issue, hub) {
     </section>` : ''}
   </aside>`;
 
+  const quickDoneBtn = issue.canMarkCompletion && curComp !== 'done'
+    ? `<button type="button" class="issue-btn primary" data-mark-completion="done" ${targetAttrs}>${icon('check-circle')}标为已完成</button>`
+    : '';
+
   app.innerHTML = `<div class="issue-breadcrumb">
-      <a href="${esc(buildListHash())}">← 返回 Issue 列表</a>
+      <a href="${esc(buildListHash())}">${icon('arrow-left')}返回 Issue 列表</a>
       <span>/</span>
       ${targetBadge(issue)}
       ${categoryBadge(issue)}
@@ -462,13 +545,11 @@ function renderDetail(issue, hub) {
     <header class="issue-detail-head">
       <div class="issue-detail-top">
         <h1 class="issue-detail-title">${esc(issue.title)}<span class="issue-detail-num">#${issue.number}</span></h1>
-        <div class="issue-head-actions">
-          ${issue.canToggleState ? `<button type="button" class="issue-btn${issue.state === 'open' ? ' danger' : ' primary'}" data-toggle-state="${issue.state === 'open' ? 'closed' : 'open'}" ${targetAttrs}>${icon(issue.state === 'open' ? 'issue-closed' : 'issue-opened')}${issue.state === 'open' ? '关闭 Issue' : '重新打开'}</button>` : ''}
-          <button type="button" class="issue-btn primary" data-open-create="${isSite ? 'site' : 'repo'}">${icon('plus')}新建 Issue</button>
-        </div>
+        ${(issue.canToggleState || issue.canMarkCompletion) ? `<div class="issue-head-actions">${quickDoneBtn}${issue.canToggleState ? `<button type="button" class="issue-btn${issue.state === 'open' ? ' danger' : ' primary'}" data-toggle-state="${issue.state === 'open' ? 'closed' : 'open'}" ${targetAttrs}>${icon(issue.state === 'open' ? 'issue-closed' : 'issue-opened')}${issue.state === 'open' ? '关闭 Issue' : '重新打开'}</button>` : ''}</div>` : ''}
       </div>
       <div class="issue-detail-meta">
         <span class="issue-badge ${stateClass}">${icon(stateIcon)}${stateText}</span>
+        ${completionBadge(issue, true)}
         <span>${esc(issue.authorName || issue.author)} 提交于 ${esc(formatTime(issue.createdAt))} · ${issue.commentCount} 条评论</span>
       </div>
     </header>
@@ -484,6 +565,7 @@ function renderDetail(issue, hub) {
                 <textarea name="body" maxlength="6000" required placeholder="写下你的反馈、复现线索或处理进展…"></textarea>
               </label>
               <div class="issue-form-foot">
+                ${issue.canMarkCompletion && issue.canToggleState && issue.state === 'open' && curComp !== 'done' ? `<button type="button" class="issue-btn" data-comment-done-close ${targetAttrs}>${icon('check-circle')}标为已完成并关闭</button>` : ''}
                 ${issue.canToggleState && issue.state === 'open' ? `<button type="button" class="issue-btn danger" data-comment-close ${targetAttrs}>关闭 Issue</button>` : ''}
                 ${issue.canToggleState && issue.state === 'closed' ? `<button type="button" class="issue-btn" data-toggle-state="open" ${targetAttrs}>重新打开</button>` : ''}
                 <button type="submit" class="issue-btn primary">发表评论</button>
@@ -524,7 +606,7 @@ function openCreateDialog(preferred = 'default') {
     const bodyVal = preserved.body ?? '';
     dialog.innerHTML = `<header class="issue-dialog-head">
         <h2 id="issue-dialog-title">新建 Issue</h2>
-        <button type="button" class="issue-btn compact" data-close-dialog aria-label="关闭">${icon('x')}</button>
+        <button type="button" class="issue-btn icon-only" data-close-dialog aria-label="关闭">${icon('x')}</button>
       </header>
       <div class="issue-dialog-body">
         <form id="issue-create-form" class="issue-form">
@@ -533,11 +615,9 @@ function openCreateDialog(preferred = 'default') {
             <div class="issue-target-switch">
               <button type="button" class="issue-target-opt${isSite ? ' active' : ''}" data-pick-target="site"${createSubmitting ? ' disabled' : ''}>
                 <strong>${icon('globe')}给网站提 Issue</strong>
-                <small>反馈 gitpolar 网站 Bug、采购/入库问题或功能建议</small>
               </button>
               <button type="button" class="issue-target-opt${!isSite ? ' active' : ''}" data-pick-target="repo"${repos.length && !createSubmitting ? '' : ' disabled'}>
                 <strong>${icon('repo')}给仓库提 Issue</strong>
-                <small>${repos.length ? `向任意一个代码/资料仓库提交问题（共 ${repos.length} 个）` : '当前暂无可用仓库'}</small>
               </button>
             </div>
           </div>
@@ -549,7 +629,7 @@ function openCreateDialog(preferred = 'default') {
               </label>`
             : `<label class="issue-field">目标仓库
                 <select name="repo" required>
-                  ${repos.map(r => `<option value="${esc(r.name)}"${state.createRepo === r.name ? ' selected' : ''}>${esc(r.name)}${r.description ? ` · ${esc(r.description.slice(0, 40))}` : ''}</option>`).join('')}
+                  ${repos.map(r => `<option value="${esc(r.name)}"${state.createRepo === r.name ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}
                 </select>
               </label>`}
           <label class="issue-field">标题 *
@@ -557,7 +637,6 @@ function openCreateDialog(preferred = 'default') {
           </label>
           <label class="issue-field">详细描述（选填）
             <textarea name="body" maxlength="6000" placeholder="请写明复现步骤、页面路径、预期效果或相关说明…">${esc(bodyVal)}</textarea>
-            <small>支持换行、代码块（\`\`\`）与网址链接自动识别。</small>
           </label>
           ${errorMsg ? `<p class="issue-error" role="alert">${esc(errorMsg)}</p>` : ''}
           <div class="issue-form-foot">
@@ -573,11 +652,6 @@ function openCreateDialog(preferred = 'default') {
   dialog.querySelector('input[name="title"]')?.focus();
 
   dialog.onclick = event => {
-    const b = dialog.getBoundingClientRect();
-    if (event.target === dialog && (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom)) {
-      dialog.close();
-      return;
-    }
     if (event.target.closest('[data-close-dialog]')) {
       dialog.close();
       return;
@@ -644,6 +718,7 @@ async function ensureHub(signal) {
   if (state.repo) qs.set('repo', state.repo);
   else if (state.scope && state.scope !== 'all') qs.set('scope', state.scope);
   if (state.state) qs.set('state', state.state);
+  if (state.completion) qs.set('completion', state.completion);
   if (state.category) qs.set('category', state.category);
   if (state.mine) qs.set('mine', '1');
   if (state.q) qs.set('q', state.q);
@@ -747,6 +822,64 @@ app.addEventListener('click', async event => {
     go(buildListHash());
     return;
   }
+  const compFilterBtn = event.target.closest('[data-filter-completion]');
+  if (compFilterBtn) {
+    state.completion = compFilterBtn.dataset.filterCompletion || '';
+    go(buildListHash());
+    return;
+  }
+  const markCompBtn = event.target.closest('[data-mark-completion]');
+  if (markCompBtn) {
+    const pinned = readIssueTarget(markCompBtn);
+    if (!pinned) return;
+    const nextComp = markCompBtn.dataset.markCompletion;
+    if (!nextComp || state.detail?.completion === nextComp) return;
+    const reqSeq = renderSeq;
+    for (const btn of app.querySelectorAll('[data-mark-completion]')) btn.disabled = true;
+    try {
+      const ep = issueEndpoint(pinned.target, pinned.repo, pinned.number);
+      const { issue } = await api(ep, { method: 'POST', data: { action: 'completion', completion: nextComp } });
+      state.hubDirty = true;
+      toast(`已将 Issue #${pinned.number} 标记为「${issue.completionLabel}」`);
+      if (reqSeq !== renderSeq || !routeMatchesIssue(parseRoute(), pinned.target, pinned.repo, pinned.number)) return;
+      state.detail = issue;
+      renderDetail(issue, state.hub);
+    } catch (error) {
+      toast(error.message);
+      for (const btn of app.querySelectorAll('[data-mark-completion]')) {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    }
+    return;
+  }
+  const commentDoneCloseBtn = event.target.closest('[data-comment-done-close]');
+  if (commentDoneCloseBtn) {
+    const pinned = readIssueTarget(commentDoneCloseBtn);
+    if (!pinned) return;
+    const form = commentDoneCloseBtn.closest('form') || app.querySelector('#issue-comment-form');
+    const note = (form?.elements.body?.value || '').trim();
+    const reqSeq = renderSeq;
+    commentDoneCloseBtn.disabled = true;
+    const submitBtn = form?.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const ep = issueEndpoint(pinned.target, pinned.repo, pinned.number);
+      const { issue } = await api(ep, {
+        method: 'POST',
+        data: { action: 'completion', completion: 'done', close: true, ...(note ? { body: note } : {}) },
+      });
+      state.hubDirty = true;
+      toast(`已将 Issue #${pinned.number} 标为已完成并关闭`);
+      if (reqSeq !== renderSeq || !routeMatchesIssue(parseRoute(), pinned.target, pinned.repo, pinned.number)) return;
+      state.detail = issue;
+      renderDetail(issue, state.hub);
+    } catch (error) {
+      toast(error.message);
+      if (commentDoneCloseBtn.isConnected) commentDoneCloseBtn.disabled = false;
+      if (submitBtn?.isConnected) submitBtn.disabled = false;
+    }
+    return;
+  }
   if (event.target.closest('[data-refresh-list]')) {
     state.hubDirty = true;
     render();
@@ -814,9 +947,33 @@ app.addEventListener('click', async event => {
   }
 });
 
-app.addEventListener('change', event => {
+app.addEventListener('change', async event => {
+  const inlineComp = event.target.closest('[data-inline-completion]');
+  if (inlineComp) {
+    const pinned = readIssueTarget(inlineComp);
+    if (!pinned) return;
+    const nextComp = inlineComp.value;
+    inlineComp.disabled = true;
+    try {
+      const ep = issueEndpoint(pinned.target, pinned.repo, pinned.number);
+      const { issue } = await api(ep, { method: 'POST', data: { action: 'completion', completion: nextComp } });
+      state.hubDirty = true;
+      toast(`Issue #${pinned.number} 已标记为「${issue.completionLabel}」`);
+      if (parseRoute().view === 'list') {
+        await render();
+      }
+    } catch (error) {
+      toast(error.message);
+      if (inlineComp.isConnected) inlineComp.disabled = false;
+      if (parseRoute().view === 'list') render();
+    }
+    return;
+  }
   if (event.target.id === 'issue-category-select') {
     state.category = event.target.value;
+    go(buildListHash());
+  } else if (event.target.id === 'issue-completion-select') {
+    state.completion = event.target.value;
     go(buildListHash());
   } else if (event.target.id === 'issue-sort-select') {
     state.sort = event.target.value;

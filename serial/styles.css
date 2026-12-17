@@ -1,16 +1,9 @@
-    html:has(body[data-ui-page="serial"]) {
-      height: 100%;
-    }
-
     body[data-ui-page="serial"] {
       margin: 0;
-      height: 100dvh;
       min-height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
       background: var(--gp-bg, #ffffff);
       color: var(--gp-text, #1f2328);
+      font: 14px/1.5 'Mona Sans VF', -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
     }
 
     :root[data-theme="dark"][data-preset="workspace"] body[data-ui-page="serial"] {
@@ -26,85 +19,98 @@
     :root[data-preset="github"] body[data-ui-page="serial"] > .gp-preset-switch {
       display: none;
     }
-    body[data-ui-page="serial"] > .gp-preset-switch {
-      bottom: 10px;
-      left: 12px;
-      right: auto;
-    }
 
     #serialweb-root {
       color-scheme: light;
-      --bg: var(--gp-soft, #f6f8fa);
+      --bg: var(--gp-bg, #ffffff);
       --bg-elevated: var(--gp-bg, #ffffff);
       --bg-panel: var(--gp-bg, #ffffff);
-      --bg-panel-strong: var(--gp-bg, #ffffff);
-      --bg-terminal: #f6f8fa;
+      --bg-panel-strong: var(--gp-soft, #f6f8fa);
+      --bg-terminal: var(--gp-soft, #f6f8fa);
       --border: var(--gp-line, #d1d9e0);
-      --border-strong: #afb8c1;
+      --border-muted: var(--line-muted, #e5e9ed);
+      --border-strong: var(--gp-line, #d1d9e0);
       --text: var(--gp-text, #1f2328);
+      --text-main: var(--gp-text, #1f2328);
       --text-soft: var(--gp-muted, #59636e);
       --muted: var(--text-soft);
-      --accent: #0969da;
+      --accent: var(--gp-link, #0969da);
       --accent-strong: #0550ae;
-      --accent-soft: rgba(9, 105, 218, 0.12);
-      --signal: #0969da;
-      --warning: #bf8700;
+      --accent-soft: #ddf4ff;
+      --signal: var(--gp-link, #0969da);
+      --green: #1f883d;
+      --green-hover: #1a7f37;
+      --green-fg: #1a7f37;
+      --green-soft: #dafbe1;
+      --green-border: #4ac26b66;
+      --theme-active-bg: #0969da;
+      --warning: #9a6700;
+      --warning-soft: #fff8c5;
+      --warning-border: #d4a72c66;
       --danger: #cf222e;
-      --shadow: 0 8px 24px rgba(31, 35, 40, 0.12);
-      --shadow-soft: 0 1px 2px rgba(31, 35, 40, 0.06);
-      --grid-gap: 10px;
-      --radius: 10px;
-      --radius-small: 8px;
-      --header-height: 48px;
-      --compact-float-top: 92px;
-      --overlay-backdrop: rgba(13, 17, 23, 0.48);
-      --overlay-blur: blur(8px);
+      --danger-soft: #ffebe9;
+      --danger-border: #ff818266;
+      --hover-bg: var(--hover, #eff2f5);
+      --shadow: 0 8px 24px rgba(31, 35, 40, 0.15);
+      --shadow-soft: none;
+      --grid-gap: 12px;
+      --radius: 8px;
+      --radius-small: 6px;
+      --header-height: auto;
+      --compact-float-top: 96px;
+      --overlay-backdrop: rgba(31, 35, 40, 0.45);
+      --overlay-blur: none;
       --panel-glow: none;
       --timeline-fill: var(--signal);
-      --brand-green: rgba(31, 136, 61, 0.14);
-      --scrollbar-thumb: rgba(89, 99, 110, 0.42);
-      --scrollbar-thumb-hover: rgba(31, 35, 40, 0.65);
-      --font-ui: 'Mona Sans VF', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-      flex: 1 1 auto;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
+      --brand-green: #dafbe1;
+      --scrollbar-thumb: rgba(89, 99, 110, 0.36);
+      --scrollbar-thumb-hover: rgba(31, 35, 40, 0.56);
+      --font-ui: 'Mona Sans VF', -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
       background: var(--bg);
       color: var(--text);
       font-family: var(--font-ui);
-      overflow: hidden;
-      user-select: none;
-      -webkit-user-select: none;
       position: relative;
+      min-height: calc(100dvh - 112px);
     }
 
     :root[data-theme="dark"] #serialweb-root,
     #serialweb-root.theme-dark {
       color-scheme: dark;
-      --bg: #0d1117;
+      --bg: var(--gp-bg, #0d1117);
       --bg-elevated: #151b23;
-      --bg-panel: #151b23;
-      --bg-panel-strong: #1c2128;
+      --bg-panel: var(--gp-bg, #0d1117);
+      --bg-panel-strong: var(--gp-soft, #151b23);
       --bg-terminal: #090d13;
-      --border: #30363d;
-      --border-strong: #484f58;
-      --text: #f0f6fc;
-      --text-soft: #9198a1;
+      --border: var(--gp-line, #3d444d);
+      --border-muted: var(--line-muted, #30363d);
+      --border-strong: #3d444d;
+      --text: var(--gp-text, #f0f6fc);
+      --text-main: var(--gp-text, #f0f6fc);
+      --text-soft: var(--gp-muted, #9198a1);
       --muted: var(--text-soft);
-      --accent: #4493f8;
+      --accent: var(--gp-link, #4493f8);
       --accent-strong: #79c0ff;
-      --accent-soft: rgba(68, 147, 248, 0.16);
-      --signal: #4493f8;
+      --accent-soft: #122846;
+      --signal: var(--gp-link, #4493f8);
+      --green: #238636;
+      --green-hover: #29903b;
+      --green-fg: #3fb950;
+      --green-soft: #122d1a;
+      --green-border: #2ea04366;
+      --theme-active-bg: #1f6feb;
       --warning: #d29922;
+      --warning-soft: #332509;
+      --warning-border: #bb800966;
       --danger: #f85149;
-      --shadow: 0 16px 36px rgba(1, 4, 9, 0.55);
-      --shadow-soft: 0 1px 0 rgba(1, 4, 9, 0.4);
-      --panel-glow: none;
-      --timeline-fill: var(--signal);
-      --brand-green: rgba(46, 160, 67, 0.18);
-      --scrollbar-thumb: rgba(145, 152, 161, 0.42);
-      --scrollbar-thumb-hover: rgba(240, 246, 252, 0.65);
+      --danger-soft: #3b171b;
+      --danger-border: #f8514966;
+      --hover-bg: var(--hover, #212830);
+      --shadow: 0 12px 28px rgba(1, 4, 9, 0.65);
+      --shadow-soft: none;
+      --brand-green: #122d1a;
+      --scrollbar-thumb: rgba(145, 152, 161, 0.36);
+      --scrollbar-thumb-hover: rgba(240, 246, 252, 0.56);
     }
 
     #serialweb-root,
@@ -115,8 +121,8 @@
     }
 
     #serialweb-root *::-webkit-scrollbar {
-      width: 10px;
-      height: 10px;
+      width: 8px;
+      height: 8px;
     }
 
     .right-column {
@@ -198,24 +204,19 @@
       background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 8 8' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M6.5 4 2.2 7V1z' fill='%236366f1'/%3E%3C/svg%3E");
     }
 
-    #serialweb-root :is(button, input, select, textarea) {
+    :where(#serialweb-root) :where(button, input, select, textarea) {
       font: inherit;
       color: inherit;
     }
 
-    #serialweb-root :is(input, textarea, .terminal, .terminal *) {
-      user-select: text;
-      -webkit-user-select: text;
-    }
-
-    #serialweb-root button {
+    :where(#serialweb-root) :where(button) {
       border: none;
       background: none;
       cursor: pointer;
     }
 
-    #serialweb-root a {
-      color: inherit;
+    :where(#serialweb-root) :where(a) {
+      color: var(--accent);
       text-decoration: none;
     }
 
@@ -227,13 +228,12 @@
     #serialweb-root .app-shell {
       position: relative;
       z-index: 1;
-      flex: 1 1 auto;
-      height: 100%;
-      min-height: 0;
-      padding: 6px 10px 10px;
+      max-width: 1460px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 26px clamp(14px, 3.5vw, 54px) 54px;
       display: grid;
-      grid-template-rows: auto 1fr;
-      gap: 8px;
+      gap: 18px;
     }
 
     .panel {
@@ -438,7 +438,7 @@
       z-index: 1;
       width: 40px;
       min-height: 40px;
-      padding: 1;
+      padding: 1px;
       display: grid;
       grid-template-rows: auto auto;
       gap: 2px;
@@ -3511,6 +3511,8 @@
     .chart-tool-btn svg {
       width: 16px;
       height: 16px;
+      display: block;
+      flex: none;
       fill: none;
       stroke: currentColor;
       stroke-width: 1.8;
@@ -4940,6 +4942,7 @@
       width: 32px;
       height: 32px;
       display: block;
+      fill: none;
     }
 
     .version-modal-close-ring {
@@ -5011,6 +5014,7 @@
       width: 28px;
       height: 28px;
       display: block;
+      fill: currentColor;
     }
 
     .version-hero-copy {
@@ -5221,7 +5225,7 @@
       #serialweb-root .app-shell {
         height: auto;
         min-height: 0;
-        overflow: auto;
+        overflow: visible;
       }
 
       body[data-ui-page="serial"],
@@ -5289,9 +5293,9 @@
     }
 
     #serialweb-root.compact-single .app-shell {
-      height: 100%;
+      height: auto;
       min-height: 0;
-      overflow: hidden;
+      overflow: visible;
     }
 
     #serialweb-root.compact-single .workspace,
@@ -5498,16 +5502,16 @@
     .robot-attitude { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 230px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-panel-strong); }
     .robot-attitude canvas { width: 100%; height: 280px; display: block; }
     .robot-axis-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; padding: 0 12px 14px; font-size: 12px; }
-    .robot-axis-legend span { white-space: nowrap; }
+    .robot-axis-legend span { display: inline-flex; align-items: center; white-space: nowrap; }
     .robot-reference-note { padding: 0 12px 12px; color: var(--text-soft); font-size: 11px; text-align: center; line-height: 1.6; }
-    .robot-axis-legend span::before, .robot-imu-card strong::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--imu-axis-color); }
+    .robot-axis-legend span::before, .robot-imu-card strong::before { content: ''; display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--imu-axis-color); }
     [data-imu-axis="yaw"] { --imu-axis-color: #22c55e; }
     [data-imu-axis="pitch"] { --imu-axis-color: #3b82f6; }
     [data-imu-axis="roll"] { --imu-axis-color: #ef4444; }
     .robot-imu-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .robot-imu-card { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 14px 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel-strong); }
-    .robot-imu-card strong { font-size: 12px; color: var(--muted); }
-    .robot-imu-card b { font: 600 clamp(17px, 2.2vw, 29px) ui-monospace, monospace; overflow-wrap: anywhere; }
+    .robot-imu-card strong { display: inline-flex; align-items: center; font-size: 12px; color: var(--muted); }
+    .robot-imu-card b { font: 600 clamp(17px, 2.2vw, 29px) var(--font-mono); overflow-wrap: anywhere; }
     .robot-imu-card small { color: var(--muted); }
     .robot-protocol-status { display: flex; flex-wrap: wrap; gap: 8px; }
     .robot-protocol-status span { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); font-size: 12px; }
@@ -5521,12 +5525,12 @@
     .scope-header .chart-toolbar { position: static; opacity: 1; pointer-events: auto; transform: none; flex-wrap: wrap; }
     .scope-header .scope-text-btn { width: auto; padding: 0 10px; font-size: 12px; }
     .scope-text-btn.is-active { color: var(--accent); border-color: var(--accent); }
-    .scope-info, .scope-readout { padding: 6px 12px; font: 11px ui-monospace, monospace; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+    .scope-info, .scope-readout { padding: 6px 12px; font: 11px var(--font-mono); color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
     .scope-legend { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px; }
     .scope-channel { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel-strong); color: var(--text); padding: 5px 8px; font-size: 11px; max-width: 100%; }
     .scope-channel i { width: 8px; height: 8px; background: var(--scope-color); border-radius: 50%; flex-shrink: 0; }
     .scope-channel span { overflow-wrap: anywhere; }
-    .scope-channel b { font: 600 11px ui-monospace, monospace; color: var(--scope-color); }
+    .scope-channel b { font: 600 11px var(--font-mono); color: var(--scope-color); }
     .scope-channel.is-muted { opacity: 0.45; text-decoration: line-through; }
     .chart-color-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
     .chart-color-row > span { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
@@ -5562,45 +5566,42 @@
     .robot-packet-fields { margin: 0; display: grid; gap: 7px; max-height: 210px; overflow-y: auto; min-width: 0; }
     .robot-packet-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr); gap: 8px; align-items: start; font-size: 12px; }
     .robot-packet-field dt { color: var(--muted); overflow-wrap: anywhere; }
-    .robot-packet-field dd { margin: 0; color: var(--text); text-align: right; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+    .robot-packet-field dd { margin: 0; color: var(--text); text-align: right; font-family: var(--font-mono); overflow-wrap: anywhere; }
     @media (max-width: 1080px) { .robot-packet-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 720px) { .robot-packet-grid { grid-template-columns: minmax(0, 1fr); } }
 
-    /* gitpolar site integration: workspace preset back-link, HTTPS banner & team notice */
-    .serial-site-back {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 34px;
-      padding: 0 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg-panel);
-      color: var(--accent) !important;
-      font-size: 12px;
-      font-weight: 600;
-      white-space: nowrap;
-      transition: background 0.15s ease, border-color 0.15s ease;
+    /* =======================================================================
+       gitpolar GitHub Primer Design System Override for standrobot串口
+       Matches /firmware/, /issues/, /warehouse/ and /ui/github.css 1:1
+       ======================================================================= */
+
+    /* 1. Neutral Primer scrollbars (remove custom purple arrow buttons) */
+    #serialweb-root.serialweb-root *::-webkit-scrollbar-button {
+      display: none !important;
+      width: 0 !important;
+      height: 0 !important;
     }
-    .serial-site-back:hover {
-      background: var(--accent-soft);
-      border-color: var(--accent);
+
+    /* 2. Flash Alerts (HTTPS switch & Team notice) matching .fw-notice */
+    .gp-serial-notices {
+      max-width: 1460px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 18px clamp(14px, 3.5vw, 54px) 0;
+      display: grid;
+      gap: 10px;
     }
-    :root[data-preset="github"] .serial-site-back {
+    .gp-serial-notices:not(:has(> :not([hidden]))) {
       display: none;
-    }
-    #serialweb-root .corner-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
     }
     .serial-https-banner,
     .serial-team-notice {
-      margin: 6px 10px 0;
-      padding: 8px 14px;
-      border-radius: 8px;
-      border: 1px solid rgba(217, 119, 6, 0.42);
-      background: rgba(245, 158, 11, 0.12);
+      margin: 0;
+      padding: 10px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      background: var(--bg-panel-strong);
       color: var(--text);
       font-size: 13px;
       display: flex;
@@ -5608,11 +5609,9 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      flex: none;
     }
     .serial-team-notice {
-      border-color: rgba(207, 34, 46, 0.45);
-      background: rgba(207, 34, 46, 0.1);
+      border-left-color: var(--danger);
     }
     .serial-https-actions {
       display: inline-flex;
@@ -5620,34 +5619,1404 @@
       gap: 8px;
       flex-wrap: wrap;
     }
-    #serialweb-root a.serial-https-btn {
+    #serialweb-root.serialweb-root a.serial-https-btn,
+    #serialweb-root.serialweb-root a.serial-ca-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 30px;
+      padding: 4px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    #serialweb-root.serialweb-root a.serial-https-btn {
+      background: var(--green);
+      border: 1px solid var(--green-hover);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    #serialweb-root.serialweb-root a.serial-https-btn:hover {
+      background: var(--green-hover);
+      text-decoration: none;
+    }
+    #serialweb-root.serialweb-root a.serial-ca-link {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root a.serial-ca-link:hover {
+      background: var(--hover-bg);
+      text-decoration: none;
+    }
+
+    /* 3. Native gitpolar Page Header & Primer Sub-Navigation Tabs (#app-topbar) */
+    #serialweb-root.serialweb-root #app-topbar.topbar {
+      position: static;
+      display: block;
+      min-height: 0;
+      padding: 0;
+      margin: 0;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    .gp-serial-heading {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .gp-serial-title-group {
+      min-width: 0;
+      display: grid;
+      gap: 4px;
+    }
+    .serial-site-back {
+      font-size: 13px;
+      color: var(--accent) !important;
+      width: fit-content;
+    }
+    .serial-site-back:hover {
+      text-decoration: underline !important;
+    }
+    :root[data-preset="github"] .serial-site-back {
+      display: none;
+    }
+    .gp-serial-title-group h1 {
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 25px;
+      line-height: 1.3;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .gp-serial-title-group h1 svg {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+      color: var(--text-soft);
+      flex: none;
+    }
+    .gp-serial-lead {
+      margin: 0;
+      color: var(--text-soft);
+      font-size: 13px;
+    }
+
+    .gp-serial-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-self: center;
+    }
+
+    /* Status badge / sidebar toggle button */
+    #serialweb-root.serialweb-root .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      color: var(--text);
+      box-shadow: none;
+      transform: none;
+      cursor: pointer;
+    }
+    #serialweb-root.serialweb-root .status-pill:hover {
+      background: var(--hover-bg);
+      transform: none;
+    }
+    #serialweb-root.serialweb-root .status-pill:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .status-pill:has(.status-dot.connected) {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+    }
+    #serialweb-root.serialweb-root .status-dot {
+      width: 8px;
+      height: 8px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .status-dot::after {
+      display: none;
+    }
+    #serialweb-root.serialweb-root .status-dot.connected {
+      color: var(--green-fg);
+      background: var(--green-fg);
+    }
+    #serialweb-root.serialweb-root .status-pill-copy {
+      display: inline-flex;
+      align-items: center;
+      padding: 0;
+    }
+    #serialweb-root.serialweb-root .status-pill-title {
+      display: none;
+    }
+    #serialweb-root.serialweb-root .status-pill-subtitle,
+    #serialweb-root.serialweb-root .status-pill:hover .status-pill-subtitle {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root .status-pill:hover .status-pill-subtitle::after {
+      content: none;
+    }
+
+    /* Compact Primer Timeline / Recording Bar */
+    #serialweb-root.serialweb-root .timeline-controls-wrap {
+      width: auto;
+    }
+    #serialweb-root.serialweb-root .timeline-ribbon-shell {
+      min-height: 32px;
+      height: 32px;
+      width: clamp(230px, 26vw, 330px);
+      padding: 0 8px 0 4px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: center;
+      box-shadow: none;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root .timeline-ribbon-shell:hover {
+      transform: none;
+      border-color: var(--border);
+    }
+    #serialweb-root.serialweb-root .record-toggle-btn {
+      height: 22px;
+      min-width: 38px;
+      width: auto;
+      padding: 0 7px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .record-toggle-btn:hover {
+      background: var(--hover-bg);
+    }
+    #serialweb-root.serialweb-root .record-toggle-btn.is-recording {
+      width: 38px;
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #ffffff;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .timeline-bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    #serialweb-root.serialweb-root .timeline-track-box {
+      flex: 1 1 64px;
+      min-width: 48px;
+      height: 16px;
+    }
+    #serialweb-root.serialweb-root .timeline-live-bar {
+      height: 4px;
+      background: var(--border-muted);
+    }
+    #serialweb-root.serialweb-root .timeline-ribbon-shell.is-serial-offline .timeline-live-bar {
+      background: var(--border);
+    }
+    #serialweb-root.serialweb-root .timeline-live-bar::before {
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    }
+    #serialweb-root.serialweb-root .timeline-inline-meta {
+      margin-top: 0;
+      display: block;
+      font-size: 11.5px;
+      color: var(--text-soft);
+      max-width: 135px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    #serialweb-root.serialweb-root .timeline-freeze-btn {
+      width: 22px;
+      min-width: 22px;
+      height: 22px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .timeline-picker-btn {
+      width: 20px;
+      height: 22px;
+      min-width: 20px;
+      display: inline-grid;
+      place-items: center;
+      color: var(--text-soft);
+      font-size: 12px;
+    }
+    #serialweb-root.serialweb-root .timeline-picker-panel {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: var(--shadow);
+      padding: 6px;
+    }
+    #serialweb-root.serialweb-root .timeline-pick-item {
+      border-radius: 6px;
+      background: var(--bg-panel-strong);
+      border: 1px solid var(--border-muted);
+    }
+    #serialweb-root.serialweb-root .timeline-pick-item:hover {
+      background: var(--hover-bg);
+      border-color: var(--border);
+    }
+    #serialweb-root.serialweb-root .timeline-pick-item.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+    #serialweb-root.serialweb-root .timeline-export-btn,
+    #serialweb-root.serialweb-root .timeline-import-item,
+    #serialweb-root.serialweb-root .timeline-export-option {
+      border-radius: 6px;
+      background: var(--bg-panel-strong);
+      border: 1px solid var(--border);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .timeline-export-btn:hover,
+    #serialweb-root.serialweb-root .timeline-import-item:hover,
+    #serialweb-root.serialweb-root .timeline-export-option:hover {
+      background: var(--hover-bg);
+    }
+
+    /* Primer More Menu Button & Dropdown */
+    #serialweb-root.serialweb-root #system-menu-btn.icon-btn {
+      width: auto;
+      height: 32px;
+      min-height: 32px;
+      padding: 0 11px;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 5px 12px;
       border-radius: 6px;
-      background: #1f883d;
-      color: #ffffff;
-      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: none;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root #system-menu-btn.icon-btn:hover {
+      background: var(--hover-bg);
+      transform: none;
+    }
+    #serialweb-root.serialweb-root #system-menu-btn svg {
+      width: 15px;
+      height: 15px;
+      fill: currentColor;
+      color: var(--text-soft);
+    }
+    #serialweb-root.serialweb-root .floating-menu {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: var(--shadow);
+      padding: 6px;
+    }
+    #serialweb-root.serialweb-root #system-menu {
+      width: min(292px, calc(100vw - 24px));
+    }
+    #serialweb-root.serialweb-root #baud-rate-preset-menu {
+      width: min(160px, calc(100vw - 48px));
+    }
+    #serialweb-root.serialweb-root .custom-select-menu {
+      position: fixed;
+    }
+    #serialweb-root.serialweb-root .floating-menu button:not(.menu-theme-opt),
+    #serialweb-root.serialweb-root .floating-menu a {
+      border-radius: 6px;
+      min-height: 32px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+      font-weight: 400;
+      color: var(--text);
+      text-decoration: none;
+    }
+    #serialweb-root.serialweb-root .floating-menu button:not(.menu-theme-opt):hover,
+    #serialweb-root.serialweb-root .floating-menu a:hover {
+      background: var(--bg-panel-strong);
+      text-decoration: none;
+    }
+    #serialweb-root.serialweb-root .online-mode-chip {
+      border-radius: 99px;
+      padding: 1px 8px;
+      border: 1px solid var(--green-border);
+      background: var(--green-soft);
+      color: var(--green-fg);
+      font-size: 11px;
       font-weight: 600;
     }
-    #serialweb-root a.serial-https-btn:hover {
-      background: #1a7f37;
+    #serialweb-root.serialweb-root .floating-menu .menu-theme-line,
+    #serialweb-root.serialweb-root .floating-menu .menu-config-line {
+      border-radius: 6px;
+      background: var(--bg-panel-strong);
+      border: 1px solid var(--border-muted);
+      padding: 5px 8px;
+      margin: 4px 0;
     }
-    #serialweb-root a.serial-ca-link {
+    #serialweb-root.serialweb-root .menu-theme-group {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .menu-theme-group::before {
+      border-radius: 5px;
+      background: var(--theme-active-bg);
+      border: 0;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .menu-theme-opt.is-active {
+      color: #ffffff;
+      font-weight: 600;
+    }
+    #serialweb-root.serialweb-root .floating-menu .menu-config-line button {
+      border-radius: 5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-weight: 500;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root .floating-menu .menu-config-line button:hover {
+      background: var(--hover-bg);
+      border-color: var(--border);
+      transform: none;
+    }
+    #serialweb-root.runtime-local .serial-lan-cert-item {
+      display: none !important;
+    }
+
+    /* Primer Underline Sub-Navigation Tabs (matches /firmware/ .fw-tabs) */
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs {
+      position: static;
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      overflow-x: auto;
+      background: transparent;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs::before {
+      display: none !important;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-btn {
+      width: auto;
+      min-height: 38px;
+      padding: 8px 10px;
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 7px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      color: var(--text-soft) !important;
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+      transform: none !important;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-btn:hover {
+      color: var(--text) !important;
+      background: transparent;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-btn.is-active {
+      color: var(--text) !important;
+      font-weight: 600;
+      border-bottom-color: #fd8c73;
+    }
+    :root[data-theme="dark"] #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-btn.is-active,
+    #serialweb-root.theme-dark #logo-mode-switch.gp-serial-tabs .logo-mode-btn.is-active {
+      border-bottom-color: #f78166;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-icon,
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-text {
+      transform: none !important;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-icon {
+      width: 16px;
+      height: 16px;
       display: inline-flex;
       align-items: center;
-      padding: 5px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: var(--bg-elevated);
-      color: var(--text);
-      font-size: 12px;
+      justify-content: center;
+      color: var(--text-soft);
     }
-    #serialweb-root a.serial-ca-link:hover {
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-btn.is-active .logo-mode-icon {
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-icon svg {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+      stroke: none;
+    }
+    #serialweb-root.serialweb-root #logo-mode-switch.gp-serial-tabs .logo-mode-text {
+      font-size: 14px;
+      font-weight: inherit;
+      line-height: 1.4;
+    }
+
+    /* 4. Two-Column Primer Layout (.workspace) */
+    #serialweb-root.serialweb-root .workspace,
+    #serialweb-root.layout-expanded .workspace {
+      height: auto;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(268px, 304px) minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    #serialweb-root.serialweb-root:not(.compact-single) .left-column {
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      height: auto;
+      overflow: visible;
+      position: sticky;
+      top: 16px;
+      display: grid;
+      grid-template-rows: auto;
+      gap: 14px;
+    }
+    #serialweb-root.serialweb-root:not(.compact-single) .expanded-left-top,
+    #serialweb-root.layout-expanded:not(.compact-single) .expanded-left-top {
+      height: auto;
+      overflow: visible;
+    }
+    #serialweb-root.serialweb-root:not(.compact-single) .right-column,
+    #serialweb-root.layout-expanded:not(.compact-single) .right-column {
+      height: auto;
+      min-height: 0;
+      overflow: visible;
+      display: grid;
+      gap: 18px;
+      padding-right: 0;
+      align-content: start;
+    }
+    #serialweb-root.sidebar-collapsed:not(.compact-single) .workspace {
+      grid-template-columns: 0 minmax(0, 1fr);
+      gap: 0;
+    }
+
+    /* 5. Primer Boxes (.panel, .config-panel, .parser-panel, .charts-panel, .monitor-panel) */
+    #serialweb-root.serialweb-root .panel {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .panel-title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0;
+      text-transform: none;
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root .panel-subtitle,
+    #serialweb-root.serialweb-root .panel-title-note {
+      font-size: 12.5px;
+      font-weight: 400;
+      letter-spacing: 0;
+      color: var(--text-soft);
+    }
+
+    /* Left Sidebar: 设备连接管理 (.config-panel) */
+    #serialweb-root.serialweb-root .config-panel,
+    #serialweb-root.serialweb-root:not(.layout-expanded):not(.compact-single) .config-panel,
+    #serialweb-root.layout-expanded:not(.compact-single) .config-panel {
+      padding: 0;
+      gap: 0;
+      height: auto;
+      max-height: none;
+      overflow: visible;
+    }
+    #serialweb-root.serialweb-root .config-panel > .panel-head:first-child {
+      gap: 0;
+    }
+    #serialweb-root.serialweb-root .config-head-group {
+      padding: 11px 16px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border);
+      border-radius: 7px 7px 0 0;
+      align-items: center;
+    }
+    #serialweb-root.serialweb-root .device-meta-line,
+    #serialweb-root.serialweb-root .device-meta-line strong {
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0;
+    }
+    #serialweb-root.serialweb-root .device-meta-line span {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    #serialweb-root.serialweb-root .connect-control-box {
+      padding: 14px 16px 6px;
+    }
+    #serialweb-root.serialweb-root .connect-primary-stack {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    #serialweb-root.serialweb-root #connect-btn {
+      min-height: 34px;
+      padding: 6px 12px;
+      border-radius: 6px 0 0 6px;
+      background: var(--green);
+      border: 1px solid var(--green-hover);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: none;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root #connect-btn:hover:not(:disabled) {
+      background: var(--green-hover);
+      transform: none;
+    }
+    #serialweb-root.serialweb-root #connect-btn.is-disconnect {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #ffffff;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root #connect-btn.is-disconnect:hover:not(:disabled) {
+      filter: brightness(0.94);
+    }
+    #serialweb-root.serialweb-root #connect-btn.is-release-hold,
+    #serialweb-root.serialweb-root #connect-btn.is-hint-error {
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+      color: var(--warning);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .reconnect-chip {
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+      padding: 0 10px;
+      border-radius: 0 6px 6px 0;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .reconnect-chip:hover {
+      background: var(--hover-bg);
+    }
+    #serialweb-root.serialweb-root .reconnect-chip .reconnect-dot {
+      width: 8px;
+      height: 8px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .reconnect-chip .reconnect-label-text {
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0;
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root .config-panel .config-grid {
+      padding: 10px 16px 12px;
+      gap: 10px;
+    }
+    #serialweb-root.serialweb-root .config-panel #advanced-panel {
+      padding: 12px 16px 16px;
+      border-top: 1px solid var(--border-muted);
+      gap: 8px;
+    }
+
+    /* 6. Primer Buttons, Inputs, Selects, Toggles */
+    #serialweb-root.serialweb-root .primary-btn,
+    #serialweb-root.serialweb-root .secondary-btn,
+    #serialweb-root.serialweb-root .ghost-btn,
+    #serialweb-root.serialweb-root .wide-send-btn,
+    #serialweb-root.serialweb-root .mini-btn,
+    #serialweb-root.serialweb-root .auto-detect-btn,
+    #serialweb-root.serialweb-root .chart-tool-btn {
+      border-radius: 6px;
+      font-weight: 500;
+      box-shadow: none;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root :is(.primary-btn, .secondary-btn, .ghost-btn, .wide-send-btn, .mini-btn, .auto-detect-btn, .chart-tool-btn):hover:not(:disabled) {
+      transform: none;
+    }
+    #serialweb-root.serialweb-root .primary-btn,
+    #serialweb-root.serialweb-root .wide-send-btn {
+      background: var(--green);
+      border: 1px solid var(--green-hover);
+      color: #ffffff;
+    }
+    #serialweb-root.serialweb-root :is(.primary-btn, .wide-send-btn):hover:not(:disabled) {
+      background: var(--green-hover);
+    }
+    #serialweb-root.serialweb-root .secondary-btn,
+    #serialweb-root.serialweb-root .mini-btn,
+    #serialweb-root.serialweb-root .auto-detect-btn {
+      min-height: 32px;
+      padding: 4px 12px;
+      font-size: 13px;
+      background: var(--bg-panel-strong);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root :is(.secondary-btn, .mini-btn, .auto-detect-btn):hover:not(:disabled) {
+      background: var(--hover-bg);
+      border-color: var(--border);
+    }
+    #serialweb-root.serialweb-root .auto-detect-btn.is-ready {
+      background: var(--accent-soft);
       border-color: var(--accent);
       color: var(--accent);
+      box-shadow: none;
     }
-    #serialweb-root .ai-agent-prompt {
+    #serialweb-root.serialweb-root .danger-btn {
+      color: var(--danger);
+      border-color: var(--border);
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .danger-btn:hover:not(:disabled) {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    /* Field Labels & Inputs */
+    #serialweb-root.serialweb-root .field {
+      gap: 4px;
+    }
+    #serialweb-root.serialweb-root .field label,
+    #serialweb-root.serialweb-root .mini-label {
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0;
+      text-transform: none;
+      color: var(--text-soft);
+    }
+    #serialweb-root.serialweb-root .toggle-row .mini-label {
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    #serialweb-root.serialweb-root :is(.timeline-picker select, .select-wrap select, select, .field select, .field input:not([type="checkbox"]):not(#baud-rate), .field textarea:not(#text-parse-rule), .rule-table input:not([type="checkbox"]), .rule-table textarea, .queue-table textarea, .queue-table input:not([type="checkbox"]), .chart-config-field input:not([type="checkbox"]), .chart-config-field select, .chart-config-field textarea) {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 32px;
+      padding: 4px 10px;
+      font-size: 13px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .text-rule-editor textarea#text-parse-rule {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: transparent;
+      caret-color: var(--text);
+      min-height: 48px;
+      height: 48px;
+      padding: 8px 12px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .custom-select-trigger,
+    #serialweb-root.serialweb-root .config-panel .custom-select-trigger,
+    #serialweb-root.serialweb-root .baud-rate-combo {
+      min-height: 32px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .baud-rate-combo > input {
+      min-height: 30px;
+      padding: 4px 9px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .baud-rate-combo > button {
+      min-height: 30px;
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root :is(select:focus, .field input:not([type="checkbox"]):not(#baud-rate):focus, .field select:focus, .field textarea:not(#text-parse-rule):focus, .rule-table input:not([type="checkbox"]):focus, .queue-table textarea:focus, .queue-table input:not([type="checkbox"]):focus, .rule-table textarea:focus, #send-input:focus, .custom-select.open .custom-select-trigger, .custom-select-trigger:focus, .baud-rate-combo:focus-within, .baud-rate-anchor.open .baud-rate-combo, .text-rule-editor:focus-within) {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+      outline: none;
+    }
+    #serialweb-root.serialweb-root .custom-select-option {
+      border-radius: 5px;
+      min-height: 30px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+    }
+    #serialweb-root.serialweb-root .custom-select-option.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Compact Toggle Rows & Hardware Signal Readouts */
+    #serialweb-root.serialweb-root .toggle-row,
+    #serialweb-root.serialweb-root .config-panel .toggle-row {
+      min-height: 30px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .toggle-row:hover {
+      border-color: var(--border);
+    }
+    #serialweb-root.serialweb-root .signal-config-grid {
+      gap: 6px;
+    }
+    #serialweb-root.serialweb-root .signal-config-row {
+      gap: 6px;
+    }
+    #serialweb-root.serialweb-root .signal-readout {
+      min-height: 28px;
+      padding: 0 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-panel-strong);
+      font-size: 11px;
+    }
+    #serialweb-root.serialweb-root .signal-readout strong {
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+    #serialweb-root.serialweb-root .signal-readout.is-on {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+      color: var(--green-fg);
+    }
+    #serialweb-root.serialweb-root .signal-readout.is-on strong,
+    #serialweb-root.serialweb-root .signal-readout.is-on span {
+      color: var(--green-fg);
+    }
+
+    /* 7. Parser & StandardRobot++ Dashboard (.parser-panel) */
+    #serialweb-root.serialweb-root .parser-panel,
+    #serialweb-root.layout-expanded .parser-panel {
+      padding: 0;
+      gap: 0;
+      overflow: hidden;
+    }
+    #serialweb-root.serialweb-root .parser-panel > .panel-head {
+      padding: 10px 16px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-select,
+    #serialweb-root.serialweb-root .robot-unit-select {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      width: auto;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-select label,
+    #serialweb-root.serialweb-root .robot-unit-select label {
+      white-space: nowrap;
+      flex: none;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-select .custom-select,
+    #serialweb-root.serialweb-root .robot-protocol-select select {
+      min-width: 196px;
+    }
+    #serialweb-root.serialweb-root .robot-unit-select .custom-select,
+    #serialweb-root.serialweb-root .robot-unit-select select {
+      min-width: 116px;
+    }
+    #serialweb-root.serialweb-root .robot-dashboard {
+      padding: 16px;
+      gap: 16px;
+    }
+    #serialweb-root.serialweb-root .robot-attitude {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      min-height: 220px;
+    }
+    #serialweb-root.serialweb-root .robot-attitude canvas {
+      height: 248px;
+    }
+    #serialweb-root.serialweb-root .robot-imu-values {
+      gap: 10px;
+    }
+    #serialweb-root.serialweb-root .robot-imu-card {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      padding: 12px 14px;
+      gap: 6px;
+      justify-content: space-between;
+    }
+    #serialweb-root.serialweb-root .robot-imu-card strong {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-soft);
+    }
+    #serialweb-root.serialweb-root .robot-imu-card b {
+      font-family: 'Mona Sans VF', var(--font-mono);
+      font-size: clamp(18px, 1.85vw, 24px);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text);
+    }
+    #serialweb-root.serialweb-root .robot-imu-card small {
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      color: var(--text-soft);
+    }
+    #serialweb-root.serialweb-root .robot-other-info {
+      padding-top: 14px;
+      border-top: 1px solid var(--border-muted);
+      gap: 12px;
+    }
+    #serialweb-root.serialweb-root .robot-packet-grid {
+      gap: 10px;
+    }
+    #serialweb-root.serialweb-root .robot-packet-card {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      padding: 0;
+      gap: 0;
+      overflow: hidden;
+    }
+    #serialweb-root.serialweb-root .robot-packet-head {
+      padding: 8px 12px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border-muted);
+      gap: 2px;
+    }
+    #serialweb-root.serialweb-root .robot-packet-head strong {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    #serialweb-root.serialweb-root .robot-packet-head small {
+      font-size: 11.5px;
+    }
+    #serialweb-root.serialweb-root .robot-packet-fields {
+      padding: 8px 12px;
+      gap: 6px;
+    }
+    #serialweb-root.serialweb-root .robot-packet-card > p,
+    #serialweb-root.serialweb-root .robot-packet-card > small,
+    #serialweb-root.serialweb-root .robot-packet-card > div:not(.robot-packet-head) {
+      padding: 8px 12px;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-status {
+      gap: 6px;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-status span {
+      padding: 2px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      color: var(--text-soft);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    #serialweb-root.serialweb-root .robot-protocol-help summary {
+      font-weight: 500;
+      color: var(--text-soft);
+    }
+    #serialweb-root.serialweb-root .robot-protocol-help summary:hover {
+      color: var(--accent);
+    }
+
+    /* Text / HEX Parser Config & Results Cards inside .parser-panel */
+    #serialweb-root.serialweb-root .parser-config-card,
+    #serialweb-root.serialweb-root .parser-results-card {
+      margin: 0 16px 16px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      padding: 12px 14px;
+    }
+    #serialweb-root.serialweb-root #text-parser-pane,
+    #serialweb-root.serialweb-root #binary-parser-pane {
+      margin-top: 16px;
+    }
+    #serialweb-root.serialweb-root .text-rule-editor {
+      border-radius: 6px;
+      background: var(--bg);
+    }
+    #serialweb-root.serialweb-root .binary-schema-row {
+      border-radius: 6px;
+      background: var(--bg);
+    }
+    #serialweb-root.serialweb-root .parser-result-card {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      min-height: 56px;
+    }
+    #serialweb-root.serialweb-root .parser-result-card strong {
+      font-weight: 600;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    #serialweb-root.serialweb-root .parser-result-card span {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    /* 8. Data Waveform Box (.charts-panel) */
+    #serialweb-root.layout-expanded .charts-panel {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      padding: 0;
+      gap: 0;
+      overflow: visible;
+    }
+    #serialweb-root.serialweb-root .chart-add-strip {
+      padding: 10px 16px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      border-radius: 7px 7px 0 0;
+      background: var(--bg-panel-strong);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .chart-list {
+      padding: 14px 16px;
+      gap: 14px;
+    }
+    #serialweb-root.serialweb-root .chart-list:empty::before {
+      content: "暂无图表";
+      display: block;
+      text-align: center;
+      padding: 26px 16px;
+      color: var(--text-soft);
+      font-size: 13px;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .chart-panel {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      padding: 0 0 10px;
+      gap: 8px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .scope-header {
+      padding: 8px 12px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border-muted);
+      border-radius: 5px 5px 0 0;
+    }
+    #serialweb-root.serialweb-root .chart-tool-btn,
+    #serialweb-root.serialweb-root .chart-view-chip {
+      height: 28px;
+      min-height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-weight: 500;
+      letter-spacing: 0;
+    }
+    #serialweb-root.serialweb-root .chart-tool-btn.chart-auto-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .chart-flyout,
+    #serialweb-root.serialweb-root .chart-axis-binding-picker {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: var(--shadow);
+    }
+    #serialweb-root.serialweb-root .chart-channel-list label,
+    #serialweb-root.serialweb-root .scope-data-selector,
+    #serialweb-root.serialweb-root .scope-channel-picker,
+    #serialweb-root.serialweb-root .scope-channel-list label,
+    #serialweb-root.serialweb-root .scope-channel {
+      border-radius: 6px;
+    }
+    #serialweb-root.serialweb-root .scope-data-selector {
+      margin: 0 12px;
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .chart-canvas-wrap {
+      border-radius: 0;
+      padding: 0 10px;
+    }
+
+    /* 9. Serial Monitor & Send Box (.monitor-panel) */
+    #serialweb-root.serialweb-root .monitor-panel {
+      padding: 0;
+      gap: 0;
+      height: clamp(500px, calc(100dvh - 292px), 780px);
+      overflow: hidden;
+    }
+    #serialweb-root.serialweb-root .monitor-toolbar {
+      padding: 10px 16px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border);
+    }
+    #serialweb-root.serialweb-root .monitor-body {
+      gap: 0;
+    }
+    #serialweb-root.serialweb-root .terminal {
+      border: 0;
+      border-radius: 0;
+      background: var(--bg-terminal);
+      box-shadow: none;
+      padding: 14px 16px;
+      font-size: 12.5px;
+    }
+    #serialweb-root.serialweb-root .terminal-jump-btn {
+      width: 32px;
+      height: 32px;
+      min-width: 32px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      box-shadow: var(--shadow);
+    }
+    #serialweb-root.serialweb-root .send-panel {
+      padding: 12px 16px;
+      gap: 8px;
+      background: var(--bg);
+      border-top: 1px solid var(--border);
+    }
+    #serialweb-root.serialweb-root #send-input {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      padding: 8px 10px;
+      font-size: 13px;
+    }
+    #serialweb-root.serialweb-root .wide-send-btn {
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+    #serialweb-root.serialweb-root .send-mode-tile {
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      min-height: 32px;
+      padding: 4px 10px;
+      transform: none;
+    }
+    #serialweb-root.serialweb-root .send-mode-tile:hover {
+      background: var(--hover-bg);
+    }
+    #serialweb-root.serialweb-root .send-mode-tile.is-enabled {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+    #serialweb-root.serialweb-root .send-mode-switch {
+      font-weight: 500;
+    }
+    #serialweb-root.serialweb-root .module-card,
+    #serialweb-root.serialweb-root .queue-item,
+    #serialweb-root.serialweb-root .rule-item {
+      border-radius: 6px;
+    }
+
+    /* 10. Version Dialog & Toasts */
+    #serialweb-root.serialweb-root .version-modal {
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: var(--shadow);
+    }
+    #serialweb-root.serialweb-root .version-modal-head {
+      background: var(--bg-panel-strong);
+      padding: 14px 18px;
+    }
+    #serialweb-root.serialweb-root .version-modal-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    #serialweb-root.serialweb-root .version-hero {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+    }
+    #serialweb-root.serialweb-root .version-hero-mark {
+      border-radius: 8px;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .version-hero-title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    #serialweb-root.serialweb-root .version-hero-download {
+      border-radius: 6px;
+      background: var(--green);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: none;
+    }
+    #serialweb-root.serialweb-root .version-hero-download:hover {
+      background: var(--green-hover);
+      color: #ffffff;
+    }
+    #serialweb-root.serialweb-root .toast {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: var(--shadow);
+    }
+    #serialweb-root.serialweb-root .toast-action-btn {
+      border-radius: 6px;
+      font-weight: 500;
+    }
+    #serialweb-root.serialweb-root .ai-agent-prompt {
       display: none !important;
+    }
+
+    /* 11. First-Open Certificate Auto-Install Dialog (#serial-cert-dialog) */
+    #serial-cert-dialog {
+      width: min(500px, calc(100% - 24px));
+      max-height: 90dvh;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      color: var(--text);
+      padding: 0;
+      box-shadow: var(--shadow);
+    }
+    #serial-cert-dialog::backdrop {
+      background: rgba(31, 35, 40, 0.45);
+    }
+    .serial-cert-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 18px;
+      background: var(--bg-panel-strong);
+      border-bottom: 1px solid var(--border);
+    }
+    .serial-cert-head h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .serial-cert-close {
+      min-height: 28px;
+      padding: 3px 10px;
+      border: 1px solid var(--border) !important;
+      border-radius: 6px;
+      background: var(--bg) !important;
+      color: var(--text-soft);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .serial-cert-close:hover {
+      background: var(--hover-bg) !important;
+      color: var(--text);
+    }
+    .serial-cert-body {
+      padding: 16px 18px 18px;
+      display: grid;
+      gap: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .serial-cert-body p {
+      margin: 0;
+      color: var(--text-soft);
+    }
+    .serial-cert-steps {
+      margin: 0;
+      padding: 12px 14px 12px 30px;
+      border: 1px solid var(--border-muted);
+      border-radius: 6px;
+      background: var(--bg-panel-strong);
+      display: grid;
+      gap: 8px;
+      color: var(--text);
+    }
+    .serial-cert-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .serial-cert-status.is-ready {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green-fg);
+    }
+    .serial-cert-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex: none;
+    }
+    .serial-cert-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+    }
+    #serialweb-root.serialweb-root #cert-download-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 34px;
+      padding: 6px 14px;
+      border-radius: 6px;
+      background: var(--green);
+      border: 1px solid var(--green-hover);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    #serialweb-root.serialweb-root #cert-download-btn:hover {
+      background: var(--green-hover);
+      text-decoration: none;
+    }
+    #serialweb-root.serialweb-root #cert-copy-ps-btn {
+      min-height: 34px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-strong);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    #serialweb-root.serialweb-root #cert-copy-ps-btn:hover {
+      background: var(--hover-bg);
+    }
+
+    @media (max-width: 720px) {
+      #serialweb-root.serialweb-root .app-shell {
+        padding: 18px 12px 42px;
+      }
+      .gp-serial-notices {
+        padding: 12px 12px 0;
+      }
+      .gp-serial-heading {
+        gap: 12px;
+      }
+      .gp-serial-title-group h1 {
+        font-size: 22px;
+      }
+      #serialweb-root.serialweb-root .timeline-ribbon-shell {
+        width: min(100%, 260px);
+      }
+      #serialweb-root.compact-single .left-column {
+        background: var(--bg);
+        border-radius: 8px;
+      }
+      #serialweb-root.serialweb-root .monitor-panel {
+        height: clamp(460px, 72dvh, 680px);
+      }
+    }
+
+    #serialweb-root #system-menu-btn svg {
+      display: block;
+      flex: none;
+    }
+    #serialweb-root :is(button, a, input, select, textarea, summary):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    #serial-cert-dialog {
+      overflow: hidden;
+    }
+
+    @keyframes serial-surface-in {
+      from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+      to { opacity: 1; transform: none; }
+    }
+    @keyframes serial-modal-in {
+      from { opacity: 0; transform: translateY(8px) scale(0.98); }
+      to { opacity: 1; transform: none; }
+    }
+    @keyframes serial-toast-in {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: none; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      #serialweb-root .floating-menu.open,
+      #serialweb-root .timeline-ribbon-shell.picker-open .timeline-picker-panel {
+        animation: serial-surface-in 150ms cubic-bezier(.22, 1, .36, 1) both;
+      }
+      #serialweb-root .version-modal-overlay.open .version-modal {
+        animation: serial-modal-in 180ms cubic-bezier(.22, 1, .36, 1) both;
+      }
+      #serialweb-root .toast {
+        animation: serial-toast-in 180ms cubic-bezier(.22, 1, .36, 1) both;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #serialweb-root *,
+      #serialweb-root *::before,
+      #serialweb-root *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+      #serialweb-root .status-pill:hover,
+      #serialweb-root .status-pill:focus-visible {
+        transform: none !important;
+      }
     }

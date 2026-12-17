@@ -19,16 +19,19 @@ FULLCHAIN="$TLS_DIR/gitpolar-lan-fullchain.crt"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if [[ ! -f "$CA_KEY" || ! -f "$CA_CRT" ]]; then
+FORCE_CA="${1:-}"
+if [[ "$FORCE_CA" == "--force-ca" || ! -f "$CA_KEY" || ! -f "$CA_CRT" ]]; then
   cat > "$TMP_DIR/ca.cnf" <<EOF
 [req]
+utf8 = yes
+string_mask = utf8only
 distinguished_name = dn
 x509_extensions = v3_ca
 prompt = no
 
 [dn]
-O = Gitpolar Campus LAN
-CN = Gitpolar Campus LAN Root CA
+O = StandardRobot++ Campus LAN
+CN = standrobot串口 内网专用根证书 (${LAN_IP})
 
 [v3_ca]
 subjectKeyIdentifier = hash
@@ -47,12 +50,14 @@ fi
 
 cat > "$TMP_DIR/server.cnf" <<EOF
 [req]
+utf8 = yes
+string_mask = utf8only
 distinguished_name = dn
 req_extensions = req_ext
 prompt = no
 
 [dn]
-O = Gitpolar Campus LAN
+O = StandardRobot++ Campus LAN
 CN = ${LAN_IP}
 
 [req_ext]

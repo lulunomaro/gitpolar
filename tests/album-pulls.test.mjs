@@ -8,6 +8,7 @@ import { mkdtemp,readFile,writeFile,rm,stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID,createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 const exec=promisify(execFile);
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGUlEQVR4nGNkaGAgCTCRppxhVANRYDgEKwBC6wCYoXACLgAAAABJRU5ErkJggg==','base64');
@@ -32,12 +33,23 @@ test('team members propose, only the album owner merges, and concurrent PRs keep
   try {
     const password='album-fixture-password';
     const owner=await call('/api/setup','','POST',{username:'owner',password},201);
-    for(const [username,role] of [['member','reader'],['writer','writer'],['admin2','admin']])await call('/api/users',owner,'POST',{username,password,role},201);
+    for(const [username,role] of [['member','reader'],['coowner','reader'],['writer','writer'],['admin2','admin']])await call('/api/users',owner,'POST',{username,password,role},201);
     seedVerifiedMember(directory,'member');
+    seedVerifiedMember(directory,'coowner');
     const signIn=username=>call('/api/login','','POST',{username,password});
-    const member=await signIn('member'), writer=await signIn('writer'), admin=await signIn('admin2');
+    const member=await signIn('member'), coowner=await signIn('coowner'), writer=await signIn('writer'), admin=await signIn('admin2');
     const { id: repoId } = await call('/api/repos',owner,'POST',{name:'events',kind:'album'},201);
+    {
+      const db=new DatabaseSync(join(directory,'gitpolar.sqlite'));
+      try {
+        const coUser=db.prepare('SELECT id,role,feishu_read_only FROM users WHERE username=?').get('coowner');
+        assert.equal(coUser.role,'reader');assert.equal(coUser.feishu_read_only,0);
+        db.prepare('INSERT INTO album_reviewers(repo_id,user_id,added_by,created_at) VALUES(?,?,?,?)')
+          .run(repoId,coUser.id,1,new Date().toISOString());
+      } finally {db.close();}
+    }
     const initial=await call(api,member);assert.equal(initial.stats.photos,0);
+    assert.deepEqual(initial.reviewers.map(r=>r.username),['owner','coowner']);
     await call(pulls,'','GET',null,401);await call(pulls,member,'POST',{},403,{origin:'http://other.invalid'});
     const upload=(name,who=member)=>call(pulls+'/uploads?'+new URLSearchParams({name}),who,'PUT',png,201);
     await call(pulls+'/uploads?name=bad.png',member,'PUT',Buffer.from('bad'),422);
@@ -60,11 +72,13 @@ test('team members propose, only the album owner merges, and concurrent PRs keep
     assert.equal((await call(api,owner)).stats.photos,0);assert.ok((await call(pr.photos[0].previewUrl,owner)).length>100);
     const url=pulls+'/'+pr.number, decision={expectedHead:pr.head};
     await call(url+'/merge',member,'POST',decision,403);await call(url+'/merge',admin,'POST',decision,403);
+    const visibleToCoowner=await call(pulls,coowner);
+    assert.equal(visibleToCoowner.pulls.find(p=>p.number===pr.number).canReview,true);
     await call('/api/repos/events/file',writer,'PUT',{branch:'main',path:'test.md',text:'x'},403);
     await call('/api/repos/events/file',writer,'PUT',{branch:pr.branch,path:'test.md',text:'x'},403);
     await call(url+'/merge',owner,'POST',{expectedHead:initial.oid},409);
-    const merged=await call(url+'/merge',owner,'POST',decision);assert.equal(merged.state,'merged');
-    assert.equal((await call(url+'/merge',owner,'POST',decision)).decisionOid,merged.decisionOid);
+    const merged=await call(url+'/merge',coowner,'POST',decision);assert.equal(merged.state,'merged');
+    assert.equal((await call(url+'/merge',coowner,'POST',decision)).decisionOid,merged.decisionOid);
     const photos=await call(api,member), photo=photos.photos[0];assert.deepEqual(await call(photo.originalUrl,member),png);
     const photoStar = api + '/stars/photo/' + photo.id, activityStar = api + '/stars/activity/' + photo.albumId;
     await call(photoStar, '', 'PUT', null, 401);

@@ -1,6 +1,7 @@
 import { db, hasSuperAdminPolicy, siteMaintainerId } from './store.mjs';
 import { fail } from './auth.mjs';
 import { authProvider } from './config.mjs';
+import { createNotification, getUserDisplayName } from './notifications.mjs';
 
 // 采购职责和全站权限均可分给待首次登录的团队成员。
 const roleMembers = `SELECT u.id,u.username,u.display_name AS name,u.role,u.club_office AS clubOffice,d.departments,d.pending AS directoryPending FROM users u
@@ -38,15 +39,35 @@ export function setSuperAdmin(actor,userId,add) {
     return {ok:true};
   }
   if (add) {
-    db.prepare(`INSERT OR IGNORE INTO site_super_admins(user_id,previous_role)
+    const inserted = db.prepare(`INSERT OR IGNORE INTO site_super_admins(user_id,previous_role)
       SELECT id,CASE WHEN role<>'admin' THEN role WHEN id IN (SELECT user_id FROM feishu_identities) THEN 'writer' ELSE 'reader' END
-      FROM users WHERE id=?`).run(userId);
+      FROM users WHERE id=?`).run(userId).changes > 0;
     db.prepare("UPDATE users SET role='admin' WHERE id=?").run(userId);
+    if (inserted) {
+      createNotification({
+        recipients: [userId],
+        category: 'duty',
+        eventType: 'duty_super_admin_added',
+        title: '你被任命为网站超级管理员',
+        body: `${getUserDisplayName(actor)} 授予你全站超级管理员权限`,
+        linkUrl: '/admin/',
+        actor,
+      });
+    }
   } else {
     const removed = db.prepare('DELETE FROM site_super_admins WHERE user_id=? RETURNING previous_role').get(userId);
     if (removed) {
       if (!hasSuperAdminPolicy()) fail(409,'请先添加另一位超级管理员，再移除最后一位。');
       db.prepare('UPDATE users SET role=? WHERE id=?').run(removed.previous_role,userId);
+      createNotification({
+        recipients: [userId],
+        category: 'duty',
+        eventType: 'duty_super_admin_removed',
+        title: '你的网站超级管理员权限已撤销',
+        body: `${getUserDisplayName(actor)} 撤销了你的超级管理员任命`,
+        linkUrl: '/#/profile',
+        actor,
+      });
     }
   }
   return {ok:true};

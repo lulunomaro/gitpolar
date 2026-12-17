@@ -1,12 +1,10 @@
 export function mountHolePicker(host, bores, viewer, getMarks, apply) {
   const holes = bores.filter(hole => !hole.manualOnly);
-  const openingHint = holes.length < bores.length
-    ? '<p class="muted">大直径结构通孔可直接移动鼠标到模型内壁点击标注。</p>' : '';
   const selected = new Set();
   const key = face => `${face.meshIndex}/${face.faceIndex}`;
 
   if (!holes.length) {
-    host.innerHTML = openingHint || '<p class="muted">未识别到标准圆柱底孔。可直接在左侧 3D 模型上点击孔壁一键选择螺纹。</p>';
+    host.innerHTML = '<p class="muted">未识别到标准圆柱底孔</p>';
     return () => {};
   }
 
@@ -41,10 +39,9 @@ export function mountHolePicker(host, bores, viewer, getMarks, apply) {
 
   host.innerHTML = `
     <div class="pc-picker-top">
-      <span class="muted">共识别 <b>${holes.length}</b> 个圆柱孔（也可直接在 3D 模型点击孔壁）</span>
+      <span class="muted">共识别 <b>${holes.length}</b> 个圆柱孔</span>
       <button type="button" class="text-btn" data-clear>清空勾选</button>
     </div>
-    ${openingHint}
     <div class="pc-dia-groups">${groupsHtml}</div>
     <div class="fields mark-section">
       <label class="field"><span>批量将勾选孔设为</span>

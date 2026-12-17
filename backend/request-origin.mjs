@@ -10,9 +10,16 @@ export function requestOrigin() { return context.getStore() || origin; }
 export function isApplicationOrigin(value) { return origins.has(value); }
 export function sharesHttpHostname(value = requestOrigin()) { return httpHosts.has(value.hostname); }
 
+function isLoopbackProxy(req) {
+  const addr = String(req.socket?.remoteAddress || '');
+  return !addr || addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 function requestProtocol(req) {
-  const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  if (forwarded === 'http' || forwarded === 'https') return forwarded + ':';
+  if (isLoopbackProxy(req)) {
+    const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (forwarded === 'http' || forwarded === 'https') return forwarded + ':';
+  }
   const headerOrigin = req.headers.origin;
   if (typeof headerOrigin === 'string') {
     if (headerOrigin.startsWith('https://')) return 'https:';

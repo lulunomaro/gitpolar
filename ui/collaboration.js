@@ -25,8 +25,8 @@
   const heading = (title, extra = '') =>
     `<header class="gh-feed-head"><h1>${esc(title)}</h1>${extra}</header>`;
   const box = (body) => `<section class="panel co-box">${body}</section>`;
-  const empty = (title, detail) =>
-    `<div class="gh-empty"><h2>${esc(title)}</h2><p>${esc(detail)}</p></div>`;
+  const empty = (title, detail = '') =>
+    `<div class="gh-empty"><h2>${esc(title)}</h2>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
   const badge = (state) => `<span class="co-state ${esc(state)}">${esc(label(state))}</span>`;
   const link = (target, label) => `<a href="${esc(target)}">${esc(label)}</a>`;
   function load(c, key, render) {
@@ -60,18 +60,23 @@
       const canTriage = Boolean(canWrite() || context.canWriteRepo?.(repo));
       const canToggle = canTriage || (context.session?.user && i.author === context.session.user.username);
       const assigneeOptions = Array.from(new Set([...(i.members || []), ...(i.assignees || [])])).sort();
-      return `<div class="co-page"><header class="gh-feed-head"><h1 class="detail-title">${esc(i.title)} #${i.number}</h1></header><div>${badge(i.state)} ${esc(i.author)} 创建了这个问题</div><div class="co-columns"><section>${box(`<p class="co-body">${esc(i.body || '暂无描述。')}</p>`)}${timeline(i.posts)}${context.session?.user ? form('issue-comment', repo, field('添加评论', text('body', '写评论', true)) + button('评论', true), id) : ''}${canToggle ? form('issue-state', repo, button(i.state === 'open' ? '关闭问题' : '重新打开问题'), `${id} data-state="${i.state === 'open' ? 'closed' : 'open'}"`) : ''}</section><aside>${box(`<h3>负责人</h3><p>${i.assignees.map((a) => link('#/users/' + enc(a), a)).join(', ') || '尚未指派'}</p><h3>标签</h3><p>${i.labels.map((l) => `<span class="label">${esc(l.name)}</span>`).join(' ') || '暂无'}</p>`)}${canTriage ? `<details class="co-details"><summary>编辑标签和负责人</summary>${form('issue-meta', repo, field('负责人', select('assignees', assigneeOptions.map((m) => `<option ${i.assignees.includes(m) ? 'selected' : ''} value="${esc(m)}">${esc(m)}</option>`).join(''), 'multiple')) + field('标签', select('labels', i.availableLabels.map((l) => `<option ${i.labels.some((x) => x.id === l.id) ? 'selected' : ''} value="${l.id}">${esc(l.name)}</option>`).join(''), 'multiple')) + button('保存标签和负责人'), id)}${canWrite() ? form('new-label', repo, field('新建标签', input('name', '缺陷')) + field('颜色', '<input type="color" name="color" value="#0969da">') + button('创建标签')) : ''}</details>` : ''}</aside></div></div>`;
+      const compValue = i.completion || 'todo';
+      const compChoices = [['todo', '待处理'], ['in_progress', '处理中'], ['done', '已完成'], ['deferred', '暂不处理']];
+      const compForm = canToggle
+        ? form('issue-completion', repo, field('完成情况', select('completion', compChoices.map(([val, lbl]) => option(val, lbl, compValue)).join(''))) + button('更新完成情况'), id)
+        : `<p>${esc(label(compValue))}</p>`;
+      return `<div class="co-page"><header class="gh-feed-head"><h1 class="detail-title">${esc(i.title)} #${i.number}</h1></header><div>${badge(i.state)} ${badge(compValue)} ${esc(i.author)} 创建了这个问题</div><div class="co-columns"><section>${box(`<p class="co-body">${esc(i.body || '暂无描述。')}</p>`)}${timeline(i.posts)}${context.session?.user ? form('issue-comment', repo, field('添加评论', text('body', '写评论', true)) + button('评论', true), id) : ''}${canToggle ? form('issue-state', repo, button(i.state === 'open' ? '关闭问题' : '重新打开问题'), `${id} data-state="${i.state === 'open' ? 'closed' : 'open'}"`) : ''}</section><aside>${box(`<h3>完成情况</h3>${compForm}<h3>负责人</h3><p>${i.assignees.map((a) => link('#/users/' + enc(a), a)).join(', ') || '尚未指派'}</p><h3>标签</h3><p>${i.labels.map((l) => `<span class="label">${esc(l.name)}</span>`).join(' ') || '暂无'}</p>`)}${canTriage ? `<details class="co-details"><summary>编辑标签和负责人</summary>${form('issue-meta', repo, field('负责人', select('assignees', assigneeOptions.map((m) => `<option ${i.assignees.includes(m) ? 'selected' : ''} value="${esc(m)}">${esc(m)}</option>`).join(''), 'multiple')) + field('标签', select('labels', i.availableLabels.map((l) => `<option ${i.labels.some((x) => x.id === l.id) ? 'selected' : ''} value="${l.id}">${esc(l.name)}</option>`).join(''), 'multiple')) + button('保存标签和负责人'), id)}${canWrite() ? form('new-label', repo, field('新建标签', input('name', '缺陷')) + field('颜色', '<input type="color" name="color" value="#0969da">') + button('创建标签')) : ''}</details>` : ''}</aside></div></div>`;
     });
   }
   function newPull(c, repo) {
     return load(c, url(repo, 'forks'), ({ network }) => {
       const q = new URLSearchParams(location.hash.split('?')[1]);
-      if (!c.canContribute()) return box(empty('此账号只有读取权限', '可以在合并请求列表中查看评审。'));
+      if (!c.canContribute()) return box(empty('此账号只有读取权限', ''));
       const sources = c.repos.filter(r => c.canWriteRepo(r) && network.some(f => f.name === r.name));
-      if (!sources.length) return box(`<p>先将更改提交到自己的派生仓库。</p>${link(href(repo,'forks'),'创建派生仓库')}`);
+      if (!sources.length) return box(link(href(repo,'forks'),'创建派生仓库'));
       const source = sources.find(r => r.name === q.get('source')) || sources.find(r => r.name === repo.name) || sources[0];
       const branches = (r) => r.branchList || [];
-      return `<div class="co-page">${heading('发起合并请求')}<p>选择包含更改的源分支，以及要合并到的目标分支。</p>${box(
+      return `<div class="co-page">${heading('发起合并请求')}${box(
         form(
           'new-pull',
           repo,
@@ -123,7 +128,7 @@
                   (f) =>
                     `<div class="co-row"><code>${esc(label(f.status))}</code>${link(base + '?' + new URLSearchParams({ tab: 'files', path: f.path }), f.path)}</div>`,
                 )
-                .join('') || empty('没有已更改的文件', '两个分支的文件树相同。'),
+                .join('') || empty('没有已更改的文件', ''),
             ) +
             (path
               ? box(
@@ -179,7 +184,7 @@
         if (tab === 'conversation' && can && open && p.branchesPresent) {
           const results = repo.branchList.filter(b => b.name !== p.base && b.oid !== p.base_oid);
           const choices = option('', '选择已保存合图结果的分支') + results.map(b => `<option value="${esc(b.name)}" data-oid="${esc(b.oid)}">${esc(b.name)} · ${esc(b.oid.slice(0, 7))}</option>`).join('');
-          content += `<details class="co-details"><summary>确认手动解决冲突的装配体</summary><p>请将完整装配体和引用零件提交到结果分支，然后选择该版本。</p>${form('pull-resolve', repo, field('结果分支', select('resolutionBranch', choices, 'required')) + field('合图说明', text('body', '说明保留了两个分支中的哪些零件', true)) + button('使用此版本完成合并'), id)}</details>`;
+          content += `<details class="co-details"><summary>确认手动解决冲突的装配体</summary>${form('pull-resolve', repo, field('结果分支', select('resolutionBranch', choices, 'required')) + field('合图说明', text('body', '说明保留了两个分支中的哪些零件', true)) + button('使用此版本完成合并'), id)}</details>`;
         }
         const tabs = [
           ['conversation', '讨论', p.posts.length],
@@ -253,7 +258,7 @@
             ),
           )
           .join('') ||
-        box(empty('暂无项目', '创建项目，集中跟踪问题、合并请求和草稿。'))
+        box(empty('暂无项目', ''))
       }${canWrite() ? form('project-create', r, field('项目名称', input('title', '新项目')) + button('创建项目', true)) : ''}</div>`;
     });
   }
@@ -263,7 +268,7 @@
       c,
       url(r, 'actions?' + new URLSearchParams({ branch })),
       (a) =>
-        `<div class="co-page">${heading('自动化')}${box(`<h2>运行工作流</h2>${canWrite() && !r.empty ? form('run', r, field('分支', select('branch', r.branchList.map((b) => option(b.name, b.name, a.branch)).join(''), 'data-run-branch')) + field('工作流', select('workflow', a.workflows.map((w) => option(w, label(w))).join(''))) + button('运行工作流', true)) : '<p>没有可运行的分支。</p>'}<p>${a.auto ? '已启用自动检查' : '手动触发'} · ${link(href(r, 'settings'), '仓库设置')}</p>`)}${box(`<h2>工作流运行记录</h2>${a.runs.map((run) => `<details class="co-run"><summary>${badge(run.state)} <strong>${esc(label(run.workflow))}</strong> #${run.id} · ${esc(run.branch)} <code>${esc(run.oid.slice(0, 7))}</code></summary><pre class="co-diff">${esc(run.log || '正在等待输出…')}</pre></details>`).join('') || empty('暂无工作流运行记录', '运行工作流后，可在此查看日志。')}`)}</div>`,
+        `<div class="co-page">${heading('自动化')}${box(`<h2>运行工作流</h2>${canWrite() && !r.empty ? form('run', r, field('分支', select('branch', r.branchList.map((b) => option(b.name, b.name, a.branch)).join(''), 'data-run-branch')) + field('工作流', select('workflow', a.workflows.map((w) => option(w, label(w))).join(''))) + button('运行工作流', true)) : '<p>没有可运行的分支。</p>'}<p>${a.auto ? '已启用自动检查' : '手动触发'} · ${link(href(r, 'settings'), '仓库设置')}</p>`)}${box(`<h2>工作流运行记录</h2>${a.runs.map((run) => `<details class="co-run"><summary>${badge(run.state)} <strong>${esc(label(run.workflow))}</strong> #${run.id} · ${esc(run.branch)} <code>${esc(run.oid.slice(0, 7))}</code></summary><pre class="co-diff">${esc(run.log || '正在等待输出…')}</pre></details>`).join('') || empty('暂无工作流运行记录', '')}`)}</div>`,
     );
   }
   function security(c, r) {
@@ -279,7 +284,7 @@
       c,
       url(r, 'packages'),
       (data) =>
-        `<div class="co-page">${heading('软件包')}${box(data.packages.map((p) => `<div class="co-row"><strong>${esc(p.name)}</strong><code>${esc(p.version)}</code>${link('/api/' + url(r, 'raw?') + new URLSearchParams({ ref: p.oid, path: p.path, download: '1' }), p.path)}<small>${esc(p.author)} · ${p.size} B</small></div>`).join('') || empty('暂无已发布的软件包', '选取仓库中的文件，发布为新版本。'))}${canWrite() && !r.empty ? box(form('publish', r, field('软件包名称', input('name', '名称')) + field('版本', input('version', '1.0.0')) + field('分支或标签', input('ref', 'Git 引用', r.defaultBranch)) + field('仓库文件', input('path', 'dist/file.zip')) + button('发布软件包', true))) : ''}</div>`,
+        `<div class="co-page">${heading('软件包')}${box(data.packages.map((p) => `<div class="co-row"><strong>${esc(p.name)}</strong><code>${esc(p.version)}</code>${link('/api/' + url(r, 'raw?') + new URLSearchParams({ ref: p.oid, path: p.path, download: '1' }), p.path)}<small>${esc(p.author)} · ${p.size} B</small></div>`).join('') || empty('暂无已发布的软件包', ''))}${canWrite() && !r.empty ? box(form('publish', r, field('软件包名称', input('name', '名称')) + field('版本', input('version', '1.0.0')) + field('分支或标签', input('ref', 'Git 引用', r.defaultBranch)) + field('仓库文件', input('path', 'dist/file.zip')) + button('发布软件包', true))) : ''}</div>`,
     );
   }
   function rules(c, r) {
@@ -293,8 +298,13 @@
     n.kind === 'album'
       ? '/albums/?' + new URLSearchParams({ repo: n.repo, pull: n.number }) + '#/pulls'
       : '#/repos/' + enc(n.repo) + '/' + n.kind + '/' + n.number;
+  const syncNotificationDots = (items) =>
+    document.querySelectorAll('.notification-dot').forEach((dot) => {
+      dot.hidden = !Array.isArray(items) || !items.some((n) => n.unread);
+    });
   function inbox(c, settings = false) {
     return load(c, 'inbox', (v) => {
+      syncNotificationDots(v.items);
       if (settings)
         return `<h1 class="gh-settings-title">通知</h1>${form('inbox-settings', null, `<label><input type="checkbox" name="watching" ${v.settings.watching ? 'checked' : ''}> 我关注的仓库</label><label><input type="checkbox" name="participating" ${v.settings.participating ? 'checked' : ''}> 我参与、被指派或被提及的事项</label>` + button('保存偏好设置'))}${link('#/notifications', '打开收件箱')}`;
       const all = new URLSearchParams(location.hash.split('?')[1]).get('filter') === 'all';
@@ -306,7 +316,7 @@
               `<article class="co-row"><span>${icon(n.kind === 'issues' ? 'issue-opened' : 'git-pull-request')}</span><div><small>${esc(n.repo)} #${n.number} · ${esc(label(n.reason))}</small><p><a data-notice="${n.id}" href="${esc(noticeLink(n))}">${esc(n.title)}</a></p></div>${form('notice', null, button(n.unread ? '标为已读' : '标为未读'), `data-id="${n.id}" data-action-name="${n.unread ? 'read' : 'unread'}"`)}</article>`,
           )
           .join('') ||
-          empty('已看完所有通知', '关注仓库或参与讨论后，相关更新会显示在这里。'),
+          empty('已看完所有通知', ''),
       )}</div>`;
     });
   }
@@ -349,6 +359,7 @@
       path = 'issues/' + n;
       if (type === 'issue-comment') body = { action: 'comment', body: v.body };
       if (type === 'issue-state') body = { action: 'state', state: d.state };
+      if (type === 'issue-completion') body = { action: 'completion', completion: v.completion };
       if (type === 'issue-meta')
         body = {
           action: 'metadata',
@@ -522,9 +533,14 @@
     if (!a || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     const dest = a.href;
+    const noticeId = Number(a.dataset.notice);
     context
-      .api('inbox', { method: 'PUT', body: { action: 'read', id: Number(a.dataset.notice) } })
+      .api('inbox', { method: 'PUT', body: { action: 'read', id: noticeId } })
       .then(() => {
+        const items = cache.get('inbox')?.data?.items;
+        if (Array.isArray(items)) {
+          syncNotificationDots(items.filter((n) => n.unread && n.id !== noticeId));
+        }
         cache.delete('inbox');
         location.assign(dest);
       })

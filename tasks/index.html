@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>任务 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/tasks/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/tasks/app.js"></script>
+</head>
+<body data-ui-page="tasks">
+  <a class="task-skip" href="#task-app">跳到任务内容</a>
+  <main class="task-main" id="task-app" tabindex="-1">
+    <p class="task-loading" role="status">正在加载任务中心…</p>
+  </main>
+  <dialog id="task-dialog" class="task-dialog" aria-labelledby="task-dialog-title"></dialog>
+  <div id="task-toast" class="task-toast" role="status" hidden></div>
+</body>
+</html>

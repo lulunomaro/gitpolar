@@ -45,6 +45,10 @@ addEventListener('storage', theme);
 const activityHref = (id) => '#/album/' + encodeURIComponent(id);
 const repoHref = (repo) => '/albums/?' + new URLSearchParams({ repo });
 const ownerName = (owner) => owner?.name || owner?.username || '—';
+const reviewerNames = (owner) => {
+  const list = owner?.reviewers?.length ? owner.reviewers : owner?.owner ? [owner.owner] : [];
+  return list.length ? list.map(ownerName).join('、') : '—';
+};
 const typeName = (p) => p.name.split('.').at(-1).toUpperCase();
 const dateText = (p) => (p.date && p.dateSource !== 'unknown' ? p.date : '');
 let repo,
@@ -241,7 +245,7 @@ async function load() {
         $('notice'),
         'lock',
         '登录后查看相册',
-        '使用队伍飞书账号登录，即可回到当前相册。',
+        '',
         link(
           '飞书登录',
           '/login/?returnTo=' + encodeURIComponent(location.pathname + location.search + location.hash),
@@ -385,7 +389,7 @@ function renderResults(autoSelect = false) {
       terms.every((t) => (p.title + ' ' + p.author + ' #' + p.number).toLowerCase().includes(t))
     );
     text('total', prs.length + ' 条');
-    text('status', '负责人审核后合并到 main');
+    text('status', '');
     text('status-extra', '');
     if (pullsError) empty($('gallery'), 'info', '无法读取投稿', pullsError, button('重新加载', refreshPulls));
     else collab.list($('gallery'), prs, terms.length > 0);
@@ -394,7 +398,7 @@ function renderResults(autoSelect = false) {
   }
   if (kind === 'people') {
     const count = ai.showPeople($('gallery'));
-    text('total', count + ' 个分组'); text('status', '按出现照片数排列'); text('status-extra','');
+    text('total', count + ' 个分组'); text('status', ''); text('status-extra','');
     results=[]; assetOrder=[]; inspector(); return;
   }
   const aiPhotos = aiRoute(routeKey);
@@ -418,7 +422,7 @@ function renderResults(autoSelect = false) {
         o.date,
         albumMap.get(o.albumId)?.title,
         ...(o.tags || []),
-        o.owner && ownerName(o.owner),
+        ...(o.reviewers?.length ? o.reviewers.map(ownerName) : o.owner ? [ownerName(o.owner)] : []),
       ]
         .join(' ')
         .toLowerCase();
@@ -610,7 +614,7 @@ function card(p, index) {
       isPhoto
         ? [sizeText(p.size), dateText(p) || '日期未知'].join(' · ')
         : isRepo
-          ? [ownerName(p.owner), `${p.photoCount} 张`].join(' · ')
+          ? [reviewerNames(p), `${p.photoCount} 张`].join(' · ')
           : [p.date || '日期未知', p.dateEnd && p.dateEnd !== p.date ? p.dateEnd : '']
               .filter(Boolean)
               .join(' – ')
@@ -787,7 +791,7 @@ function inspectSelection() {
       ? `${results.length} 张照片${selected.size ? ' · 已选 ' + selected.size + ' 张' : ''}`
       : `${results.length} ${kind === 'activities' ? '个活动' : '项'}`
   );
-  text('status-extra', kind === 'photos' ? '单击选片 · 双击预览' : '');
+  text('status-extra', '');
   inspector();
 }
 function section(title) {
@@ -866,17 +870,17 @@ function inspector() {
   const photo = kind === 'photos' && photoMap.get(focused);
   if (!photo) {
     if (!repo) {
-      empty(box, 'layers', '相册资源库', '选择一个仓库浏览活动与照片。');
+      empty(box, 'layers', '相册资源库', '');
       return;
     }
-    if (kind === 'photos') empty(box, 'image', '未选择照片', '单击照片查看属性。');
+    if (kind === 'photos') empty(box, 'image', '未选择照片', '');
     else {
       box.append(el('h2', 'inspect-title', repo.title || name), el('p', 'inspect-meta', name));
     }
     const info = section('资源库信息');
     info.append(
       properties([
-        ['负责人', ownerName(repo.owner)],
+        ['负责人', reviewerNames(repo)],
         ['照片', `${repo.photos.length} 张`],
         ['活动', `${activities.length} 个`],
         ['原图容量', sizeText(repo.stats.bytes)],
@@ -1067,8 +1071,10 @@ function inspector() {
   box.append(info);
 }
 let viewerIndex = 0;
+let viewerClearTimer = null;
 function openPhoto(index) {
   if (index < 0 || index >= results.length) return;
+  clearTimeout(viewerClearTimer);
   viewing = results;
   viewerIndex = index;
   displayPhoto();
@@ -1096,7 +1102,8 @@ $('prev').onclick = () => step(-1);
 $('next').onclick = () => step(1);
 $('viewer').addEventListener('close', () => {
   const p = viewing[viewerIndex];
-  $('stage').replaceChildren();
+  clearTimeout(viewerClearTimer);
+  viewerClearTimer = setTimeout(() => { if (!$('viewer').open) $('stage').replaceChildren(); }, 240);
   viewing = [];
   if (p && kind === 'photos' && results.some((o) => o.id === p.id) && !selected.has(p.id)) selectPhoto(p.id);
 });

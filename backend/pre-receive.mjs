@@ -2,10 +2,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { albumRefError } from './album-policy.mjs';
 import { execFileSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { statSync, writeFileSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 const input=await new Promise((resolve,reject)=>{let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>text+=s);process.stdin.on('end',()=>resolve(text));process.stdin.on('error',reject);});
 const db=new DatabaseSync(process.env.GITPOLAR_DB_PATH,{readOnly:true});
+db.exec('PRAGMA busy_timeout=5000');
 const repoId=process.env.GITPOLAR_REPO_ID,userId=Number(process.env.GITPOLAR_USER_ID),zero='0'.repeat(40);
 const git=(args,input)=>execFileSync('git',args,{input,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true});
 try {
@@ -13,11 +14,13 @@ try {
   const superAdmin=repo?.kind === 'album' && Boolean(db.prepare('SELECT 1 FROM site_administrators WHERE user_id=?').get(userId));
   const foreign=db.prepare('SELECT l.path,u.username FROM locks l JOIN users u ON u.id=l.owner_id WHERE l.repo_id=? AND l.owner_id<>?').all(repoId,userId);
   const tips=[];
+  const updates=[];
   for(const line of input.trim().split('\n').filter(Boolean)) {
     const [oldOid,newOid,ref]=line.split(' ');
     if (/^refs\/gitpolar\//i.test(ref)) throw Error('此内部引用由 gitpolar 管理。');
     const restriction=albumRefError(repo,ref,userId,superAdmin);
     if (restriction) throw new Error(restriction);
+    updates.push({oldOid,newOid,ref});
     if(newOid===zero)continue;
     tips.push(newOid);
     if(foreign.length) {
@@ -47,6 +50,9 @@ try {
         }
       }
     }
+  }
+  if (process.env.GITPOLAR_PUSH_REFS_FILE) {
+    try { writeFileSync(process.env.GITPOLAR_PUSH_REFS_FILE, JSON.stringify(updates), { encoding: 'utf8', mode: 0o600 }); } catch {}
   }
 } catch(error) {
   console.error(`gitpolar: ${error.message}`);

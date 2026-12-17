@@ -1,6 +1,7 @@
 import { db, ensureColumn } from './store.mjs';
 import { authenticate, requireOrigin, json, fail } from './auth.mjs';
-import { canManageWarehouse } from './procurement.mjs';
+import { canManageWarehouse, canViewNotificationStatus } from './procurement.mjs';
+import { getProcurementNotificationStatus } from './procurement-notify.mjs';
 import { feishuConfigured, feishuRequest } from './feishu.mjs';
 
 const baseToken = process.env.FEISHU_WAREHOUSE_BASE_TOKEN?.trim() || '';
@@ -24,12 +25,12 @@ function receiptCounts() {
   for(const row of db.prepare('SELECT feishu_status AS status,count(*) AS n FROM pc_stock_receipts GROUP BY feishu_status').all()) counts[row.status]=row.n;
   return counts;
 }
-function status() {
+function status(user) {
   let lastError;
   try { mapping('FEISHU_WAREHOUSE_FIELDS',ledgerDefaults); mapping('FEISHU_INVENTORY_FIELDS',inventoryDefaults); }
   catch(error) { lastError=error.message; }
   lastError ||= db.prepare("SELECT feishu_error FROM pc_stock_receipts WHERE feishu_status='failed' ORDER BY created_at DESC LIMIT 1").get()?.feishu_error;
-  return {configured:feishuConfigured,baseConfigured:configured(ledgerTable),inventoryConfigured:configured(inventoryTable),...receiptCounts(),...(lastError?{lastError}:{})};
+  return {configured:feishuConfigured,baseConfigured:configured(ledgerTable),inventoryConfigured:configured(inventoryTable),...receiptCounts(),...(lastError?{lastError}:{}),...(canViewNotificationStatus(user)?{notifications:getProcurementNotificationStatus()}:{})};
 }
 function tablePath(table) { return 'bitable/v1/apps/'+encodeURIComponent(baseToken)+'/tables/'+encodeURIComponent(table)+'/records'; }
 let syncing;
@@ -89,7 +90,7 @@ async function remoteInventory(params) {
 export async function warehouseApi(req,res,pathname,params) {
   const auth=authenticate(req);if(!auth?.user)fail(401,'请先登录 gitpolar。');
   if(req.method !== 'GET' && !auth.token)requireOrigin(req);
-  if(pathname==='/api/procurement/feishu/status'&&req.method==='GET')return json(res,status());
+  if(pathname==='/api/procurement/feishu/status'&&req.method==='GET')return json(res,status(auth.user));
   if(pathname==='/api/procurement/feishu/inventory'&&req.method==='GET')return json(res,await remoteInventory(params));
   if(pathname==='/api/procurement/feishu/sync'&&req.method==='POST'){
     if(!canManageWarehouse(auth.user))fail(403,'只有项目经理或库管员可以同步入库记录。');

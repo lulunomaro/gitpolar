@@ -1,5 +1,6 @@
 import { itemCategory } from './categories.js';
 import { formatItemMetaSummary } from './disciplines.js';
+import { inspectScrewGrade } from './screw-grade.js';
 
 export const ORDER_FLOW_STAGES = [
   ['ordered', '已下单'],
@@ -8,6 +9,8 @@ export const ORDER_FLOW_STAGES = [
   ['in_transit', '运输中'],
   ['arrived', '到货'],
 ];
+
+export const CNC_FLOW_LABELS = ['发起采购', '组长批', 'CNC负责人批', '加工中', '待入库', '已入库'];
 
 const ORDER_STAGE_NAMES = Object.fromEntries(ORDER_FLOW_STAGES);
 
@@ -66,6 +69,17 @@ function buildCategoryCardDataUri(cat, item) {
     <rect x="55" y="22" width="60" height="50" rx="5" fill="#1e293b" stroke="#475569" stroke-width="2"/>
     <circle cx="66" cy="33" r="3.2" fill="#a78bfa"/>
     <path d="M66 52h36M66 60h24" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>`;
+  } else if (cat === '原料') {
+    bg = '#fff7ed'; border = '#fdba74'; accent = '#c2410c';
+    const isRod = item.meta?.rawShape === '棒材' || item.process === '棒材';
+    sub = isRod ? '棒材原料' : '板材原料';
+    graphic = isRod
+      ? `<rect x="26" y="34" width="108" height="28" rx="14" fill="#ffedd5" stroke="#ea580c" stroke-width="2.2"/>
+         <ellipse cx="134" cy="48" rx="10" ry="14" fill="#fed7aa" stroke="#ea580c" stroke-width="2.2"/>
+         <line x1="40" y1="44" x2="116" y2="44" stroke="#fb923c" stroke-width="2" stroke-linecap="round"/>`
+      : `<polygon points="24,44 68,20 144,20 100,44" fill="#ffedd5" stroke="#ea580c" stroke-width="2" stroke-linejoin="round"/>
+         <polygon points="24,44 100,44 100,66 24,66" fill="#fed7aa" stroke="#ea580c" stroke-width="2" stroke-linejoin="round"/>
+         <polygon points="100,44 144,20 144,42 100,66" fill="#fdba74" stroke="#ea580c" stroke-width="2" stroke-linejoin="round"/>`;
   } else if (item.drawingFileId || ['碳纤维', '玻璃纤维', '板材', '铝方管'].includes(cat)) {
     bg = '#eff6ff'; border = '#93c5fd'; accent = '#1d4ed8';
     sub = item.drawingFileId ? 'DWG图纸' : clipText(cat, 6);
@@ -104,12 +118,9 @@ function buildCategoryCardDataUri(cat, item) {
     graphic = `<polygon points="84,16 120,35 120,67 84,84 48,67 48,35" fill="#e2e8f0" stroke="#475569" stroke-width="2.2" stroke-linejoin="round"/>
       <circle cx="84" cy="50" r="13" fill="#ffffff" stroke="#475569" stroke-width="2.2"/>`;
   }
-  const safeSub = String(sub).replace(/[&<>"]/g, '');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="168" height="120" viewBox="0 0 168 120">
-    <rect width="168" height="120" rx="8" fill="${bg}"/>
-    ${graphic}
-    <rect x="14" y="92" width="140" height="20" rx="10" fill="#ffffff" stroke="${border}" stroke-width="1.2"/>
-    <text x="84" y="106" text-anchor="middle" fill="${accent}" font-family="Microsoft YaHei UI,Segoe UI,sans-serif" font-size="12.5" font-weight="700">${safeSub}</text>
+    <rect width="168" height="120" rx="8" fill="${bg}" stroke="${border}" stroke-width="1.2"/>
+    <g transform="translate(0, 10)">${graphic}</g>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
@@ -135,14 +146,14 @@ export function renderVisualThumb(item, { esc, actionAttr = '', parentReq = null
     const inner = cachedUrl
       ? `<img src="${esc(cachedUrl)}" alt="${esc(item.name)} 三维预览" loading="lazy">`
       : `<img data-step-thumb="${esc(item.fileId)}" alt="${esc(item.name)} 三维预览" hidden><img class="pc-thumb-placeholder" src="${esc(stepPlaceholderUri)}" alt="">`;
-    return `${tagOpen} class="pc-visual-thumb is-step" ${actionAttr} title="点击在右侧预览 3D 模型">${inner}<span class="pc-thumb-corner">3D</span>${tagClose}`;
+    return `${tagOpen} class="pc-visual-thumb is-step" ${actionAttr} title="3D 预览">${inner}<span class="pc-thumb-corner">3D</span>${tagClose}`;
   }
 
   const itemImages = Array.isArray(item.images) ? item.images : [];
   const firstImageId = itemImages[0]?.id || item.imageFileIds?.[0] || item.coverImageId || '';
   if (firstImageId) {
     const countLabel = itemImages.length > 1 ? `${itemImages.length}图` : '附图';
-    return `${tagOpen} class="pc-visual-thumb is-photo" ${actionAttr} title="点击在右侧查看参考图片">
+    return `${tagOpen} class="pc-visual-thumb is-photo" ${actionAttr} title="参考图片">
       <img src="/api/procurement/files/${encodeURIComponent(firstImageId)}" alt="${esc(item.name)} 参考图片" loading="lazy">
       <span class="pc-thumb-corner">${esc(countLabel)}</span>
     ${tagClose}`;
@@ -200,6 +211,11 @@ export function renderItemSummaryBlock(item, { esc, badge, titleHtml, parentReq 
   if (item.vendor) tags.push(badge(item.vendor, 'blue'));
   if (item.material) tags.push(badge(item.material));
   else if (clues.length) clues.forEach(c => tags.push(badge(c)));
+  const screwCheck = inspectScrewGrade(item, { teamId: parentReq?.teamId, teamName: parentReq?.teamName });
+  if (screwCheck.isScrew) {
+    const color = screwCheck.status === 'ok_12_9' ? 'green' : (screwCheck.status === 'warn_other_grade' ? 'red' : 'amber');
+    tags.push(`<span class="badge ${color}" title="${esc(screwCheck.message)}">${esc(screwCheck.shortLabel)}</span>`);
+  }
   if (item.process && item.process !== cat) tags.push(`<span class="pc-inline-kv">${esc(item.process)}</span>`);
   if (threadSummary) tags.push(badge(`螺纹 ${threadSummary}`, 'green'));
   if (dims) {
@@ -264,25 +280,38 @@ function formatStockActors(actors) {
 
 // 计算单件（每个件）的精确进度追踪状态：当前卡在哪个节点、谁审批、是否已入库及入库凭证照片
 export function describeItemProgress(item, parentReq = null) {
+  const isCnc = (parentReq?.requestKind || item.requestKind) === 'cnc';
   const state = parentReq?.state || item.state || 'draft';
   const leads = (parentReq?.leads || item.leads || []).filter(Boolean);
   const leadText = leads.length ? leads.join('、') : '待指定组长';
   const chiefText = parentReq?.chiefName || item.chiefName || '采购负责人';
+  const cncText = parentReq?.cncManagerName || item.cncManagerName || 'CNC负责人';
 
   if (item.returnReason) {
     const revState = item.returnRevisionState;
-    const revMap = {
-      draft: '草稿修改中',
-      rejected: '待申请人修改重提',
-      submitted: '重提待组长审',
-      approved: '重提待采购审',
-      ordered: '重提待入库',
-      received: '重提已到货',
-      stocked: '重提件已入库',
-    };
+    const revMap = isCnc
+      ? {
+          draft: '草稿修改中',
+          rejected: '待申请人修改重提',
+          submitted: '重提待组长批',
+          approved: '重提待CNC负责人批',
+          ordered: '重提加工中',
+          received: '重提待入库',
+          stocked: '重提件已入库',
+        }
+      : {
+          draft: '草稿修改中',
+          rejected: '待申请人修改重提',
+          submitted: '重提待组长审',
+          approved: '重提待采购审',
+          ordered: '重提待入库',
+          received: '重提已到货',
+          stocked: '重提件已入库',
+        };
     const stageIdx = item.returnSourceState === 'ordered' ? 3 : item.returnSourceState === 'approved' ? 2 : 1;
     const actorPrefix = item.returnActorName ? `${item.returnActorName} 退回：` : '原因：';
     return {
+      isCnc,
       tone: 'red',
       stepIndex: stageIdx,
       headline: '单件已单独退回',
@@ -297,6 +326,7 @@ export function describeItemProgress(item, parentReq = null) {
     const revState = item.revisionState;
     const revMap = { draft: '草稿修改中', rejected: '待申请人修改重提', submitted: '重提待组长审', approved: '重提待采购审', ordered: '重提待入库', received: '重提已到货', stocked: '重提件已入库' };
     return {
+      isCnc,
       tone: 'amber',
       stepIndex: 2,
       headline: '单件已打回换图',
@@ -309,6 +339,7 @@ export function describeItemProgress(item, parentReq = null) {
 
   if (state === 'draft') {
     return {
+      isCnc,
       tone: 'muted',
       stepIndex: 0,
       headline: '草稿待提交',
@@ -322,15 +353,23 @@ export function describeItemProgress(item, parentReq = null) {
     const lastAct = parentReq?.lastEventAction || item.lastEventAction;
     const retFrom = parentReq?.returnedFrom || null;
     const byItemReturn = lastAct === 'item_return' || Boolean(retFrom);
-    const byOrder = lastAct === 'orderReject' || retFrom?.sourceState === 'ordered';
-    const byChief = lastAct === 'chiefReject' || retFrom?.sourceState === 'approved';
+    const byProcessing = lastAct === 'cncProcessingReject' || (isCnc && retFrom?.sourceState === 'ordered');
+    const byOrder = !isCnc && (lastAct === 'orderReject' || retFrom?.sourceState === 'ordered');
+    const byCnc = lastAct === 'cncReject' || (isCnc && retFrom?.sourceState === 'approved');
+    const byChief = !isCnc && (lastAct === 'chiefReject' || retFrom?.sourceState === 'approved');
     const actorName = parentReq?.lastEventActor || retFrom?.actorName || item.lastEventActor || '';
     const actor = actorName ? `（${actorName}）` : '';
     return {
+      isCnc,
       tone: 'red',
-      stepIndex: byOrder ? 3 : byChief ? 2 : 1,
+      stepIndex: (byOrder || byProcessing) ? 3 : (byChief || byCnc) ? 2 : 1,
       stageKey: byOrder ? 'unplaced' : null,
-      headline: byItemReturn ? '单件退回待修订' : byOrder ? '未下单已退回' : byChief ? '采购审批退回' : '组长初审退回',
+      headline: byItemReturn ? '单件退回待修订'
+        : byProcessing ? '加工中已退回'
+        : byCnc ? 'CNC负责人退回'
+        : byOrder ? '未下单已退回'
+        : byChief ? '采购审批退回'
+        : '组长批退回',
       approver: `退回人${actor} · 待申请人修改重提`,
       warehouse: '未入库',
       receiptId: null,
@@ -339,16 +378,28 @@ export function describeItemProgress(item, parentReq = null) {
 
   if (state === 'submitted') {
     return {
+      isCnc,
       tone: 'amber',
       stepIndex: 1,
-      headline: '审批中 · 组长初审',
+      headline: isCnc ? '待组长批' : '审批中 · 组长初审',
       approver: `当前审批：${leadText}（本组组长）`,
-      warehouse: '未入库（审批通过后排产/采购）',
+      warehouse: '未入库',
       receiptId: null,
     };
   }
 
   if (state === 'approved') {
+    if (isCnc) {
+      return {
+        isCnc: true,
+        tone: 'amber',
+        stepIndex: 2,
+        headline: '待CNC负责人批',
+        approver: `当前审批：${cncText}（CNC负责人）`,
+        warehouse: '未入库',
+        receiptId: null,
+      };
+    }
     let headline = '审批中 · 采购审批';
     let approver = `当前审批：${chiefText}（采购总负责人）`;
     if (item.quoteState === 'pending' || item.quoteState === 'issue') {
@@ -360,18 +411,16 @@ export function describeItemProgress(item, parentReq = null) {
       approver = `当前审批：${chiefText}`;
     }
     return {
+      isCnc: false,
       tone: 'amber',
       stepIndex: 2,
       headline,
       approver,
-      warehouse: '未入库（采购放行后进入待入库）',
+      warehouse: '未入库',
       receiptId: null,
     };
   }
 
-  // ordered / received / stocked：审批已全部通过，结合菜鸟物流阶段与入库凭证展示完整总流程
-  const itemLog = parentReq?.itemLogistics?.[item.id] || item.itemLogistics || null;
-  const pickups = itemLog?.pickups || [];
   const receipt = parentReq?.itemReceipts?.[item.id] || (item.receiptId ? {
     receiptId: item.receiptId,
     receivedAt: item.receivedAt,
@@ -379,11 +428,57 @@ export function describeItemProgress(item, parentReq = null) {
     stockLocation: item.stockLocation,
     hasPhoto: item.hasReceiptPhoto,
   } : null);
+
+  if (isCnc) {
+    if (receipt?.receiptId || state === 'stocked') {
+      const loc = receipt?.stockLocation ? ` · 库位 ${receipt.stockLocation}` : '';
+      const when = shortDate(receipt?.receivedAt);
+      const who = receipt?.receivedBy ? `入库人：${receipt.receivedBy}` : '已验收';
+      return {
+        isCnc: true,
+        tone: 'green',
+        stepIndex: 6,
+        headline: '✓ 已入库',
+        approver: 'CNC 加工与入库均已完成',
+        warehouse: `${who}${when ? ' · ' + when : ''}${loc}`,
+        pickups: [],
+        receiptId: receipt?.receiptId || null,
+        hasPhoto: receipt?.hasPhoto ?? true,
+      };
+    }
+    if (state === 'ordered') {
+      return {
+        isCnc: true,
+        tone: 'blue',
+        stepIndex: 3,
+        headline: '加工中',
+        approver: `CNC 负责人加工中：${cncText}`,
+        warehouse: '加工完成后进入待入库',
+        pickups: [],
+        receiptId: null,
+      };
+    }
+    return {
+      isCnc: true,
+      tone: 'green',
+      stepIndex: 4,
+      headline: '待入库',
+      approver: `CNC 加工已完成（${cncText}）`,
+      warehouse: '待拍照入库',
+      pickups: [],
+      receiptId: null,
+    };
+  }
+
+  // ordered / received / stocked：审批已全部通过，结合菜鸟物流阶段与入库凭证展示完整总流程
+  const itemLog = parentReq?.itemLogistics?.[item.id] || item.itemLogistics || null;
+  const pickups = itemLog?.pickups || [];
   if (receipt?.receiptId) {
     const loc = receipt.stockLocation ? ` · 库位 ${receipt.stockLocation}` : '';
     const when = shortDate(receipt.receivedAt);
     const who = receipt.receivedBy ? `入库人：${receipt.receivedBy}` : '已验收';
     return {
+      isCnc: false,
       tone: 'green',
       stepIndex: 9,
       headline: '✓ 已拍照入库',
@@ -398,12 +493,13 @@ export function describeItemProgress(item, parentReq = null) {
   const stageKey = itemLog?.stage || (state === 'received' ? 'arrived' : 'unplaced');
   if (stageKey === 'unplaced') {
     return {
+      isCnc: false,
       tone: 'amber',
       stepIndex: 3,
       stageKey: 'unplaced',
       headline: itemLog?.unassigned ? '未下单 · 待关联包裹' : '未下单',
-      approver: '采购审批已通过 · 待下单（若厂家不做可退回）',
-      warehouse: '尚未下单 · 下单到货后拍照验收',
+      approver: '采购审批已通过 · 待下单',
+      warehouse: '未入库',
       pickups: [],
       receiptId: null,
     };
@@ -418,11 +514,10 @@ export function describeItemProgress(item, parentReq = null) {
   const approver = carrierLine
     ? `${carrierLine}${itemLog?.lastEvent ? ' · ' + itemLog.lastEvent.slice(0, 42) : ''}`
     : (itemLog?.lastEvent ? itemLog.lastEvent.slice(0, 48) : '采购审批已通过 · 订单跟进中');
-  const warehouse = stageKey === 'arrived'
-    ? (pickups.length ? '快件已到驿站 · 凭取件码领件后拍照入库' : '已到货 · 请前往「入库管理」拍照验收')
-    : '尚未入库 · 到货后拍照验收';
+  const warehouse = stageKey === 'arrived' ? '待拍照入库' : '未入库';
 
   return {
+    isCnc: false,
     tone,
     stepIndex: 3 + stageIdx,
     stageKey,
@@ -447,11 +542,13 @@ function renderPickupPills(pickups, esc) {
   }).join('')}</div>`;
 }
 
-// 渲染单件进度追踪单元（含九节点总流程轨迹 + 发货状态 + 取件码 + 入库凭证照片）
+// 渲染单件进度追踪单元（普通采购九节点 / CNC 六节点）
 export function renderItemProgressCell(item, parentReq, { esc }) {
   const info = describeItemProgress(item, parentReq);
   const step3Label = info.stageKey === 'unplaced' ? '未下单' : '已下单';
-  const nodeLabels = ['提单', '组长审', '采购审', step3Label, '待发货', '已发货', '运输中', '到货', '入库'];
+  const nodeLabels = info.isCnc
+    ? CNC_FLOW_LABELS
+    : ['提单', '组长审', '采购审', step3Label, '待发货', '已发货', '运输中', '到货', '入库'];
   const dots = nodeLabels.map((lbl, idx) => {
     const cls = info.stepIndex > idx ? 'done'
       : info.stepIndex === idx ? (info.tone === 'red' ? 'rejected' : 'current')
@@ -459,9 +556,12 @@ export function renderItemProgressCell(item, parentReq, { esc }) {
     return `<span class="pc-track-node ${cls}" title="${lbl}"><i></i><small>${lbl}</small></span>`;
   }).join('');
 
+  const canStockNow = info.isCnc
+    ? info.stepIndex === 4
+    : (info.stepIndex >= 3 && info.stepIndex <= 8);
   const extraLink = info.receiptId && info.hasPhoto !== false
     ? `<a class="pc-proof-link" href="/api/warehouse/receipts/${encodeURIComponent(info.receiptId)}/photo" target="_blank" rel="noopener">查看入库照片</a>`
-    : info.stepIndex >= 3 && info.stepIndex <= 8
+    : canStockNow
       ? `<a class="pc-proof-link" href="/warehouse/#pending">去拍照入库 ›</a>`
       : info.revisionId
         ? `<a class="pc-proof-link" href="#request/${encodeURIComponent(info.revisionId)}">查看修复单 ›</a>`
@@ -470,7 +570,7 @@ export function renderItemProgressCell(item, parentReq, { esc }) {
   return `<div class="pc-item-progress" data-tone="${info.tone}">
     <div class="pc-track-Headline"><span class="badge ${info.tone}">${esc(info.headline)}</span>${extraLink}</div>
     ${renderPickupPills(info.pickups, esc)}
-    <div class="pc-mini-track pc-mini-track-full" aria-hidden="true">${dots}</div>
+    <div class="pc-mini-track ${info.isCnc ? 'pc-mini-track-cnc' : 'pc-mini-track-full'}" aria-hidden="true">${dots}</div>
     <div class="pc-track-meta">${esc(info.approver)}</div>
     <div class="pc-track-stock">${esc(info.warehouse)}</div>
   </div>`;
@@ -478,16 +578,79 @@ export function renderItemProgressCell(item, parentReq, { esc }) {
 
 // 渲染整批申请（每批件）的进度追踪摘要（用于工作台批次列表、我的待办与汇总表）
 export function renderBatchProgressCell(row, { esc }) {
+  const isCnc = row.requestKind === 'cnc';
   const active = Number(row.activeItemCount ?? row.itemCount ?? 0);
   const stocked = Number(row.stockedItemCount ?? 0);
   const returnedCount = Number(row.returnedItemCount ?? 0);
   const leads = (row.leads || []).filter(Boolean).join('、') || '待指定组长';
   const chief = row.chiefName || '采购负责人';
+  const cncName = row.cncManagerName || 'CNC负责人';
   const actorsText = formatStockActors(summarizeStockActors(row));
   const lastStockWhen = shortDate(row.lastStockedAt);
   const log = row.logistics || null;
 
   const returnedSuffix = returnedCount > 0 ? ` · 已单独退回 ${returnedCount} 项` : '';
+  if (isCnc) {
+    let badgeText = '草稿', tone = '', stageDetail = '待申请人提交', stockDetail = `有效 ${active} 项${returnedSuffix} · 未入库`;
+    let stepIdx = 0;
+    let rejected = false;
+    if (row.state === 'submitted') {
+      badgeText = '待组长批';
+      tone = 'amber';
+      stageDetail = `当前审批：${leads}（${row.teamName}组长）`;
+      stepIdx = 1;
+    } else if (row.state === 'approved') {
+      badgeText = '待CNC负责人批';
+      tone = 'amber';
+      stageDetail = `当前审批：${cncName}（CNC负责人）`;
+      stepIdx = 2;
+    } else if (row.state === 'ordered') {
+      badgeText = '加工中';
+      tone = 'blue';
+      stageDetail = `CNC 负责人加工中：${cncName}`;
+      stockDetail = `有效 ${active} 项${returnedSuffix} · 加工完成后入库`;
+      stepIdx = 3;
+    } else if (row.state === 'received') {
+      badgeText = stocked > 0 ? `待入库 · 已入库 ${stocked}/${active}` : '待入库';
+      tone = 'green';
+      stageDetail = stocked > 0 && actorsText ? `已入库人：${actorsText}` : `CNC 已加工完成（${cncName}）· 待拍照入库`;
+      stockDetail = `已拍照入库 ${stocked} / ${active} 项`;
+      stepIdx = 4;
+    } else if (row.state === 'stocked') {
+      badgeText = `✓ 已入库 (${stocked}/${active})`;
+      tone = 'green';
+      stageDetail = actorsText ? `入库人：${actorsText}` : 'CNC 加工与入库已完成';
+      stockDetail = `全部 ${active} 项均已拍照入库${lastStockWhen ? ' · ' + lastStockWhen : ''}`;
+      stepIdx = 6;
+    } else if (row.state === 'rejected') {
+      rejected = true;
+      badgeText = row.lastEventAction === 'item_return' || row.returnedFrom
+        ? '单件退回待修订'
+        : row.lastEventAction === 'cncProcessingReject'
+          ? '加工中已退回'
+          : row.lastEventAction === 'cncReject'
+            ? 'CNC负责人退回'
+            : '组长批退回';
+      tone = 'red';
+      stepIdx = row.lastEventAction === 'cncProcessingReject' || row.returnedFrom?.sourceState === 'ordered'
+        ? 3
+        : (row.lastEventAction === 'cncReject' || row.returnedFrom?.sourceState === 'approved') ? 2 : 1;
+      stageDetail = `${row.lastEventActor ? row.lastEventActor + '退回' : '需修改重提'}${row.lastEventNote ? '：' + row.lastEventNote.slice(0, 36) : ''}`;
+    }
+    const cncTrack = `<div class="pc-mini-track pc-mini-track-cnc" aria-label="CNC 流程">${CNC_FLOW_LABELS.map((lbl, idx) => {
+      const cls = stepIdx > idx ? 'done' : stepIdx === idx ? (rejected ? 'rejected' : 'current') : '';
+      return `<span class="pc-track-node ${cls}"><i></i><small>${lbl}</small></span>`;
+    }).join('')}</div>`;
+    const showBar = ['received', 'stocked'].includes(row.state) && active > 0;
+    return `<div class="pc-batch-progress">
+      <div class="pc-track-Headline"><span class="badge purple">CNC</span><span class="badge ${tone}">${esc(badgeText)}</span></div>
+      ${cncTrack}
+      <div class="pc-track-meta">${esc(stageDetail)}</div>
+      <div class="pc-track-stock">${esc(stockDetail)}</div>
+      ${showBar ? `<progress class="pc-stock-bar" value="${stocked}" max="${Math.max(1, active)}"></progress>` : ''}
+    </div>`;
+  }
+
   let badgeText = '草稿', tone = '', stageDetail = '待申请人提交', stockDetail = `有效 ${active} 项${returnedSuffix} · 未入库`, shippingTrack = '', pickupHtml = '';
   if (row.state === 'submitted') {
     badgeText = '审批中 · 待组长审';
@@ -512,7 +675,7 @@ export function renderBatchProgressCell(row, { esc }) {
     if (stKey === 'unplaced') {
       badgeText = stocked > 0 ? `未下单 · 入库 ${stocked}/${active}` : '未下单';
       tone = 'amber';
-      stageDetail = stocked > 0 && actorsText ? `已入库人：${actorsText}` : '采购已审批 · 待下单（厂家不做可退回）';
+      stageDetail = stocked > 0 && actorsText ? `已入库人：${actorsText}` : '采购已审批 · 待下单';
       stockDetail = `已拍照入库 ${stocked} / ${active} 项`;
       shippingTrack = `<div class="pc-mini-track" aria-label="发货阶段"><span class="pc-track-node current"><i></i><small>未下单</small></span>${ORDER_FLOW_STAGES.map(([, lbl]) => `<span class="pc-track-node"><i></i><small>${lbl}</small></span>`).join('')}</div>`;
     } else {
@@ -554,13 +717,15 @@ export function renderBatchProgressCell(row, { esc }) {
   </div>`;
 }
 
-// 渲染申请详情页顶部的五步全链路总流程看板（含订单发货五态子流程与到货取件码高亮横幅）
+// 渲染申请详情页顶部的总流程看板（普通采购五步+物流 / CNC 六步：发起采购→组长批→CNC负责人批→加工中→待入库→已入库）
 export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
+  const isCnc = row.requestKind === 'cnc';
   const active = Number(row.activeItemCount ?? row.items?.length ?? 0);
   const stocked = Number(row.stockedItemCount ?? row.items?.filter(it => it.receiptId).length ?? 0);
   const returned = Number(row.returnedItemCount ?? row.items?.filter(it => it.quoteState === 'returned' || it.returnReason).length ?? 0);
   const leads = (row.leads || []).filter(Boolean).join('、') || '待管理员指定';
   const chief = row.chiefName || meta?.chief?.name || '待管理员指定';
+  const cncName = row.cncManagerName || (meta?.cncManagers?.length ? meta.cncManagers.map(c => c.name).join('、') : meta?.cncPrincipal?.name) || '待管理员指定';
   const actorsText = formatStockActors(summarizeStockActors(row));
   const log = row.logistics || null;
 
@@ -569,11 +734,115 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
   const lastWithdraw = row.state === 'draft' ? [...events].reverse().find(e => e.action === 'withdraw') : null;
   const lastLeadApprove = [...events].reverse().find(e => e.action === 'approve');
   const lastChiefApprove = [...events].reverse().find(e => ['chiefApprove', 'order'].includes(e.action));
+  const lastCncApprove = [...events].reverse().find(e => e.action === 'cncApprove');
+  const lastCncComplete = [...events].reverse().find(e => e.action === 'cncComplete');
   const lastStockEvent = [...events].reverse().find(e => ['stock', 'stockItem'].includes(e.action));
   const lastStockWhen = shortDate(row.lastStockedAt || lastStockEvent?.createdAt);
-  const lastReject = row.state === 'rejected' ? [...events].reverse().find(e => ['reject', 'chiefReject', 'orderReject', 'item_return'].includes(e.action)) : null;
+  const lastReject = row.state === 'rejected' ? [...events].reverse().find(e => ['reject', 'chiefReject', 'orderReject', 'cncReject', 'cncProcessingReject', 'item_return'].includes(e.action)) : null;
 
   const st = row.state;
+  if (isCnc) {
+    const isProcessingReject = st === 'rejected' && (lastReject?.action === 'cncProcessingReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'ordered'));
+    const isCncReject = st === 'rejected' && (lastReject?.action === 'cncReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'approved'));
+    const isLeadReject = st === 'rejected' && !isCncReject && !isProcessingReject;
+
+    const c1 = st === 'draft' ? 'current' : 'done';
+    const c2 = st === 'draft' ? 'pending'
+      : st === 'submitted' ? 'current'
+      : isLeadReject ? 'rejected'
+      : 'done';
+    const c3 = ['draft', 'submitted'].includes(st) || isLeadReject ? 'pending'
+      : st === 'approved' ? 'current'
+      : isCncReject ? 'rejected'
+      : 'done';
+    const c4 = ['draft', 'submitted', 'approved'].includes(st) || isLeadReject || isCncReject ? 'pending'
+      : st === 'ordered' ? 'current'
+      : isProcessingReject ? 'rejected'
+      : 'done';
+    const c5 = st === 'stocked' ? 'done'
+      : st === 'received' ? 'current'
+      : 'pending';
+    const c6 = st === 'stocked' ? 'done' : 'pending';
+
+    const cncSteps = [
+      {
+        num: '1', state: c1,
+        title: '发起采购',
+        detail: `${row.applicantName} · ${row.teamName || '待匹配组'}`,
+        sub: st === 'draft'
+          ? (lastWithdraw ? `已撤回修改 (${shortDate(lastWithdraw.createdAt)})` : '草稿编辑中，待提交')
+          : (lastSubmit ? `提单于 ${shortDate(lastSubmit.createdAt)}` : '已提交'),
+      },
+      {
+        num: '2', state: c2,
+        title: '组长批',
+        detail: `组长：${leads}`,
+        sub: c2 === 'done' && lastLeadApprove ? `${lastLeadApprove.actorName} 通过 (${shortDate(lastLeadApprove.createdAt)})`
+          : c2 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
+          : c2 === 'current' ? '等待本组组长审批' : '',
+      },
+      {
+        num: '3', state: c3,
+        title: 'CNC负责人批',
+        detail: `CNC负责人：${cncName}`,
+        sub: c3 === 'done' && lastCncApprove ? `${lastCncApprove.actorName} 通过 (${shortDate(lastCncApprove.createdAt)})`
+          : c3 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
+          : c3 === 'current' ? '等待 CNC 负责人审批' : '',
+      },
+      {
+        num: '4', state: c4,
+        title: '加工中',
+        detail: c4 === 'pending' ? `由 ${cncName} 加工` : `加工负责：${lastCncApprove?.actorName || cncName}`,
+        sub: c4 === 'done' && lastCncComplete ? `${lastCncComplete.actorName} 完工 (${shortDate(lastCncComplete.createdAt)})`
+          : c4 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
+          : c4 === 'current' ? 'CNC 正在加工中，完工后转待入库' : '',
+      },
+      {
+        num: '5', state: c5,
+        title: '待入库',
+        detail: st === 'received' || st === 'stocked'
+          ? (active ? `已入库 ${stocked} / ${active} 项${returned ? `（退回 ${returned} 项）` : ''}` : '暂无待入库件')
+          : '加工完成后进入待入库',
+        sub: st === 'received'
+          ? `${stocked > 0 && actorsText ? `已入库人：${actorsText} · ` : ''}待入库 ${Math.max(0, active - stocked)} 项`
+          : st === 'stocked' ? '已全部验收完成' : '',
+        bar: active > 0 && ['received', 'stocked'].includes(st) ? `<progress class="pc-stock-bar" value="${stocked}" max="${active}"></progress>` : '',
+      },
+      {
+        num: '6', state: c6,
+        title: '已入库',
+        detail: st === 'stocked' && actorsText ? `入库人：${actorsText}` : (st === 'stocked' ? '已归档' : '等待入库完成'),
+        sub: st === 'stocked'
+          ? `全部 ${active} 项已拍照入库${lastStockWhen ? ` (${lastStockWhen})` : ''}`
+          : '',
+      },
+    ];
+
+    const readyStockCallout = st === 'received'
+      ? `<div class="pc-pickup-callout" role="region" aria-label="CNC 已加工完成待入库">
+          <div class="pc-pickup-callout-main">
+            <strong>CNC 加工已完成 · 待拍照入库</strong>
+            <div class="subline">已入库 ${stocked} / ${active} 项${lastCncComplete?.note ? ` · 完工备注：${esc(lastCncComplete.note)}` : ''}</div>
+          </div>
+          <a class="btn primary compact" href="/warehouse/#pending">${icon('stock')}去入库管理拍照入库</a>
+        </div>`
+      : '';
+
+    return `<section class="panel pc-tracker-banner" aria-label="CNC 加工流程追踪">
+      <div class="pc-tracker-grid pc-tracker-grid-6">
+        ${cncSteps.map(step => `<div class="pc-tracker-card" data-state="${step.state}">
+          <div class="pc-tracker-top">
+            <span class="pc-tracker-dot">${step.state === 'done' ? icon('check') : step.num}</span>
+            <strong>${esc(step.title)}</strong>
+          </div>
+          <div class="pc-tracker-who">${esc(step.detail)}</div>
+          <div class="pc-tracker-sub">${esc(step.sub)}</div>
+          ${step.bar || ''}
+        </div>`).join('')}
+      </div>
+      ${readyStockCallout}
+    </section>`;
+  }
   const isOrderReject = st === 'rejected' && (lastReject?.action === 'orderReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'ordered'));
   const isChiefReject = st === 'rejected' && (lastReject?.action === 'chiefReject' || (lastReject?.action === 'item_return' && row.returnedFrom?.sourceState === 'approved'));
   const inOrderPhase = ['ordered', 'received', 'stocked'].includes(st);
@@ -613,21 +882,21 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
   const step4Detail = isOrderReject
     ? `退回人：${lastReject?.actorName || '负责人/组长'}`
     : !inOrderPhase
-      ? '未下单 → 已下单 → 待发货 → 已发货 → 运输中 → 到货'
+      ? ''
       : logStage === 'unplaced'
-        ? '采购审批已放行 · 尚未生成订单或快递'
+        ? '未下单'
         : log?.parcelCount
           ? `共 ${log.parcelCount} 个包裹 · 到货 ${log.arrivedParcelCount} 包`
-          : (row.trackingNumber ? `运单：${row.trackingNumber}` : '采购审批已放行 · 可同步菜鸟包裹');
+          : (row.trackingNumber ? `运单：${row.trackingNumber}` : '待同步包裹');
   const step4Sub = isOrderReject
-    ? `${lastReject?.actorName ? lastReject.actorName + ' 退回：' : ''}${lastReject?.note || '厂家不给做或需修改，请编辑后重新提交'}`
+    ? `${lastReject?.actorName ? lastReject.actorName + ' 退回：' : ''}${lastReject?.note || '未下单已退回'}`
     : !inOrderPhase
-      ? '对接菜鸟驿站 MCP 自动追踪取件码'
+      ? ''
       : logStage === 'unplaced'
-        ? '下单后自动同步；若厂家不做组长或负责人可退回'
+        ? ''
         : pickupCount
           ? `取件码：${log.pickupList.map(p => p.pickupCode).filter(Boolean).join('、')}`
-          : (ORDER_FLOW_STAGES.map(([, l]) => l).join(' → '));
+          : '';
 
   const steps = [
     {
@@ -635,7 +904,7 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       title: st === 'draft' ? (lastWithdraw ? '已主动撤回 · 修改中' : '组员草稿编辑中') : '组员已提单',
       detail: `${row.applicantName} · ${row.teamName || '待匹配组'}`,
       sub: st === 'draft' && lastWithdraw
-        ? `撤回于 ${shortDate(lastWithdraw.createdAt)} · 修改后可重新提交`
+        ? `撤回于 ${shortDate(lastWithdraw.createdAt)}`
         : (lastSubmit ? `提单于 ${shortDate(lastSubmit.createdAt)}` : '待提交组长初审'),
     },
     {
@@ -644,7 +913,7 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       detail: `组长：${leads}`,
       sub: s2 === 'done' && lastLeadApprove ? `${lastLeadApprove.actorName} 通过 (${shortDate(lastLeadApprove.createdAt)})`
         : s2 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
-        : s2 === 'current' ? '等待本组组长审核确认' : '待上一环节完成',
+        : s2 === 'current' ? '等待本组组长审核确认' : '',
     },
     {
       num: '3', state: s3,
@@ -652,7 +921,7 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       detail: `采购总负责人：${chief}`,
       sub: s3 === 'done' && lastChiefApprove ? `${lastChiefApprove.actorName} 放行 (${shortDate(lastChiefApprove.createdAt)})`
         : s3 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
-        : s3 === 'current' ? (row.quotePendingCount ? `铨洲待核价 ${row.quotePendingCount} 件` : '等待采购总负责人审批下单') : '待组长初审通过',
+        : s3 === 'current' ? (row.quotePendingCount ? `铨洲待核价 ${row.quotePendingCount} 件` : '等待采购总负责人审批下单') : '',
     },
     {
       num: '4', state: s4,
@@ -667,10 +936,10 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
         ? `入库人：${actorsText}`
         : (active ? `已入库 ${stocked} / ${active} 项${returned ? `（另有 ${returned} 件已单独退回）` : ''}` : '暂无有效待入库件'),
       sub: st === 'stocked'
-        ? (active ? `全部 ${active} 项已入库${returned ? `（另有 ${returned} 件已单独退回）` : ''}${lastStockWhen ? ` (${lastStockWhen})` : ''}` : '全部物料已拍照验收归档')
+        ? (active ? `全部 ${active} 项已入库${returned ? `（另有 ${returned} 件已单独退回）` : ''}${lastStockWhen ? ` (${lastStockWhen})` : ''}` : '已归档')
         : inOrderPhase
-          ? `${stocked > 0 && actorsText ? `已入库人：${actorsText} · ` : ''}还有 ${Math.max(0, active - stocked)} 项待到货拍照验收`
-          : '包裹到货领件后拍照入库',
+          ? `${stocked > 0 && actorsText ? `已入库人：${actorsText} · ` : ''}待入库 ${Math.max(0, active - stocked)} 项`
+          : '',
       bar: active > 0 && inOrderPhase ? `<progress class="pc-stock-bar" value="${stocked}" max="${active}"></progress>` : '',
     },
   ];
@@ -710,11 +979,11 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
   const pickupCallout = (log?.pickupList?.length && st !== 'stocked')
     ? `<div class="pc-pickup-callout" role="region" aria-label="菜鸟驿站到货取件码">
         <div class="pc-pickup-callout-main">
-          <strong>📦 包裹已到达驿站 · 请凭以下取件码取件并拍照入库：</strong>
+          <strong>${icon('stock')}已到达驿站</strong>
           <div class="pc-pickup-cards">
             ${log.pickupList.map(p => `<div class="pc-pickup-card-item">
               ${p.pickupCode ? `<span class="pc-pickup-code-hero">取件码：<b>${esc(p.pickupCode)}</b></span>` : '<span class="badge green">已到货</span>'}
-              ${p.pickupStation ? `<span class="pc-pickup-station">📍 ${esc(p.pickupStation)}</span>` : ''}
+              ${p.pickupStation ? `<span class="pc-pickup-station">${icon('tag')}${esc(p.pickupStation)}</span>` : ''}
               ${(p.carrier || p.trackingNumber) ? `<span class="muted">${esc([p.carrier, p.trackingNumber].filter(Boolean).join(' '))}</span>` : ''}
               ${p.pickupCode ? `<button type="button" class="btn compact" data-copy-code="${esc(p.pickupCode)}">${icon('copy')}复制</button>` : ''}
             </div>`).join('')}
@@ -753,14 +1022,57 @@ export function renderBatchItemsDigest(row, { esc }) {
       : p.coverImageId
         ? `<img src="/api/procurement/files/${encodeURIComponent(p.coverImageId)}" alt="" loading="lazy">`
         : '';
-    return `<span class="pc-digest-chip">${thumb}<span>${esc(p.name)}</span><small>×${p.quantity}</small></span>`;
+    const noteText = String(p.note || '').trim();
+    const chipTitle = noteText ? `${p.name} ×${p.quantity}\n单件备注：${noteText}` : `${p.name} ×${p.quantity}`;
+    const noteDot = noteText ? '<span class="pc-digest-note-dot" aria-label="含单件备注">注</span>' : '';
+    return `<span class="pc-digest-chip${noteText ? ' has-note' : ''}" title="${esc(chipTitle)}">${thumb}<span>${esc(p.name)}</span><small>×${p.quantity}</small>${noteDot}</span>`;
   }).join('');
   const rest = Math.max(0, Number(row.itemCount || 0) - previews.length);
   return `<div class="pc-batch-digest">${chips}${rest > 0 ? `<span class="pc-digest-more">等共 ${row.itemCount} 项</span>` : ''}</div>`;
 }
 
+// 渲染批次级备注摘要（聚合单件备注与整单申请备注，便于在批次视图/待办/回收站/流程卡片直接查看）
+export function renderBatchNotesSummary(row, { esc, maxItems = 3, includeItemNotes = true } = {}) {
+  const itemNotes = includeItemNotes && Array.isArray(row?.itemNotes)
+    ? row.itemNotes.filter(entry => String(entry?.note || '').trim())
+    : [];
+  const reqNote = String(row?.notes || '').trim();
+  if (!itemNotes.length && !reqNote) return '';
+  const multi = Number(row?.itemCount || 0) > 1 || itemNotes.length > 1;
+  const fullTip = [];
+  for (const entry of itemNotes) {
+    fullTip.push(multi && entry.name ? `${entry.name}：${entry.note}` : entry.note);
+  }
+  if (reqNote) fullTip.push(`申请备注：${reqNote}`);
+  const lines = itemNotes.slice(0, maxItems).map(entry => {
+    const prefix = multi && entry.name ? `<strong>${esc(entry.name)}：</strong>` : '';
+    return `<div class="pc-batch-note-line">${prefix}${esc(entry.note)}</div>`;
+  });
+  if (itemNotes.length > maxItems) {
+    lines.push(`<div class="pc-batch-note-more">另有 ${itemNotes.length - maxItems} 件单件备注</div>`);
+  }
+  if (reqNote) {
+    lines.push(`<div class="pc-batch-note-line pc-batch-note-req"><strong>申请备注：</strong>${esc(reqNote)}</div>`);
+  }
+  return `<div class="pc-batch-notes" title="${esc(fullTip.join('\n'))}">${lines.join('')}</div>`;
+}
+
 // 异步按视口懒加载渲染尚未生成缩略图的 STEP 零件，并自动回存到 NAS 机械盘缓存
 let activeObserver = null;
+let activeThumbDownloads = 0;
+const thumbDownloadWaiters = [];
+async function withThumbDownloadSlot(fn) {
+  if (activeThumbDownloads >= 2) {
+    await new Promise((resolve) => thumbDownloadWaiters.push(resolve));
+  }
+  activeThumbDownloads++;
+  try {
+    return await fn();
+  } finally {
+    activeThumbDownloads--;
+    thumbDownloadWaiters.shift()?.();
+  }
+}
 export function hydrateStepThumbnails(root, { fetchChecked, viewerFactory, fileUrl }) {
   activeObserver?.disconnect();
   const targets = [...root.querySelectorAll('img[data-step-thumb]')];
@@ -779,11 +1091,10 @@ export function hydrateStepThumbnails(root, { fetchChecked, viewerFactory, fileU
     let task = inflightThumbs.get(fileId);
     if (!task) {
       task = (async () => {
-        const [res, factory] = await Promise.all([
-          fetchChecked(fileUrl(fileId)),
+        const [bytes, factory] = await Promise.all([
+          withThumbDownloadSlot(async () => (await fetchChecked(fileUrl(fileId))).arrayBuffer()),
           viewerFactory(),
         ]);
-        const bytes = await res.arrayBuffer();
         const rendered = await factory.renderThumbnail(bytes, { marks: [], width: 176, height: 132 });
         const dimsCsv = rendered.dimensions.map(n => Number(n).toFixed(2)).join(',');
         thumbMemCache.set(fileId, rendered.dataUrl);

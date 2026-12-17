@@ -1,7 +1,17 @@
-import { db } from './store.mjs';
+import { db, now } from './store.mjs';
 import { fail } from './auth.mjs';
 import { field, members, deliver, post, thread, transaction } from './collab-store.mjs';
 import { canWriteRepository } from './git.mjs';
+import { createNotification, getUserDisplayName, notifyRepoChange } from './notifications.mjs';
+
+export const ISSUE_COMPLETION_STATES = [
+  { id: 'todo', label: '待处理' },
+  { id: 'in_progress', label: '处理中' },
+  { id: 'done', label: '已完成' },
+  { id: 'deferred', label: '暂不处理' },
+];
+export const validCompletionIds = new Set(ISSUE_COMPLETION_STATES.map((c) => c.id));
+export const completionLabelMap = Object.fromEntries(ISSUE_COMPLETION_STATES.map((c) => [c.id, c.label]));
 
 export const canTriageRepoIssue = (repo, user) =>
   Boolean(user && !user.personalOnly && (user.superAdmin || user.role === 'admin' || canWriteRepository(repo, user)));
@@ -12,7 +22,13 @@ export const canManageRepoIssue = (repo, user, authorId) =>
 export function issueDetails(repo, n) {
   const issue = db
     .prepare(
-      'SELECT i.*,u.username AS author FROM issues i JOIN users u ON u.id=i.author_id WHERE repo_id=? AND number=?',
+      `SELECT i.*, u.username AS author,
+        cu.username AS completed_by_username,
+        COALESCE(NULLIF(cu.display_name, ''), cu.username) AS completed_by_name
+       FROM issues i
+       JOIN users u ON u.id=i.author_id
+       LEFT JOIN users cu ON cu.id=i.completed_by
+       WHERE i.repo_id=? AND i.number=?`,
     )
     .get(repo.id, n);
   if (!issue) fail(404, '找不到该问题。');
@@ -27,8 +43,14 @@ export function issueDetails(repo, n) {
     )
     .all(issue.id)
     .map((u) => u.username);
+  const completion = validCompletionIds.has(issue.completion) ? issue.completion : 'todo';
   return {
     ...issue,
+    completion,
+    completionLabel: completionLabelMap[completion] || '待处理',
+    completedAt: issue.completed_at || null,
+    completedBy: issue.completed_by_username || '',
+    completedByName: issue.completed_by_name || '',
     labels,
     assignees,
     posts: thread(repo, 'issues', n),
@@ -45,27 +67,87 @@ export function editIssue(repo, user, n, v) {
     const canManage = canManageRepoIssue(repo, user, issue.author_id);
     const lastPostAt = issue.posts.length ? issue.posts[issue.posts.length - 1].createdAt : issue.created_at;
     const currentUpdatedAt = lastPostAt > issue.created_at ? lastPostAt : issue.created_at;
+    const prevAssigneeIds = db
+      .prepare('SELECT user_id FROM issue_assignees WHERE issue_id=?')
+      .all(issue.id)
+      .map((a) => a.user_id);
     let event = 'edited',
       text = '';
     if (v.action === 'comment') {
       text = field(v.body, 6000, '评论');
       event = 'comment';
       post(repo, 'issues', n, user, event, text);
-    } else if (v.action === 'state' && ['open', 'closed'].includes(v.state)) {
-      if (!canManage) fail(403, '只有问题提交人或团队成员可以关闭或重新打开此问题。');
+    } else if (v.action === 'completion') {
+      if (!canManage) fail(403, '只有问题提交人、团队成员或管理员可以标记此问题的完成情况。');
+      const nextCompletion = typeof v.completion === 'string' ? v.completion.trim() : '';
+      if (!validCompletionIds.has(nextCompletion)) fail(400, '完成情况状态无效。');
       const note = v.body !== undefined ? field(v.body, 6000, '评论', false) : '';
-      if (issue.state === v.state) {
+      const wantClose = v.close === true && issue.state !== 'closed';
+      const wantReopen = v.reopen === true && issue.state !== 'open';
+      if (issue.completion === nextCompletion && !wantClose && !wantReopen) {
         if (!note) return issue;
         text = note;
         post(repo, 'issues', n, user, 'comment', note);
       } else {
-        db.prepare('UPDATE issues SET state=? WHERE id=?').run(v.state, issue.id);
         if (note) {
           text = note;
           post(repo, 'issues', n, user, 'comment', note);
         }
-        event = v.state === 'open' ? 'reopened' : 'closed';
-        post(repo, 'issues', n, user, event, '');
+        if (issue.completion !== nextCompletion) {
+          const at = now();
+          if (nextCompletion === 'done') {
+            db.prepare('UPDATE issues SET completion=?, completed_at=?, completed_by=? WHERE id=?')
+              .run('done', at, user.id, issue.id);
+          } else {
+            db.prepare('UPDATE issues SET completion=?, completed_at=NULL, completed_by=NULL WHERE id=?')
+              .run(nextCompletion, issue.id);
+          }
+          event = 'completion';
+          post(repo, 'issues', n, user, 'completion', completionLabelMap[nextCompletion] || nextCompletion);
+        }
+        if (wantClose) {
+          db.prepare("UPDATE issues SET state='closed' WHERE id=?").run(issue.id);
+          event = 'closed';
+          post(repo, 'issues', n, user, 'closed', '');
+        } else if (wantReopen) {
+          db.prepare("UPDATE issues SET state='open' WHERE id=?").run(issue.id);
+          event = 'reopened';
+          post(repo, 'issues', n, user, 'reopened', '');
+        }
+      }
+    } else if (v.action === 'state' && ['open', 'closed'].includes(v.state)) {
+      if (!canManage) fail(403, '只有问题提交人或团队成员可以关闭或重新打开此问题。');
+      const note = v.body !== undefined ? field(v.body, 6000, '评论', false) : '';
+      const optCompletion = v.completion !== undefined && v.completion !== '' ? String(v.completion).trim() : '';
+      if (optCompletion && !validCompletionIds.has(optCompletion)) fail(400, '完成情况状态无效。');
+      const completionChanged = Boolean(optCompletion && optCompletion !== issue.completion);
+      if (issue.state === v.state && !completionChanged) {
+        if (!note) return issue;
+        text = note;
+        post(repo, 'issues', n, user, 'comment', note);
+      } else {
+        if (note) {
+          text = note;
+          post(repo, 'issues', n, user, 'comment', note);
+        }
+        if (completionChanged) {
+          const at = now();
+          if (optCompletion === 'done') {
+            db.prepare('UPDATE issues SET completion=?, completed_at=?, completed_by=? WHERE id=?')
+              .run('done', at, user.id, issue.id);
+          } else {
+            db.prepare('UPDATE issues SET completion=?, completed_at=NULL, completed_by=NULL WHERE id=?')
+              .run(optCompletion, issue.id);
+          }
+          post(repo, 'issues', n, user, 'completion', completionLabelMap[optCompletion] || optCompletion);
+        }
+        if (issue.state !== v.state) {
+          db.prepare('UPDATE issues SET state=? WHERE id=?').run(v.state, issue.id);
+          event = v.state === 'open' ? 'reopened' : 'closed';
+          post(repo, 'issues', n, user, event, '');
+        } else {
+          event = 'completion';
+        }
       }
     } else if (v.action === 'metadata') {
       if (!canTriage) fail(403, '只有团队成员或管理员可以修改问题标签和负责人。');
@@ -114,6 +196,48 @@ export function editIssue(repo, user, n, v) {
         .all(issue.id)
         .map((a) => a.user_id);
     deliver(repo, 'issues', n, result.title, user, [issue.author_id, ...ids], text);
+    const issueLink = `/issues/#repo/${encodeURIComponent(repo.name)}/${n}`;
+    const actorName = getUserDisplayName(user);
+    const addedAssignees = ids.filter((id) => !prevAssigneeIds.includes(id));
+    if (event === 'updated metadata' && addedAssignees.length) {
+      createNotification({
+        recipients: addedAssignees,
+        category: 'issue',
+        eventType: 'repo_issue_assigned',
+        title: `你被指派负责「${repo.name}」的 Issue #${n}：${result.title}`,
+        body: `${actorName} 将你设为该 Issue 负责人`,
+        linkUrl: issueLink,
+        actor: user,
+        meta: { target: 'repo', repo: repo.name, number: n },
+      });
+    }
+    const eventTitle = event === 'comment'
+      ? `仓库「${repo.name}」Issue #${n} 有新评论：${result.title}`
+      : event === 'closed'
+        ? `仓库「${repo.name}」Issue #${n} 已关闭：${result.title}`
+        : event === 'reopened'
+          ? `仓库「${repo.name}」Issue #${n} 已重新打开：${result.title}`
+          : event === 'completion'
+            ? `仓库「${repo.name}」Issue #${n} 完成情况更新为「${result.completionLabel}」：${result.title}`
+            : event === 'updated metadata'
+              ? `仓库「${repo.name}」Issue #${n} 负责人或标签已更新：${result.title}`
+              : `仓库「${repo.name}」Issue #${n} 已编辑：${result.title}`;
+    const eventBody = text
+      ? `${actorName}：${text}`
+      : `${actorName} 更新了仓库「${repo.name}」的 Issue #${n}`;
+    notifyRepoChange({
+      repo,
+      actor: user,
+      category: 'issue',
+      eventType: `repo_issue_${event.replace(/\s+/g, '_')}`,
+      title: eventTitle,
+      body: eventBody,
+      linkUrl: issueLink,
+      extraRecipients: [issue.author_id, ...ids, ...prevAssigneeIds],
+      excludeRecipients: event === 'updated metadata' ? addedAssignees : [],
+      mentionText: text,
+      meta: { target: 'repo', number: n },
+    });
     return result;
   });
 }

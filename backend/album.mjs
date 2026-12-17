@@ -4,10 +4,11 @@ import { join, extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { albumPreviewRoot } from './config.mjs';
 import { db, getUser } from './store.mjs';
-import { fail } from './auth.mjs';
+import { contentDisposition, fail } from './auth.mjs';
 import { filePath, fileMeta, fileContent, resolveRef, git } from './git.mjs';
 import { objectPath } from './lfs.mjs';
 import { readSelections, saveSelection, isEditableBranch, unmarked } from './album-curation.mjs';
+import { listAlbumReviewers } from './album-reviewers.mjs';
 
 import { albumStarSummary, setAlbumStar } from './album-stars.mjs';
 
@@ -93,7 +94,7 @@ export async function albumView(repo, ref = 'main', writable = false, userId = n
     return {...(stars?.activity.get(a.id) ?? noStars),id:a.id,title:a.title,path:a.path,date:a.date || '',dateEnd:a.dateEnd || '',datePrecision:a.datePrecision || 'unknown',year:a.year || '',count:items.length,coverId:cover?.id || '',coverUrl:cover?.thumbUrl || ''};
   }).filter(a => a.count);
   const canEdit = writable && await isEditableBranch(repo,ref);
-  return {canEdit,name:repo.name,title:manifest.title || repo.name,description:repo.description,ref,oid,owner:getUser(repo.creator_id),importedAt:manifest.importedAt,stats:{photos:photos.length,albums:albums.length,bytes:photos.reduce((sum,p) => sum+p.size,0)},albums,photos};
+  return {canEdit,name:repo.name,title:manifest.title || repo.name,description:repo.description,ref,oid,owner:getUser(repo.creator_id),reviewers:listAlbumReviewers(db,repo),importedAt:manifest.importedAt,stats:{photos:photos.length,albums:albums.length,bytes:photos.reduce((sum,p) => sum+p.size,0)},albums,photos};
 }
 
 export async function albumList() {
@@ -104,11 +105,11 @@ export async function albumList() {
       const branch = (await git(repo.name,['symbolic-ref','--short','HEAD'])).trim();
       const view = await albumView(repo, branch);
       const dated = [...view.albums].sort((a,b) => b.date.localeCompare(a.date));
-      result.push({name:repo.name,title:view.title,description:repo.description,owner:view.owner,photoCount:view.stats.photos,albumCount:view.stats.albums,bytes:view.stats.bytes,years:[...new Set(view.albums.map(a => a.year).filter(Boolean))].sort().reverse(),coverUrl:dated[0]?.coverUrl || ''});
+      result.push({name:repo.name,title:view.title,description:repo.description,owner:view.owner,reviewers:view.reviewers,photoCount:view.stats.photos,albumCount:view.stats.albums,bytes:view.stats.bytes,years:[...new Set(view.albums.map(a => a.year).filter(Boolean))].sort().reverse(),coverUrl:dated[0]?.coverUrl || ''});
     } catch (error) {
       // A newly created empty album remains visible until its first import completes.
       if (![404,422].includes(error.status)) throw error;
-      result.push({name:repo.name,title:repo.name,description:repo.description,owner:getUser(repo.creator_id),photoCount:0,albumCount:0,bytes:0,years:[],coverUrl:''});
+      result.push({name:repo.name,title:repo.name,description:repo.description,owner:getUser(repo.creator_id),reviewers:listAlbumReviewers(db,repo),photoCount:0,albumCount:0,bytes:0,years:[],coverUrl:''});
     }
   }
   return {repos:result};
@@ -130,7 +131,7 @@ export async function albumMedia(req, res, repo, params) {
   const etag = `"${photo.lfsOid}-${size}"`;
   const mime = [...imageTypes.values()].includes(photo.mime) ? photo.mime : imageTypes.get(extname(photo.path).toLowerCase());
   const headers = {'Content-Type':original ? mime : 'image/jpeg','Content-Length':info.size,'Cache-Control':ref === oid ? 'private, max-age=31536000, immutable' : 'private, no-cache',ETag:etag};
-  if (original) headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(photo.name || photo.path.split('/').at(-1))}`;
+  if (original) headers['Content-Disposition'] = contentDisposition('attachment', photo.name || photo.path.split('/').at(-1), 'photo');
   if (req.headers['if-none-match'] === etag) { delete headers['Content-Length']; res.writeHead(304,headers).end(); return; }
   res.writeHead(200,headers);
   if (req.method === 'HEAD') { res.end(); return; }

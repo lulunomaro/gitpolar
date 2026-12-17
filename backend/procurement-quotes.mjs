@@ -39,8 +39,9 @@ export const quoteFields = `ql.batch_id AS quoteId,ql.state AS quoteState,ql.rea
 export const itemReturnJoin = ` LEFT JOIN pc_item_returns ir ON ir.item_id=i.id LEFT JOIN pc_requests ret ON ret.id=ir.revision_id `;
 export const itemReturnFields = `ir.reason AS returnReason,ir.source_state AS returnSourceState,ir.actor_name AS returnActorName,ir.created_at AS returnCreatedAt,ir.revision_id AS returnRevisionId,ret.state AS returnRevisionState`;
 export function revisionSource(id) {
-  return db.prepare(`SELECT l.reason,i.request_id AS requestId,i.name,i.file_id AS fileId,l.batch_id AS quoteId
-    FROM pc_quote_lines l JOIN pc_items i ON i.id=l.item_id WHERE l.revision_id=?`).get(id);
+  return db.prepare(`SELECT l.reason,i.request_id AS requestId,i.name,i.file_id AS fileId,l.batch_id AS quoteId,
+    p.state AS parentState,p.applicant_id AS parentApplicantId,p.team_id AS parentTeamId,p.notes AS parentNotes
+    FROM pc_quote_lines l JOIN pc_items i ON i.id=l.item_id JOIN pc_requests p ON p.id=i.request_id WHERE l.revision_id=?`).get(id);
 }
 export function orderable(requestId) {
   const rows = db.prepare(`SELECT i.id,ql.state FROM pc_items i ${quoteJoin} WHERE i.request_id=? AND ${activeLine}`).all(requestId);
@@ -55,11 +56,19 @@ export function quoteWorkflow({canQuote,requestHeader,logEvent,text}) {
     buyer(user);
     const info=db.prepare('SELECT id,created_at AS createdAt FROM pc_quotes WHERE id=?').get(id);
     if (!info) fail(404,'找不到报价批次。');
+    const isAdmin = Number(Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly) || db.prepare('SELECT 1 FROM org_project_managers WHERE user_id=? LIMIT 1').get(user.id)));
+    const canReadDraftSql = `pr.state<>'draft' OR pr.applicant_id=? OR ?=1 OR EXISTS(SELECT 1 FROM pc_effective_team_leads a WHERE a.user_id=? AND a.team_id=pr.team_id)`;
     const lines=db.prepare(`SELECT l.item_id AS id,l.state,l.reason,l.revision_id AS revisionId,r.state AS revisionState,
-      i.request_id AS requestId,pr.trashed_at AS requestTrashedAt,i.name,i.quantity,i.material,i.process,i.category,i.kind,i.threads,i.plain_holes AS plainHoles,i.spec,i.note,i.file_id AS fileId,f.name AS filename
+      i.request_id AS requestId,pr.trashed_at AS requestTrashedAt,
+      CASE WHEN ${canReadDraftSql} THEN pr.notes ELSE '' END AS requestNotes,
+      i.name,i.quantity,i.material,i.process,i.category,i.kind,i.threads,i.plain_holes AS plainHoles,i.spec,
+      CASE WHEN l.state<>'cancelled' OR ${canReadDraftSql} THEN i.note ELSE '' END AS note,
+      EXISTS(SELECT 1 FROM pc_item_returns ir WHERE ir.item_id=i.id) AS itemReturned,
+      i.file_id AS fileId,f.name AS filename
       FROM pc_quote_lines l JOIN pc_items i ON i.id=l.item_id JOIN pc_requests pr ON pr.id=i.request_id JOIN pc_files f ON f.id=i.file_id
-      LEFT JOIN pc_requests r ON r.id=l.revision_id WHERE l.batch_id=? ORDER BY l.rowid`).all(id);
-    return {...info,lines:lines.map(row=>({...row,threads:JSON.parse(row.threads),plainHoles:JSON.parse(row.plainHoles),process:itemCategory(row),
+      LEFT JOIN pc_requests r ON r.id=l.revision_id WHERE l.batch_id=? ORDER BY l.rowid`)
+      .all(user.id, isAdmin, user.id, user.id, isAdmin, user.id, id);
+    return {...info,lines:lines.map(row=>({...row,itemReturned:Boolean(row.itemReturned),threads:JSON.parse(row.threads),plainHoles:JSON.parse(row.plainHoles),process:itemCategory(row),
       deliveryName:'GP_'+row.id+'__'+row.filename.replace(/[^.]+(?=\.[^.]+$)/,s=>s.slice(0,80))}))};
   }
   function create(user,{itemIds}) {
@@ -69,7 +78,7 @@ export function quoteWorkflow({canQuote,requestHeader,logEvent,text}) {
     const batchId=randomUUID(),at=now();
     db.prepare('INSERT INTO pc_quotes VALUES(?,?,?)').run(batchId,user.id,at);
     const line=db.prepare("INSERT INTO pc_quote_lines(batch_id,item_id,state) VALUES(?,?,'pending')");
-    const item=db.prepare(`SELECT i.*,r.state AS requestState,r.trashed_at AS requestTrashedAt,ql.batch_id AS activeBatch,
+    const item=db.prepare(`SELECT i.*,r.state AS requestState,r.request_kind AS requestKind,r.trashed_at AS requestTrashedAt,ql.batch_id AS activeBatch,
       EXISTS(SELECT 1 FROM pc_item_returns ir WHERE ir.item_id=i.id) AS itemReturned
       FROM pc_items i JOIN pc_requests r ON r.id=i.request_id ${quoteJoin} WHERE i.id=?`);
     const requests=new Set();
@@ -77,6 +86,7 @@ export function quoteWorkflow({canQuote,requestHeader,logEvent,text}) {
       const row=item.get(id);
       if(!row) fail(404,'零件不存在。');
       if(row.requestTrashedAt) fail(409,'回收站中的采购单无法送报。');
+      if(row.requestKind==='cnc') fail(409,'队内 CNC 加工单无需送交铨洲报价。');
       if(row.itemReturned) fail(409,'该零件已单独退回，请勿送报。');
       if(row.requestState!=='approved'||row.kind!=='machining'||!row.file_id||!['碳纤维','CNC'].includes(itemCategory(row))) fail(409,'只能送报已通过审核并附 STEP 的碳板或 CNC 零件。');
       if(row.activeBatch) fail(409,'所选零件已送报，请打开原报价批次。');

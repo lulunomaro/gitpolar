@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>在线考试 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/exams/editor.css">
+  <link rel="stylesheet" href="/exams/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/exams/app.js"></script>
+</head>
+<body data-ui-page="exams">
+  <a class="exam-skip" href="#exam-app">跳到考试内容</a>
+  <main class="exam-main" id="exam-app" tabindex="-1">
+    <p class="exam-loading" role="status">正在加载在线考试系统…</p>
+  </main>
+  <div id="exam-modal-root" class="exam-modal-root" hidden></div>
+  <div id="exam-toast" class="exam-toast" role="status" hidden></div>
+</body>
+</html>

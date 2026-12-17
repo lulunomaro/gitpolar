@@ -1,0 +1,1758 @@
+/* GitHub Primer-aligned Notifications, DM & Group Chat workspace */
+body[data-ui-page='notifications'] {
+  --nt-bg: var(--bg, #ffffff);
+  --nt-soft: var(--subtle-bg, #f6f8fa);
+  --nt-canvas-inset: var(--muted-bg, #f6f8fa);
+  --nt-hover: var(--hover, #eff2f5);
+  --nt-active: rgba(208, 215, 222, 0.28);
+  --nt-line: var(--line, #d1d9e0);
+  --nt-line-soft: var(--line-muted, #e5e9ed);
+  --nt-text: var(--text, #1f2328);
+  --nt-muted: var(--muted, #59636e);
+  --nt-link: var(--link, #0969da);
+  --nt-green: var(--green, #1f883d);
+  --nt-green-hover: var(--green-hover, #1a7f37);
+  --nt-green-border: rgba(31, 35, 40, 0.15);
+  --nt-orange: var(--orange, #fd8c73);
+  --nt-counter-bg: rgba(175, 184, 193, 0.2);
+
+  --nt-unread-bg: #f0f6fc;
+  --nt-unread-hover: #e6f0fa;
+  --nt-self-bg: #ddf4ff;
+  --nt-self-border: rgba(84, 174, 255, 0.45);
+  --nt-other-bg: #f6f8fa;
+
+  --nt-green-fg: #1a7f37;
+  --nt-green-bg: #dafbe1;
+  --nt-green-line: rgba(74, 194, 107, 0.45);
+  --nt-blue: #0969da;
+  --nt-blue-bg: #ddf4ff;
+  --nt-blue-border: rgba(84, 174, 255, 0.45);
+  --nt-purple: #8250df;
+  --nt-purple-bg: #fbefff;
+  --nt-purple-border: rgba(194, 151, 255, 0.5);
+  --nt-amber: #9a6700;
+  --nt-amber-bg: #fff8c5;
+  --nt-amber-border: rgba(212, 167, 44, 0.45);
+  --nt-red: var(--danger, #cf222e);
+  --nt-red-bg: #ffebe9;
+  --nt-red-border: rgba(255, 129, 130, 0.45);
+  --nt-teal: #0f766e;
+  --nt-teal-bg: #e6f7f5;
+  --nt-teal-border: rgba(45, 212, 191, 0.45);
+  --nt-pink: #bf3989;
+  --nt-pink-bg: #ffeff7;
+  --nt-pink-border: rgba(255, 128, 195, 0.45);
+
+  --nt-shadow: var(--float-shadow, 0 8px 24px rgba(31, 35, 40, 0.15));
+  --nt-btn-shadow: 0 1px 0 rgba(31, 35, 40, 0.04);
+
+  margin: 0;
+  background: var(--nt-bg);
+  color: var(--nt-text);
+  font-family: 'Mona Sans VF', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+:root[data-theme='dark'] body[data-ui-page='notifications'] {
+  --nt-bg: var(--bg, #0d1117);
+  --nt-soft: var(--muted-bg, #151b23);
+  --nt-canvas-inset: var(--header-bg, #010409);
+  --nt-hover: var(--hover, #212830);
+  --nt-active: rgba(177, 186, 196, 0.12);
+  --nt-line: var(--line, #3d444d);
+  --nt-line-soft: var(--line-muted, #30363d);
+  --nt-text: var(--text, #f0f6fc);
+  --nt-muted: var(--muted, #9198a1);
+  --nt-link: var(--link, #4493f8);
+  --nt-green: var(--green, #238636);
+  --nt-green-hover: var(--green-hover, #29903b);
+  --nt-green-border: rgba(240, 246, 252, 0.1);
+  --nt-orange: var(--orange, #f78166);
+  --nt-counter-bg: rgba(110, 118, 129, 0.4);
+
+  --nt-unread-bg: rgba(56, 139, 253, 0.09);
+  --nt-unread-hover: rgba(56, 139, 253, 0.14);
+  --nt-self-bg: #122846;
+  --nt-self-border: rgba(56, 139, 253, 0.4);
+  --nt-other-bg: #151b23;
+
+  --nt-green-fg: #3fb950;
+  --nt-green-bg: rgba(46, 160, 67, 0.15);
+  --nt-green-line: rgba(63, 185, 80, 0.4);
+  --nt-blue: #4493f8;
+  --nt-blue-bg: rgba(56, 139, 253, 0.15);
+  --nt-blue-border: rgba(68, 147, 248, 0.4);
+  --nt-purple: #ab7df8;
+  --nt-purple-bg: rgba(163, 113, 247, 0.15);
+  --nt-purple-border: rgba(171, 125, 248, 0.4);
+  --nt-amber: #d29922;
+  --nt-amber-bg: rgba(187, 128, 9, 0.15);
+  --nt-amber-border: rgba(210, 153, 34, 0.4);
+  --nt-red: #f85149;
+  --nt-red-bg: rgba(248, 81, 73, 0.15);
+  --nt-red-border: rgba(248, 81, 73, 0.4);
+  --nt-teal: #2dd4bf;
+  --nt-teal-bg: rgba(45, 212, 191, 0.14);
+  --nt-teal-border: rgba(45, 212, 191, 0.35);
+  --nt-pink: #f778ba;
+  --nt-pink-bg: rgba(247, 120, 186, 0.15);
+  --nt-pink-border: rgba(247, 120, 186, 0.38);
+
+  --nt-shadow: 0 8px 24px rgba(1, 4, 9, 0.6);
+  --nt-btn-shadow: 0 0 transparent;
+  color-scheme: dark;
+}
+
+.nt-main *,
+.nt-dialog *,
+.nt-lightbox * {
+  box-sizing: border-box;
+}
+.nt-main [hidden],
+.nt-dialog [hidden],
+.nt-toast[hidden] {
+  display: none !important;
+}
+
+.nt-skip {
+  position: absolute;
+  left: -10000px;
+}
+.nt-skip:focus {
+  left: 12px;
+  top: 12px;
+  z-index: 60;
+  padding: 6px 10px;
+  background: var(--nt-bg);
+  color: var(--nt-link);
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+}
+
+.nt-main {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 18px clamp(16px, 2.8vw, 32px) 22px;
+}
+
+.nt-loading {
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--nt-muted);
+}
+
+/* GitHub Page Header + UnderlineNav */
+.nt-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.nt-page-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.nt-page-head h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nt-text);
+}
+.nt-page-head h1 .gp-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--nt-muted);
+}
+.nt-page-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 2em;
+  border: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  color: var(--nt-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.nt-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* GitHub UnderlineNav Tabs (matches .gh-home-tabs & .gp-workspace-tabs) */
+.nt-mode-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--nt-line);
+  margin-bottom: 20px;
+  position: relative;
+}
+.nt-mode-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--nt-muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.nt-mode-tab:hover {
+  color: var(--nt-text);
+  background: var(--nt-hover);
+}
+.nt-mode-tab[aria-selected='true'] {
+  color: var(--nt-text);
+  font-weight: 600;
+  border-bottom-color: var(--nt-orange);
+}
+.nt-mode-tab .gp-icon {
+  color: var(--nt-muted);
+}
+.nt-mode-tab[aria-selected='true'] .gp-icon {
+  color: var(--nt-text);
+}
+
+/* GitHub Primer Counter */
+.nt-counter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 2em;
+  background: var(--nt-counter-bg);
+  color: var(--nt-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  flex: none;
+}
+.nt-counter.is-unread {
+  background: var(--nt-blue-bg);
+  color: var(--nt-blue);
+  font-weight: 600;
+}
+
+.nt-unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nt-link);
+  flex: none;
+  display: inline-block;
+}
+
+/* Main GitHub Two-Column Layout (mirrors .gh-settings-layout & .issue-layout) */
+.nt-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+/* Left Rail: GitHub ActionList on canvas */
+.nt-rail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nt-rail.is-chat-rail {
+  max-height: calc(100dvh - 262px);
+  min-height: 480px;
+}
+.nt-rail-list {
+  display: grid;
+  gap: 2px;
+  overflow-y: auto;
+  overflow-x: visible;
+  padding-left: 8px;
+  margin-left: -8px;
+}
+
+.nt-cat-nav {
+  display: grid;
+  gap: 2px;
+  padding-left: 8px;
+  margin-left: -8px;
+}
+.nt-rail-divider {
+  height: 1px;
+  background: var(--nt-line-soft);
+  margin: 8px 4px;
+}
+.nt-section-label {
+  padding: 4px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nt-muted);
+}
+
+/* GitHub ActionList Item with 4px blue active pill (matches .gh-settings-layout) */
+.nt-cat-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.nt-cat-item:hover {
+  background: var(--nt-hover);
+}
+.nt-cat-item[aria-current='page'] {
+  background: var(--nt-active);
+  font-weight: 600;
+}
+.nt-cat-item[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 6px;
+  bottom: 6px;
+  width: 4px;
+  border-radius: 6px;
+  background: var(--nt-link);
+}
+.nt-cat-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.nt-cat-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--nt-muted);
+  flex: none;
+}
+.nt-cat-item[aria-current='page'] .nt-cat-icon {
+  color: var(--nt-text);
+}
+.nt-cat-icon.task { color: var(--nt-green-fg); }
+.nt-cat-icon.repo { color: var(--nt-blue); }
+.nt-cat-icon.issue { color: var(--nt-purple); }
+.nt-cat-icon.procurement_approval { color: var(--nt-amber); }
+.nt-cat-icon.procurement_progress { color: var(--nt-teal); }
+.nt-cat-icon.duty { color: var(--nt-red); }
+.nt-cat-icon.mention { color: var(--nt-pink); }
+
+/* Sidebar Search Input (GitHub Primer FormControl) */
+.nt-rail-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  color: var(--nt-muted);
+}
+.nt-rail-search:focus-within {
+  border-color: var(--nt-link);
+  box-shadow: inset 0 0 0 1px var(--nt-link);
+}
+.nt-rail-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.nt-rail-search input::placeholder {
+  color: var(--nt-muted);
+}
+
+.nt-quota-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-soft);
+  font-size: 12px;
+  color: var(--nt-muted);
+}
+.nt-quota-bar strong {
+  color: var(--nt-text);
+  font-weight: 600;
+}
+
+/* Conversation ActionList Item */
+.nt-conv-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.nt-conv-item:hover {
+  background: var(--nt-hover);
+}
+.nt-conv-item.is-active {
+  background: var(--nt-active);
+}
+.nt-conv-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 7px;
+  bottom: 7px;
+  width: 4px;
+  border-radius: 6px;
+  background: var(--nt-link);
+}
+.nt-conv-meta {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.nt-conv-top {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.nt-conv-name {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.nt-conv-time {
+  font-size: 11.5px;
+  color: var(--nt-muted);
+  white-space: nowrap;
+  flex: none;
+}
+.nt-conv-bottom {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.nt-conv-preview {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: var(--nt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nt-mention-flag {
+  color: var(--nt-red);
+  font-weight: 600;
+  margin-right: 4px;
+}
+.nt-dm-flag {
+  font-size: 11.5px;
+  font-weight: 500;
+  margin-right: 4px;
+}
+.nt-dm-flag.is-unread {
+  color: var(--nt-link);
+  font-weight: 600;
+}
+.nt-dm-flag.is-read {
+  color: var(--nt-muted);
+}
+
+/* Avatars (GitHub Primer crisp circular user / 6px org-style group) */
+.nt-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: #57606a;
+  box-shadow: inset 0 0 0 1px rgba(31, 35, 40, 0.14);
+}
+:root[data-theme='dark'] .nt-avatar:not(.group) {
+  box-shadow: inset 0 0 0 1px rgba(240, 246, 252, 0.14);
+}
+.nt-avatar.group {
+  border-radius: 6px;
+  background: var(--nt-soft);
+  color: var(--nt-text);
+  border: 1px solid var(--nt-line);
+  box-shadow: none;
+}
+.nt-avatar.sm {
+  width: 28px;
+  height: 28px;
+  font-size: 11.5px;
+}
+.nt-avatar.xs {
+  width: 20px;
+  height: 20px;
+  font-size: 10.5px;
+}
+.nt-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* Restrained GitHub-harmonized avatar tones (zero inline styles) */
+.nt-avatar.c0 { background: #0969da; }
+.nt-avatar.c1 { background: #1f883d; }
+.nt-avatar.c2 { background: #8250df; }
+.nt-avatar.c3 { background: #9a6700; }
+.nt-avatar.c4 { background: #cf222e; }
+.nt-avatar.c5 { background: #0f766e; }
+.nt-avatar.c6 { background: #6e7781; }
+.nt-avatar.c7 { background: #bf3989; }
+
+/* GitHub Primer Buttons */
+.nt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-soft);
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none !important;
+  box-shadow: var(--nt-btn-shadow);
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.nt-btn:hover:not(:disabled) {
+  background: var(--nt-hover);
+}
+.nt-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.nt-btn.primary {
+  background: var(--nt-green);
+  border-color: var(--nt-green-border);
+  color: #ffffff;
+  font-weight: 600;
+}
+.nt-btn.primary:hover:not(:disabled) {
+  background: var(--nt-green-hover);
+}
+.nt-btn.danger {
+  color: var(--nt-red);
+  background: var(--nt-soft);
+  border-color: var(--nt-line);
+}
+.nt-btn.danger:hover:not(:disabled) {
+  background: var(--nt-red);
+  border-color: var(--nt-red);
+  color: #ffffff;
+}
+.nt-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nt-muted);
+}
+.nt-btn.ghost:hover:not(:disabled) {
+  background: var(--nt-hover);
+  color: var(--nt-text);
+}
+.nt-btn.compact {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.nt-btn.icon-only {
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+}
+
+/* GitHub Primer Labels / Pills */
+.nt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  min-height: 20px;
+  border-radius: 2em;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  color: var(--nt-muted);
+  white-space: nowrap;
+}
+.nt-pill.owner {
+  color: var(--nt-amber);
+  background: var(--nt-amber-bg);
+  border-color: var(--nt-amber-border);
+  font-weight: 600;
+}
+.nt-pill.task {
+  color: var(--nt-green-fg);
+  background: var(--nt-green-bg);
+  border-color: var(--nt-green-line);
+}
+.nt-pill.repo {
+  color: var(--nt-blue);
+  background: var(--nt-blue-bg);
+  border-color: var(--nt-blue-border);
+}
+.nt-pill.issue {
+  color: var(--nt-purple);
+  background: var(--nt-purple-bg);
+  border-color: var(--nt-purple-border);
+}
+.nt-pill.procurement_approval {
+  color: var(--nt-amber);
+  background: var(--nt-amber-bg);
+  border-color: var(--nt-amber-border);
+}
+.nt-pill.procurement_progress {
+  color: var(--nt-teal);
+  background: var(--nt-teal-bg);
+  border-color: var(--nt-teal-border);
+}
+.nt-pill.duty {
+  color: var(--nt-red);
+  background: var(--nt-red-bg);
+  border-color: var(--nt-red-border);
+}
+.nt-pill.mention {
+  color: var(--nt-pink);
+  background: var(--nt-pink-bg);
+  border-color: var(--nt-pink-border);
+}
+.nt-pill.state-open {
+  background: var(--nt-green);
+  border-color: var(--nt-green);
+  color: #ffffff;
+  font-weight: 600;
+}
+.nt-pill.state-closed {
+  background: #8250df;
+  border-color: #8250df;
+  color: #ffffff;
+  font-weight: 600;
+}
+:root[data-theme='dark'] .nt-pill.state-closed {
+  background: #8957e5;
+  border-color: #8957e5;
+}
+
+/* Right Main Workspace: GitHub .Box Container */
+.nt-workspace {
+  min-width: 0;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.nt-workspace.is-chat-box {
+  height: calc(100dvh - 262px);
+  min-height: 480px;
+}
+
+/* GitHub .Box-header */
+.nt-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  background: var(--nt-soft);
+  border-bottom: 1px solid var(--nt-line);
+  min-height: 52px;
+}
+.nt-box-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.nt-box-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nt-ws-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  color: var(--nt-text);
+}
+.nt-ws-sub {
+  font-size: 12px;
+  color: var(--nt-muted);
+}
+
+/* GitHub SegmentedControl (All | Unread) */
+.nt-segmented {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  overflow: hidden;
+  flex: none;
+}
+.nt-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-right: 1px solid var(--nt-line);
+  background: transparent;
+  color: var(--nt-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nt-seg-btn:last-child {
+  border-right: 0;
+}
+.nt-seg-btn:hover {
+  background: var(--nt-hover);
+  color: var(--nt-text);
+}
+.nt-seg-btn.is-active {
+  background: var(--nt-blue-bg);
+  color: var(--nt-blue);
+  font-weight: 600;
+}
+
+/* GitHub Inline Search inside .Box-header */
+.nt-box-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  max-width: 380px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  color: var(--nt-muted);
+}
+.nt-box-search:focus-within {
+  border-color: var(--nt-link);
+  box-shadow: inset 0 0 0 1px var(--nt-link);
+}
+.nt-box-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+/* Authentic GitHub Notifications List Rows */
+.nt-notif-list {
+  display: flex;
+  flex-direction: column;
+}
+.nt-notif-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 12px 16px;
+  border-top: 1px solid var(--nt-line-soft);
+  background: var(--nt-bg);
+  transition: background 0.1s ease;
+}
+.nt-notif-row:first-child {
+  border-top: 0;
+}
+.nt-notif-row:hover {
+  background: var(--nt-soft);
+}
+.nt-notif-row.is-unread {
+  background: var(--nt-unread-bg);
+  box-shadow: inset 2px 0 0 var(--nt-link);
+}
+.nt-notif-row.is-unread:hover {
+  background: var(--nt-unread-hover);
+}
+.nt-notif-icon-col {
+  padding-top: 2px;
+  display: flex;
+  justify-content: center;
+}
+.nt-notif-body {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.nt-notif-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.nt-notif-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--nt-text);
+  text-decoration: none;
+  word-break: break-word;
+}
+.nt-notif-row.is-unread .nt-notif-title {
+  font-weight: 600;
+}
+.nt-notif-title:hover {
+  color: var(--nt-link);
+  text-decoration: none;
+}
+.nt-notif-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--nt-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nt-notif-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--nt-muted);
+  margin-top: 2px;
+}
+.nt-notif-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.nt-notif-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding-top: 1px;
+}
+.nt-notif-time {
+  font-size: 12px;
+  color: var(--nt-muted);
+  white-space: nowrap;
+}
+.nt-notif-foot {
+  padding: 12px 16px;
+  border-top: 1px solid var(--nt-line-soft);
+  display: flex;
+  justify-content: center;
+  background: var(--nt-soft);
+}
+
+/* Chat Area inside GitHub .Box */
+.nt-chat-body-wrap {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.nt-chat-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.nt-announcement {
+  padding: 8px 16px;
+  background: var(--nt-amber-bg);
+  color: var(--nt-text);
+  border-bottom: 1px solid var(--nt-amber-border);
+  font-size: 12.5px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.nt-announcement .gp-icon {
+  color: var(--nt-amber);
+  flex: none;
+  margin-top: 2px;
+}
+.nt-announcement strong {
+  color: var(--nt-amber);
+  font-weight: 600;
+  flex: none;
+  white-space: nowrap;
+}
+
+.nt-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.nt-load-more {
+  align-self: center;
+}
+
+.nt-msg-sys {
+  align-self: center;
+  padding: 3px 12px;
+  border-radius: 2em;
+  background: var(--nt-soft);
+  border: 1px solid var(--nt-line-soft);
+  color: var(--nt-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.nt-msg {
+  display: flex;
+  gap: 10px;
+  max-width: 82%;
+  align-items: flex-start;
+}
+.nt-msg.is-self {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+.nt-msg-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nt-msg.is-self .nt-msg-content {
+  align-items: flex-end;
+}
+.nt-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--nt-muted);
+}
+.nt-msg.is-self .nt-msg-head {
+  flex-direction: row-reverse;
+}
+.nt-msg-sender {
+  font-weight: 600;
+  color: var(--nt-text);
+}
+.nt-msg-receipt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  user-select: none;
+}
+.nt-msg-receipt .gp-icon {
+  width: 12px;
+  height: 12px;
+}
+.nt-msg-receipt.is-read {
+  color: var(--nt-muted);
+}
+.nt-msg-receipt.is-unread {
+  color: var(--nt-link);
+  font-weight: 500;
+}
+
+/* GitHub Primer Comment Bubble */
+.nt-bubble {
+  padding: 9px 13px;
+  border-radius: 6px;
+  border: 1px solid var(--nt-line);
+  background: var(--nt-other-bg);
+  color: var(--nt-text);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 100%;
+}
+.nt-msg.is-self .nt-bubble {
+  background: var(--nt-self-bg);
+  border-color: var(--nt-self-border);
+}
+.nt-bubble a {
+  color: var(--nt-link);
+  text-decoration: underline;
+}
+.nt-mention-chip {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--nt-blue-bg);
+  color: var(--nt-blue);
+  font-weight: 600;
+  font-size: 13px;
+}
+.nt-mention-chip.is-me {
+  background: var(--nt-amber-bg);
+  color: var(--nt-amber);
+  border: 1px solid var(--nt-amber-border);
+}
+
+/* Image & File Attachments (GitHub Card Style) */
+.nt-img-wrap {
+  display: grid;
+  gap: 6px;
+}
+.nt-img-thumb {
+  display: block;
+  max-width: min(340px, 100%);
+  max-height: 280px;
+  border-radius: 6px;
+  border: 1px solid var(--nt-line);
+  cursor: zoom-in;
+  object-fit: contain;
+  background: var(--nt-soft);
+}
+
+.nt-file-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  min-width: 230px;
+  max-width: 380px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+}
+.nt-file-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  border: 1px solid var(--nt-line-soft);
+  background: var(--nt-soft);
+  color: var(--nt-muted);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;
+  flex: none;
+}
+.nt-file-meta {
+  min-width: 0;
+  flex: 1;
+}
+.nt-file-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nt-file-size {
+  font-size: 12px;
+  color: var(--nt-muted);
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;
+}
+
+/* GitHub Primer .Box Solitaire (接龙) Widget */
+.nt-solitaire {
+  width: min(490px, 100%);
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  overflow: hidden;
+}
+.nt-sol-head {
+  padding: 10px 14px;
+  background: var(--nt-soft);
+  border-bottom: 1px solid var(--nt-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.nt-sol-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nt-text);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.nt-sol-title .gp-icon {
+  color: var(--nt-muted);
+}
+.nt-sol-desc {
+  padding: 8px 14px;
+  font-size: 12.5px;
+  color: var(--nt-muted);
+  border-bottom: 1px solid var(--nt-line-soft);
+  white-space: pre-wrap;
+}
+.nt-sol-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.nt-sol-entry {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 14px;
+  border-top: 1px solid var(--nt-line-soft);
+  font-size: 13px;
+}
+.nt-sol-entry:first-child {
+  border-top: 0;
+}
+.nt-sol-entry:hover {
+  background: var(--nt-soft);
+}
+.nt-sol-num {
+  font-weight: 600;
+  color: var(--nt-muted);
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.nt-sol-entry-text {
+  word-break: break-word;
+}
+.nt-sol-entry-author {
+  font-size: 12px;
+  color: var(--nt-muted);
+  margin-left: 6px;
+}
+.nt-sol-entry-ops {
+  display: flex;
+  gap: 2px;
+}
+.nt-sol-form {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--nt-line-soft);
+  background: var(--nt-bg);
+}
+.nt-sol-form input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 13px;
+}
+.nt-sol-form input:focus {
+  outline: none;
+  border-color: var(--nt-link);
+  box-shadow: inset 0 0 0 1px var(--nt-link);
+}
+.nt-sol-foot {
+  padding: 8px 14px;
+  border-top: 1px solid var(--nt-line-soft);
+  background: var(--nt-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--nt-muted);
+}
+
+/* GitHub Comment-Editor Style Composer */
+.nt-composer {
+  position: relative;
+  border-top: 1px solid var(--nt-line);
+  background: var(--nt-bg);
+  padding: 12px 16px 14px;
+}
+.nt-composer-box {
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.nt-composer-box:focus-within {
+  border-color: var(--nt-link);
+  box-shadow: inset 0 0 0 1px var(--nt-link);
+}
+.nt-composer.is-dragover .nt-composer-box {
+  border-color: var(--nt-link);
+  background: var(--nt-unread-bg);
+}
+.nt-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--nt-soft);
+  border-bottom: 1px solid var(--nt-line-soft);
+  border-radius: 6px 6px 0 0;
+}
+.nt-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nt-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nt-tool-btn:hover {
+  background: var(--nt-hover);
+  color: var(--nt-text);
+}
+.nt-pending-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-soft);
+}
+.nt-pending-file img {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--nt-line);
+}
+.nt-composer-input:focus-visible,
+.nt-box-search input:focus-visible,
+.nt-rail-search input:focus-visible,
+:root[data-preset='github'] :is(.nt-composer-input, .nt-box-search input, .nt-rail-search input, .nt-sol-form input, .nt-field input, .nt-field textarea):focus-visible {
+  outline: none;
+}
+
+.nt-composer-input {
+  width: 100%;
+  min-height: 52px;
+  max-height: 160px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+}
+.nt-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--nt-line-soft);
+  background: var(--nt-soft);
+  border-radius: 0 0 6px 6px;
+}
+.nt-composer-hint {
+  font-size: 12px;
+  color: var(--nt-muted);
+}
+
+/* @Mention Autocomplete Popover (GitHub Suggestions Menu) */
+.nt-mention-pop {
+  position: absolute;
+  left: 16px;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  width: min(320px, calc(100% - 32px));
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--nt-line);
+  border-radius: 8px;
+  background: var(--nt-bg);
+  box-shadow: var(--nt-shadow);
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+}
+.nt-mention-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nt-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.nt-mention-opt:hover,
+.nt-mention-opt.is-selected {
+  background: var(--nt-hover);
+}
+.nt-mention-opt small {
+  margin-left: auto;
+  color: var(--nt-muted);
+  font-size: 11.5px;
+}
+
+/* Group Members Drawer Panel */
+.nt-members-panel {
+  width: 276px;
+  border-left: 1px solid var(--nt-line);
+  background: var(--nt-bg);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.nt-members-head {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nt-members-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nt-text);
+}
+.nt-members-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nt-member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.nt-member-row:hover {
+  background: var(--nt-hover);
+}
+.nt-member-info {
+  min-width: 0;
+  flex: 1;
+}
+.nt-member-name {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.nt-member-sub {
+  font-size: 11.5px;
+  color: var(--nt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nt-members-foot {
+  padding: 10px 12px;
+  border-top: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  display: grid;
+  gap: 6px;
+}
+
+/* GitHub Blankslate Empty State */
+.nt-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 24px;
+  color: var(--nt-muted);
+  gap: 8px;
+}
+.nt-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  color: var(--nt-muted);
+  opacity: 0.7;
+  margin-bottom: 4px;
+}
+.nt-empty-icon .gp-icon {
+  width: 28px;
+  height: 28px;
+}
+.nt-empty h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--nt-text);
+}
+.nt-empty p {
+  margin: 0;
+  max-width: 440px;
+  font-size: 13.5px;
+}
+
+/* GitHub Overlay Dialogs */
+.nt-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  border: 1px solid var(--nt-line);
+  border-radius: 12px;
+  background: var(--nt-bg);
+  color: var(--nt-text);
+  box-shadow: var(--nt-shadow);
+  overflow: hidden;
+}
+.nt-dialog::backdrop,
+.nt-lightbox::backdrop {
+  background: rgba(31, 35, 40, 0.5);
+}
+.nt-dialog-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.nt-dialog-head h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.nt-dialog-body {
+  padding: 16px;
+  overflow-y: auto;
+  max-height: calc(100dvh - 170px);
+  display: grid;
+  gap: 12px;
+}
+.nt-dialog-foot {
+  padding: 12px 16px;
+  border-top: 1px solid var(--nt-line);
+  background: var(--nt-soft);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.nt-field {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.nt-field input[type='text'],
+.nt-field input[type='search'],
+.nt-field textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  color: var(--nt-text);
+  font: inherit;
+  font-weight: 400;
+}
+.nt-field input:focus,
+.nt-field textarea:focus {
+  outline: none;
+  border-color: var(--nt-link);
+  box-shadow: inset 0 0 0 1px var(--nt-link);
+}
+.nt-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--nt-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.nt-user-picker {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--nt-line);
+  border-radius: 6px;
+  background: var(--nt-bg);
+  padding: 4px;
+  display: grid;
+  gap: 2px;
+}
+.nt-user-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--nt-text);
+  background: transparent;
+}
+.nt-user-option:hover {
+  background: var(--nt-hover);
+}
+.nt-user-option small {
+  margin-left: auto;
+  color: var(--nt-muted);
+  font-size: 12px;
+}
+
+/* Lightbox */
+.nt-lightbox {
+  max-width: min(94vw, 1120px);
+  max-height: 92dvh;
+  padding: 12px;
+  border: 1px solid var(--nt-line);
+  border-radius: 12px;
+  background: var(--nt-bg);
+  color: var(--nt-text);
+  box-shadow: var(--nt-shadow);
+}
+.nt-lightbox img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(88dvh - 54px);
+  border-radius: 6px;
+  margin: 0 auto;
+}
+.nt-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  font-size: 13px;
+}
+
+/* Toast */
+.nt-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 9px 15px;
+  border: 1px solid var(--nt-line);
+  border-radius: 8px;
+  background: #1f2328;
+  color: #f0f6fc;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--nt-shadow);
+  max-width: calc(100vw - 32px);
+}
+:root[data-theme='dark'] .nt-toast {
+  background: #212830;
+  border-color: #3d444d;
+}
+
+/* CSP-safe layout utilities (zero inline styles) */
+.nt-muted-text { color: var(--nt-muted); }
+.nt-muted-note { font-size: 12.5px; color: var(--nt-muted); }
+.nt-row-gap-6 { display: flex; gap: 6px; align-items: center; }
+.nt-row-gap-8 { display: flex; gap: 8px; align-items: center; }
+.nt-empty-actions { margin-top: 10px; display: flex; gap: 8px; }
+.nt-min-0 { min-width: 0; }
+.nt-flex-1-min { min-width: 0; flex: 1; }
+.nt-picker-empty { margin: 12px; color: var(--nt-muted); text-align: center; }
+.nt-user-option-btn { border: 0; width: 100%; text-align: left; }
+.nt-dialog-form { display: grid; gap: 12px; }
+
+/* Responsive */
+.nt-mobile-back {
+  display: none;
+}
+@media (max-width: 980px) {
+  .nt-layout {
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 16px;
+  }
+  .nt-members-panel {
+    position: fixed;
+    top: 108px;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    box-shadow: var(--nt-shadow);
+  }
+}
+@media (max-width: 760px) {
+  .nt-layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .nt-layout.mobile-detail .nt-rail {
+    display: none;
+  }
+  .nt-layout:not(.mobile-detail) .nt-workspace {
+    display: none;
+  }
+  .nt-workspace.is-chat-box {
+    height: calc(100dvh - 190px);
+    min-height: 460px;
+  }
+  .nt-mobile-back {
+    display: inline-flex;
+  }
+  .nt-msg {
+    max-width: 94%;
+  }
+  .nt-composer-hint {
+    display: none;
+  }
+}
+
+@keyframes nt-toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+@keyframes nt-members-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nt-seg-btn,
+  .nt-tool-btn,
+  .nt-mention-opt,
+  .nt-member-row,
+  .nt-user-option,
+  .nt-sol-entry {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  .nt-toast:not([hidden]) {
+    animation: nt-toast-in 180ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+  .nt-members-panel {
+    animation: nt-members-in 180ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nt-mode-tab,
+  .nt-cat-item,
+  .nt-conv-item,
+  .nt-btn,
+  .nt-notif-row,
+  .nt-composer-box {
+    transition: none !important;
+  }
+}

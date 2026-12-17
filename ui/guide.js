@@ -1,3 +1,9 @@
+import {
+  isDialogBackdropClick,
+  markDialogOpened,
+  trackDialogBackdropPointer,
+} from './navigation.js';
+
 const topics = [
   {
     id: 'start', title: '搜索与导航', symbol: 'search', team: true,
@@ -25,9 +31,39 @@ const topics = [
     steps: [
       ['给网站或仓库提 Issue', '在顶部导航进入「Issue」，点「新建 Issue」或「给网站提 Issue」，选择目标为网站本体或具体仓库后填写标题和描述。'],
       ['跟进与讨论', '任意成员都可在 Issue 详情下发表评论；提交人、团队协作者或管理员可编辑内容、关闭或重新打开。'],
-      ['仓库双向同步', '提交到具体仓库的 Issue 会同步显示在该仓库的「问题」列表中，并可按需加入项目看板。'],
+      ['仓库双向同步', '提交到具体仓库的 Issue 会同步显示在该仓库的「问题」列表中，并可按需加入项目看板；提交人与管理员还可随时标记「待处理 / 处理中 / 已完成 / 暂不处理」进度。'],
     ],
     links: [['打开 Issue 中心', '/issues/']],
+  },
+  {
+    id: 'collab-docs', title: '协作文档与经验库', symbol: 'book', team: false,
+    intro: '面向机械组与全队各组的在线协作文档与结构化经验知识库（融合腾讯文档式富文本协作与轻流式多维参数表），全员可读写与在线协同。',
+    steps: [
+      ['按组别空间与目录树沉淀经验', '进入「协作文档」可按机械组、硬件组、电控组、算法组、宣运组及跨组通用空间浏览目录树，支持一键套用机械结构避坑、加工工艺规范、装配检查单等模板。'],
+      ['富文本协作与轻流结构化表', '既支持标题大纲、经验提示框、可交互勾选清单与 Ctrl+V 粘贴配图，也支持创建轻流式多维经验台账（在线增改字段与记录、即时筛选）。'],
+      ['多人在线状态与历史版本回滚', '顶部实时显示当前在线阅读/编辑的协作成员，每次保存自动生成版本快照，支持随时对比与一键恢复历史版本。'],
+    ],
+    links: [['打开协作文档', '/collab-docs/']],
+  },
+  {
+    id: 'dev-issues', title: '开发问题汇总', symbol: 'light-bulb', team: false,
+    intro: '按组别（机械组、硬件组、电控组、算法组、宣运组及跨组通用）沉淀研发踩坑记录、问题截图、解决方案与参考资料，全员可写可查。',
+    steps: [
+      ['分组别记录开发问题', '进入「开发问题汇总」点击「记录开发问题」，选择组别、遇到时间、问题类型、问题概括与详细现象，并上传或 Ctrl+V 直接粘贴问题截图。'],
+      ['跟踪解决状态与怎么解决的', '记录时可选「未解决」求助或「已解决」归档解决方案；队友可在详情页评论补充排查思路与截图，记录人或组长可一键「采纳为解决方案」。'],
+      ['参考资料与台账导出', '每条记录可维护多条参考资料链接或手册章节，支持切换「图文卡片」与「台账总表」视图，并可按当前组别筛选一键导出 CSV 汇总表。'],
+    ],
+    links: [['打开开发问题汇总', '/dev-issues/']],
+  },
+  {
+    id: 'tasks', title: '任务', symbol: 'tasklist', team: false,
+    intro: '按个人与组别统筹团队任务与飞书立项，支持组员提任务给组长审、组长下任务、管理员越权调度，并提供列表、日历与甘特图三种视图。',
+    steps: [
+      ['提任务、下任务与飞书立项同步', '组员可向自己所属组的组长「提任务」，经组长审核通过后正式生效；组长可直接向本组组员「下任务」；管理员与组长支持一键同步飞书立项。'],
+      ['人员、内容、优先级与起止周期', '每项任务明确单人或多人执行、任务事项说明、四档优先级以及开始日期与截止时间（DDL）；组长与管理员可随时更改人员、内容、优先级和时间。'],
+      ['列表 / 日历 / 甘特图三视图', '任务表支持切换「个人任务表」与「组别任务表」，未完成与已完成分开收录，并可一键切换列表（List）、日历与甘特图显示。'],
+    ],
+    links: [['打开任务', '/tasks/']],
   },
   {
     id: 'pulls', title: '合并请求', symbol: 'git-pull-request', team: true,
@@ -187,9 +223,10 @@ export function mountGuide(searches, getUser, icon) {
     nav.innerHTML = available.map(topic => `<button type="button" data-topic="${topic.id}">${icon(topic.symbol)}${topic.title}</button>`).join('');
     select.innerHTML = available.map(topic => `<option value="${topic.id}">${topic.title}</option>`).join('');
     showTopic(available.find(topic => topic.id === currentTopic()) || available[0]);
-    dialog.showModal();
+    markDialogOpened(dialog);
     nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
+  trackDialogBackdropPointer(dialog);
   for (const search of searches) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -208,10 +245,7 @@ export function mountGuide(searches, getUser, icon) {
   });
   select.addEventListener('change', () => showTopic(available.find(topic => topic.id === select.value)));
   dialog.addEventListener('click', event => {
-    if (event.target.closest('[data-guide-close], a')) dialog.close();
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    if (event.target.closest('[data-guide-close], a') || isDialogBackdropClick(dialog, event)) dialog.close();
   });
   // 保留 Esc 的原生关闭行为，让页面的搜索和相册快捷键只在指引外生效。
   dialog.addEventListener('keydown', event => event.stopPropagation());

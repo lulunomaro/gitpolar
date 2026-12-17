@@ -2,7 +2,12 @@
   color-scheme: light;
   background: #fff;
   color: #1f2329;
-  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+  font: 16px/1.5 "Mona Sans VF", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  background: #0d1117;
+  color: #f0f6fc;
 }
 
 * { box-sizing: border-box; }
@@ -82,6 +87,40 @@ body { margin: 0; }
 }
 
 @media (max-width: 600px) {
-  .login-card { padding: 0; border: 0; box-shadow: none; }
+  .login-card { padding: 0; border: 0; box-shadow: none; background: transparent; }
   #login { min-height: 44px; }
+}
+
+:root[data-theme='dark'] .login-card {
+  border-color: #3d444d;
+  background: #151b23;
+  box-shadow: 0 8px 28px rgb(1 4 9 / 45%);
+}
+:root[data-theme='dark'] #scan p { color: #9198a1; }
+:root[data-theme='dark'] #qr { background: #fff; padding: 8px; border-radius: 8px; }
+:root[data-theme='dark'] .scan-actions button { color: #4493f8; }
+:root[data-theme='dark'] #error,
+:root[data-theme='dark'] noscript p { color: var(--danger, #f85149); }
+@media (min-width: 1025px) {
+  :root[data-theme='dark'][data-preset='workspace'] .login-page::after {
+    background:
+      url("/login/feishu-illustration.webp") center / 420px auto no-repeat,
+      radial-gradient(ellipse 100% 48% at 0% 22%, #1b2842, transparent 85%),
+      linear-gradient(162deg, #101622, #151b28 38%, #0d1117 72%, #111622);
+  }
+}
+
+@keyframes login-reveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #login,
+  .scan-actions button {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  }
+  #scan:not([hidden]),
+  #error:not([hidden]) {
+    animation: login-reveal 180ms cubic-bezier(.22, 1, .36, 1) both;
+  }
 }

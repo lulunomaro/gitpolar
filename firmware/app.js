@@ -112,7 +112,7 @@ async function drawOverview(id) {
   const ioc=paths.find(p=>p.endsWith('.ioc')),project=paths.find(p=>p.endsWith('.uvprojx'));
   if(ioc)active.push(['外设与引脚','查看 STM32CubeMX 为此工程保存的外设和引脚配置。',ioc,'sliders']);
   if(project)active.push(['Keil 工程','查看编译目标、源文件分组与工具链配置。',project,'project']);
-  $('features').innerHTML=active.map(([name,description,path,symbol])=>`<button type="button" class="fw-feature" data-open="${escape(path)}">${icon(symbol)}<span><strong>${escape(name)}</strong><small>${escape(description)}</small></span>${icon('chevron-right')}</button>`).join('')||'<p class="fw-empty">打开「源码」浏览当前板卡文件。</p>';
+  $('features').innerHTML=active.map(([name,,path,symbol])=>`<button type="button" class="fw-feature" data-open="${escape(path)}">${icon(symbol)}<span><strong>${escape(name)}</strong></span>${icon('chevron-right')}</button>`).join('')||'<p class="fw-empty">暂无功能项</p>';
   const param='application/robot_param.h';
   const [hardware,mdk,setup]=await Promise.all([ioc?read(ioc):null,project?read(project):null,paths.includes(param)?read(param):null]);
   if(id!==selection)return;
@@ -166,7 +166,7 @@ async function openFile(path) {
     editorReady??=import('/firmware/editor.js').then(m=>m.sourceEditor($('editor'),syncEditor,()=>{if(!$('save').disabled)$('commit-form').requestSubmit();})).catch(err=>{editorReady=null;throw err;});
     const view=await editorReady;if(id!==opened)return;
     editor=view;editor.load(path,data.text,!writable());state.text=editor.value();isText=true;
-    $('file-note').textContent=writable()?'':'当前版本只读。选择有写权限分支的最新版本即可提交。';
+    $('file-note').textContent=writable()?'':'只读';
     syncEditor();
   } catch(error){if(id===opened){$('file-note').textContent=error.message;notice(error.message,true);}}
 }
@@ -192,7 +192,7 @@ async function restoreDesktop(job) {
   if(!now.canEdit||job.source.ref!==now.ref||job.source.oid!==now.oid||job.source.family!==now.family||job.path!==now.path)
     {notice('请先在源码页打开该任务对应分支、版本和文件，再载入 VS Code 修改。');return;}
   if(dirty() && !confirm('用 VS Code 返回的内容替换当前编辑器中的修改？'))return;
-  editor.replace(job.result.text);showTab('code');notice('已载入 VS Code 修改，填写提交说明后即可保存到 NAS。');syncEditor();
+  editor.replace(job.result.text);showTab('code');notice('已载入 VS Code 修改');syncEditor();
 }
 addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
 (async()=>{

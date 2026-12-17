@@ -2,9 +2,15 @@ import { db, repository, now } from './store.mjs';
 import { fail } from './auth.mjs';
 import { git, branches, repoPath, ZERO, canWriteRepository } from './git.mjs';
 import { copyLfs, rootId } from './forks.mjs';
-import { field, thread, post, nextNumber, transaction, deliver } from './collab-store.mjs';
+import { canManage, field, thread, post, nextNumber, transaction, deliver } from './collab-store.mjs';
 import { snapshot as fileSnapshot } from './snapshot.mjs';
 import { externalIntegration, checkResolutionCoverage, isAncestor } from './pull-integration.mjs';
+import { getUserDisplayName, notifyRepoChange } from './notifications.mjs';
+import {
+  formatAutoApprovalNote,
+  registerAutoApprovalHandler,
+  resolveCodePullAutoApprover,
+} from './auto-approval.mjs';
 
 const selectPull = `SELECT p.*,s.name AS source,r.name AS repo,u.username AS author,p.created_at AS createdAt,p.updated_at AS updatedAt FROM code_pulls p JOIN repos s ON s.id=p.source_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=p.author_id`;
 const byNumber = (repo, number) =>
@@ -78,11 +84,34 @@ export async function createPull(repo, user, v) {
       'INSERT INTO code_pulls(repo_id,number,source_id,base,head,author_id,title,body,base_oid,head_oid,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
     ).run(repo.id, n, source.id, v.base, v.head, user.id, title, text, baseOid, headOid, stamp, stamp);
     deliver(repo, 'pulls', n, title, user, [], text);
+    notifyRepoChange({
+      repo,
+      actor: user,
+      eventType: 'repo_pr_opened',
+      title: `仓库「${repo.name}」收到合并请求 #${n}：${title}`,
+      body: `${getUserDisplayName(user)} 请求将 ${source.name}:${v.head} 合并到 ${v.base}${text ? ' · ' + text : ''}`,
+      linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/pulls/${n}`,
+      mentionText: text,
+      meta: { number: n, source: source.name, base: v.base, head: v.head },
+    });
     return {number:n, created:true};
   });
   if (!created) return byNumber(repo, number);
   await pinTips(repo, number, tips);
   await git(repo.name, ['update-ref', prefix(number) + 'opened-base', baseOid, ZERO]);
+  const createdPr = byNumber(repo, number);
+  const autoApprover = resolveCodePullAutoApprover({ repo, authorId: user.id });
+  if (autoApprover?.user?.id && autoApprover.user.id !== user.id) {
+    try {
+      const autoNote = formatAutoApprovalNote(autoApprover.note, '已按个人自动审批规则评审通过');
+      await actOnPull(repo, autoApprover.user, number, 'approve', {
+        headOid: createdPr.head_oid,
+        body: autoNote,
+      });
+    } catch {
+      // 自动评审失败时不阻断合并请求创建。
+    }
+  }
   return byNumber(repo, number);
 }
 const prefix = (n) => 'refs/gitpolar/pulls/' + n + '/';
@@ -338,6 +367,62 @@ export async function actOnPull(repo, user, n, action, v) {
     post(repo, 'pulls', n, user, action, text, pr.head_oid, path, line);
     db.prepare('UPDATE code_pulls SET updated_at=? WHERE id=?').run(now(), pr.id);
     deliver(repo, 'pulls', n, pr.title, user, [pr.author_id], text);
+    const prActionTitle = {
+      approve: `仓库「${repo.name}」PR #${n} 评审通过：${pr.title}`,
+      changes: `仓库「${repo.name}」PR #${n} 要求修改：${pr.title}`,
+      merge: `仓库「${repo.name}」PR #${n} 已合并：${pr.title}`,
+      resolve: `仓库「${repo.name}」PR #${n} 已解决冲突并合并：${pr.title}`,
+      close: `仓库「${repo.name}」PR #${n} 已关闭：${pr.title}`,
+      reopen: `仓库「${repo.name}」PR #${n} 已重新打开：${pr.title}`,
+      comment: `仓库「${repo.name}」PR #${n} 有新评论：${pr.title}`,
+    }[action] || `仓库「${repo.name}」PR #${n} 有更新：${pr.title}`;
+    notifyRepoChange({
+      repo,
+      actor: user,
+      eventType: `repo_pr_${action}`,
+      title: prActionTitle,
+      body: text ? `${getUserDisplayName(user)}：${text}` : `${getUserDisplayName(user)} 处理了合并请求 #${n}`,
+      linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/pulls/${n}`,
+      extraRecipients: [pr.author_id],
+      mentionText: text,
+      meta: { number: n, action },
+    });
     return byNumber(repo, n);
   });
 }
+
+registerAutoApprovalHandler('code_pull_review', {
+  applyPending: async (approver, scopeId, customNote) => {
+    const repo = db.prepare("SELECT * FROM repos WHERE id=? AND status='ready' AND kind<>'album'").get(scopeId);
+    if (!repo || !canManage(repo, approver) || approver.role === 'reader') {
+      return { approvedCount: 0, skippedCount: 0 };
+    }
+    const requireReview = Boolean(db.prepare('SELECT require_review FROM repo_rules WHERE repo_id=?').get(repo.id)?.require_review);
+    if (!requireReview) return { approvedCount: 0, skippedCount: 0 };
+
+    const openPulls = db.prepare("SELECT number, author_id FROM code_pulls WHERE repo_id=? AND state='open' ORDER BY number ASC").all(repo.id);
+    const autoNote = formatAutoApprovalNote(customNote, '已按个人自动审批规则评审通过');
+    let approvedCount = 0;
+    let skippedCount = 0;
+    for (const row of openPulls) {
+      if (row.author_id === approver.id) continue;
+      try {
+        const snap = await withPull(repo, row.number, () => snapshot(repo, row.number));
+        if (snap.state !== 'open' || !snap.branchesPresent) {
+          skippedCount++;
+          continue;
+        }
+        const reviews = reviewStatus(repo, snap);
+        if (reviews.approved || reviews.changes) continue;
+        await actOnPull(repo, approver, row.number, 'approve', {
+          headOid: snap.head_oid,
+          body: autoNote,
+        });
+        approvedCount++;
+      } catch {
+        skippedCount++;
+      }
+    }
+    return { approvedCount, skippedCount };
+  },
+});

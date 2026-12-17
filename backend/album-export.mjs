@@ -6,7 +6,7 @@ import { loadAlbum } from './album.mjs';
 import { unmarked } from './album-curation.mjs';
 import { commitInfo, fileContent } from './git.mjs';
 import { objectPath } from './lfs.mjs';
-import { fail } from './auth.mjs';
+import { encodeContentFilename, fail } from './auth.mjs';
 
 // Serpent's external-library reader accepts Eagle metadata.json + images/<id>.info/.
 function portable(value) {
@@ -37,6 +37,7 @@ export async function exportSerpentActivity(repo, ref, albumId, res) {
   let active;
   const abort = () => { active?.destroy(); zip.outputStream.destroy(); };
   res.once('close',abort);
+  zip.outputStream.on('error',() => {});
   zip.on('error',error => zip.outputStream.destroy(error));
   const addJson = (fileName,value) => zip.addBuffer(Buffer.from(JSON.stringify(value)),`${library}/${fileName}`,options);
   try {
@@ -60,7 +61,7 @@ export async function exportSerpentActivity(repo, ref, albumId, res) {
       });
     }
     res.setHeader('Content-Type','application/zip');
-    res.setHeader('Content-Disposition',`attachment; filename="serpent-${album.id}.library.zip"; filename*=UTF-8''${encodeURIComponent(library+'.zip')}`);
+    res.setHeader('Content-Disposition',`attachment; filename="serpent-${album.id}.library.zip"; filename*=UTF-8''${encodeContentFilename(library+'.zip')}`);
     res.setHeader('Cache-Control','private, no-store');
     res.setHeader('X-Gitpolar-Commit',oid);
     zip.end(size => { if (size >= 0) res.setHeader('Content-Length',size); });

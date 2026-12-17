@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { db, getAccountAccess, now } from './store.mjs';
 import { fail } from './auth.mjs';
+import { transferNotificationsOnClaim } from './notifications.mjs';
+import { transferDevIssuesOnClaim } from './dev-issues.mjs';
+import { transferSiteIssuesOnClaim } from './site-issues.mjs';
+import { transferCollabDocsOnClaim } from './collab-docs.mjs';
 
 const directoryRow = (tenant, union) => db.prepare(`SELECT d.user_id,d.pending,w.open_id
   FROM feishu_directory_members d JOIN personal_workspaces w ON w.user_id=d.user_id AND w.tenant_key=d.tenant_key
@@ -36,6 +40,78 @@ export function claimDirectorySubject(tenant, union, openId) {
   db.prepare('DELETE FROM pc_chiefs WHERE user_id=?').run(reserved);
   db.prepare('INSERT OR IGNORE INTO pc_cainiao_managers(user_id,created_at) SELECT ?,created_at FROM pc_cainiao_managers WHERE user_id=?').run(target,reserved);
   db.prepare('DELETE FROM pc_cainiao_managers WHERE user_id=?').run(reserved);
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pc_feishu_notifications'").get()) {
+    const conflicts = db.prepare(`
+      SELECT r.id AS reservedRowId, r.submit_event_id AS eventId, r.recipient_roles AS reservedRoles,
+             r.status AS reservedStatus, r.app_id AS reservedAppId,
+             r.receive_id_type AS reservedIdType, r.receive_id AS reservedReceiveId,
+             r.feishu_message_id AS reservedMsgId, r.sent_at AS reservedSentAt,
+             t.id AS targetRowId, t.recipient_roles AS targetRoles, t.status AS targetStatus
+      FROM pc_feishu_notifications r
+      JOIN pc_feishu_notifications t
+        ON t.submit_event_id = r.submit_event_id AND t.recipient_user_id = ?
+      WHERE r.recipient_user_id = ?
+    `).all(target, reserved);
+    for (const c of conflicts) {
+      const mergedRoles = [...new Set([...String(c.targetRoles || '').split(','), ...String(c.reservedRoles || '').split(',')].filter(Boolean))].join(',');
+      if (c.reservedStatus === 'sent' && c.targetStatus !== 'sent') {
+        db.prepare(`
+          UPDATE pc_feishu_notifications
+          SET recipient_roles = ?, status = 'sent', app_id = ?, receive_id_type = ?,
+              receive_id = ?, feishu_message_id = ?, last_error = NULL, sent_at = ?,
+              lease_token = NULL, lease_until = 0
+          WHERE id = ?
+        `).run(mergedRoles, c.reservedAppId, c.reservedIdType, c.reservedReceiveId, c.reservedMsgId, c.reservedSentAt, c.targetRowId);
+      } else {
+        db.prepare('UPDATE pc_feishu_notifications SET recipient_roles = ? WHERE id = ?').run(mergedRoles, c.targetRowId);
+      }
+      db.prepare('DELETE FROM pc_feishu_notifications WHERE id = ?').run(c.reservedRowId);
+    }
+    db.prepare(`
+      UPDATE pc_feishu_notifications
+      SET recipient_user_id = ?,
+          status = CASE WHEN status = 'sending' THEN 'pending' ELSE status END,
+          lease_token = NULL,
+          lease_until = 0
+      WHERE recipient_user_id = ?
+    `).run(target, reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='homework_feishu_notifications'").get()) {
+    const hwConflicts = db.prepare(`
+      SELECT r.id AS reservedRowId, r.status AS reservedStatus, r.app_id AS reservedAppId,
+             r.receive_id_type AS reservedIdType, r.receive_id AS reservedReceiveId,
+             r.feishu_message_id AS reservedMsgId, r.sent_at AS reservedSentAt,
+             t.id AS targetRowId, t.status AS targetStatus
+      FROM homework_feishu_notifications r
+      JOIN homework_feishu_notifications t
+        ON t.batch_id = r.batch_id AND t.recipient_user_id = ?
+      WHERE r.recipient_user_id = ?
+    `).all(target, reserved);
+    for (const c of hwConflicts) {
+      if (c.reservedStatus === 'sent' && c.targetStatus !== 'sent') {
+        db.prepare(`
+          UPDATE homework_feishu_notifications
+          SET status = 'sent', app_id = ?, receive_id_type = ?,
+              receive_id = ?, feishu_message_id = ?, last_error = NULL, sent_at = ?,
+              lease_token = NULL, lease_until = 0
+          WHERE id = ?
+        `).run(c.reservedAppId, c.reservedIdType, c.reservedReceiveId, c.reservedMsgId, c.reservedSentAt, c.targetRowId);
+      }
+      db.prepare('DELETE FROM homework_feishu_notifications WHERE id = ?').run(c.reservedRowId);
+    }
+    db.prepare(`
+      UPDATE homework_feishu_notifications
+      SET recipient_user_id = ?,
+          status = CASE WHEN status = 'sending' THEN 'pending' ELSE status END,
+          lease_token = NULL,
+          lease_until = 0
+      WHERE recipient_user_id = ?
+    `).run(target, reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='homework_targets'").get()) {
+    db.prepare('INSERT OR IGNORE INTO homework_targets(homework_id,user_id,created_at) SELECT homework_id,?,created_at FROM homework_targets WHERE user_id=?').run(target, reserved);
+    db.prepare('DELETE FROM homework_targets WHERE user_id=?').run(reserved);
+  }
   db.prepare('UPDATE pc_routing SET chief_user_id=? WHERE chief_user_id=?').run(target,reserved);
   db.prepare('UPDATE site_permission_setup SET user_id=? WHERE user_id=?').run(target,reserved);
   if (db.prepare('SELECT 1 FROM site_super_admins WHERE user_id=?').get(reserved)) {
@@ -45,6 +121,95 @@ export function claimDirectorySubject(tenant, union, openId) {
   }
   db.prepare(`UPDATE users SET club_office=(SELECT club_office FROM users WHERE id=?)
     WHERE id=? AND club_office=''`).run(reserved,target);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_team_members'").get()) {
+    db.prepare('INSERT OR IGNORE INTO task_team_members(team_id,user_id,created_at) SELECT team_id,?,created_at FROM task_team_members WHERE user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM task_team_members WHERE user_id=?').run(reserved);
+  }
+  for (const tbl of ['org_team_leaders', 'org_team_members', 'org_team_exclusions', 'pc_team_approvers', 'task_team_leaders']) {
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(tbl)) {
+      db.prepare(`INSERT OR IGNORE INTO ${tbl}(team_id,user_id,created_at) SELECT team_id,?,created_at FROM ${tbl} WHERE user_id=?`).run(target,reserved);
+      db.prepare(`DELETE FROM ${tbl} WHERE user_id=?`).run(reserved);
+    }
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='org_team_exclusions'").get()) {
+    db.prepare(`
+      DELETE FROM org_team_exclusions
+      WHERE user_id = ?
+        AND (
+          EXISTS (SELECT 1 FROM org_team_members m WHERE m.team_id = org_team_exclusions.team_id AND m.user_id = ?)
+          OR EXISTS (SELECT 1 FROM org_team_leaders l WHERE l.team_id = org_team_exclusions.team_id AND l.user_id = ?)
+        )
+    `).run(target, target, target);
+  }
+  for (const tbl of ['org_buyers', 'org_cnc_managers', 'org_project_managers', 'pc_chief_approvers', 'pc_cnc_approvers']) {
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(tbl)) {
+      db.prepare(`INSERT OR IGNORE INTO ${tbl}(user_id,created_at) SELECT ?,created_at FROM ${tbl} WHERE user_id=?`).run(target,reserved);
+      db.prepare(`DELETE FROM ${tbl} WHERE user_id=?`).run(reserved);
+    }
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tasks'").get()) {
+    db.prepare('UPDATE tasks SET creator_id=? WHERE creator_id=?').run(target,reserved);
+    db.prepare('UPDATE tasks SET target_leader_id=? WHERE target_leader_id=?').run(target,reserved);
+    db.prepare('UPDATE tasks SET reviewed_by=? WHERE reviewed_by=?').run(target,reserved);
+    db.prepare('UPDATE tasks SET completed_by=? WHERE completed_by=?').run(target,reserved);
+    const affectedTaskIds = db.prepare('SELECT task_id FROM task_assignees WHERE user_id=?').all(reserved).map(r => r.task_id);
+    db.prepare(`
+      UPDATE task_assignees
+      SET completed_at = COALESCE(completed_at, (SELECT r.completed_at FROM task_assignees r WHERE r.task_id=task_assignees.task_id AND r.user_id=?))
+      WHERE user_id=? AND EXISTS (SELECT 1 FROM task_assignees r WHERE r.task_id=task_assignees.task_id AND r.user_id=?)
+    `).run(reserved,target,reserved);
+    db.prepare('DELETE FROM task_assignees WHERE user_id=? AND EXISTS (SELECT 1 FROM task_assignees t WHERE t.task_id=task_assignees.task_id AND t.user_id=?)').run(reserved,target);
+    db.prepare('UPDATE task_assignees SET user_id=? WHERE user_id=?').run(target,reserved);
+    for (const tid of affectedTaskIds) {
+      const pending = db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? AND completed_at IS NULL LIMIT 1').get(tid);
+      if (!pending) {
+        const at = now();
+        db.prepare("UPDATE tasks SET status='completed', completed_by=COALESCE(completed_by, ?), completed_at=COALESCE(completed_at, ?), updated_at=? WHERE id=? AND status='open'")
+          .run(target,at,at,tid);
+      }
+    }
+    db.prepare('UPDATE task_events SET actor_id=? WHERE actor_id=?').run(target,reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_feishu_sync_settings'").get()) {
+    db.prepare('UPDATE task_feishu_sync_settings SET updated_by=? WHERE updated_by=?').run(target,reserved);
+  }
+  transferNotificationsOnClaim(reserved, target);
+  transferDevIssuesOnClaim(reserved, target);
+  transferSiteIssuesOnClaim(reserved, target);
+  transferCollabDocsOnClaim(reserved, target);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='issue_assignees'").get()) {
+    db.prepare('INSERT OR IGNORE INTO issue_assignees(issue_id,user_id) SELECT issue_id,? FROM issue_assignees WHERE user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM issue_assignees WHERE user_id=?').run(reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='collab_inbox'").get()) {
+    db.prepare(`INSERT OR IGNORE INTO collab_inbox(user_id,repo_id,kind,number,title,reason,unread,updated_at)
+      SELECT ?,repo_id,kind,number,title,reason,unread,updated_at FROM collab_inbox WHERE user_id=?`).run(target,reserved);
+    db.prepare('DELETE FROM collab_inbox WHERE user_id=?').run(reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='inbox_settings'").get()) {
+    db.prepare('INSERT OR IGNORE INTO inbox_settings(user_id,watching,participating) SELECT ?,watching,participating FROM inbox_settings WHERE user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM inbox_settings WHERE user_id=?').run(reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='preferences'").get()) {
+    db.prepare('INSERT OR IGNORE INTO preferences(user_id,repo_id,kind) SELECT ?,repo_id,kind FROM preferences WHERE user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM preferences WHERE user_id=?').run(reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='exam_grading_assignments'").get()) {
+    db.prepare('UPDATE exam_grading_assignments SET assignee_id=? WHERE assignee_id=?').run(target,reserved);
+    db.prepare('UPDATE exam_grading_assignments SET assigned_by=? WHERE assigned_by=?').run(target,reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='homework_grading_assignments'").get()) {
+    db.prepare('UPDATE homework_grading_assignments SET assignee_id=? WHERE assignee_id=?').run(target,reserved);
+    db.prepare('UPDATE homework_grading_assignments SET assigned_by=? WHERE assigned_by=?').run(target,reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pc_feishu_notifications'").get()) {
+    db.prepare('UPDATE OR IGNORE pc_feishu_notifications SET recipient_user_id=? WHERE recipient_user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM pc_feishu_notifications WHERE recipient_user_id=?').run(reserved);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='homework_feishu_notifications'").get()) {
+    db.prepare('UPDATE OR IGNORE homework_feishu_notifications SET recipient_user_id=? WHERE recipient_user_id=?').run(target,reserved);
+    db.prepare('DELETE FROM homework_feishu_notifications WHERE recipient_user_id=?').run(reserved);
+  }
   db.prepare('DELETE FROM pc_assignments WHERE user_id=?').run(reserved);
   db.prepare('UPDATE feishu_directory_members SET user_id=?,pending=0 WHERE user_id=?').run(target,reserved);
   db.prepare('DELETE FROM personal_workspaces WHERE user_id=?').run(reserved);

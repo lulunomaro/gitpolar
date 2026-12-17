@@ -3,6 +3,8 @@ import { itemCategory } from './procurement-categories.mjs';
 import { activeLine, itemReturnFields, itemReturnJoin, quoteFields, quoteJoin } from './procurement-quotes.mjs';
 import { fail } from './auth.mjs';
 import { db, ensureColumn, getUser, now } from './store.mjs';
+import { isProjectManagerDuty } from './org-duties.mjs';
+import { createNotification } from './notifications.mjs';
 import {
   callCainiaoMcpTool,
   launchInteractiveLoginIfAvailable,
@@ -119,14 +121,14 @@ db.exec(`
   UPDATE pc_parcels SET trusted_match = 1
   WHERE trusted_match = 0 AND (
     mcp_package_id IS NOT NULL
-    OR created_by IN (SELECT user_id FROM pc_chiefs)
+    OR created_by IN (SELECT user_id FROM pc_effective_chiefs)
     OR created_by IN (SELECT user_id FROM pc_cainiao_managers)
     OR created_by IN (SELECT id FROM users WHERE role = 'admin')
   )
 `);
 
 export function isAdminUser(user) {
-  return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
+  return Boolean(user && (isProjectManagerDuty(user) || user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
 }
 
 function cleanText(value, label, limit, required = false) {
@@ -389,7 +391,7 @@ export function reconcileSyncedPackages() {
     const candidateReqs = db.prepare(`
       SELECT id, title, state, order_reference, tracking_number, supplier, applicant_id, created_at
       FROM pc_requests
-      WHERE trashed_at IS NULL AND state IN ('ordered', 'received', 'approved', 'submitted')
+      WHERE trashed_at IS NULL AND request_kind <> 'cnc' AND state IN ('ordered', 'received', 'approved', 'submitted')
       ORDER BY
         CASE state WHEN 'ordered' THEN 0 WHEN 'received' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END ASC,
         created_at DESC,
@@ -443,6 +445,34 @@ export function reconcileSyncedPackages() {
 
       const at = now();
 
+      const notifyParcelProgress = (requestId, parcelId, nextStage, pkgObj, { fallbackCarrier = '', fallbackTracking = '', gotNewPickup = false, stageAdvanced = false } = {}) => {
+        if (!stageAdvanced && !gotNewPickup) return;
+        const parentReq = reqById.get(requestId);
+        if (!parentReq?.applicant_id) return;
+        const stageLabel = logisticsStageLabels[nextStage] || nextStage;
+        const details = [
+          pkgObj.carrier || fallbackCarrier,
+          pkgObj.tracking_number || fallbackTracking,
+          pkgObj.pickup_station ? `驿站：${pkgObj.pickup_station}` : '',
+          pkgObj.pickup_code ? `取件码：${pkgObj.pickup_code}` : '',
+          pkgObj.last_event || '',
+        ].filter(Boolean).join(' · ');
+        createNotification({
+          recipients: [parentReq.applicant_id],
+          category: 'procurement_progress',
+          eventType: gotNewPickup ? 'procurement_parcel_pickup' : 'procurement_parcel_stage',
+          title: gotNewPickup
+            ? `你的采购件已到站出取件码 · ${parentReq.title}`
+            : `你的采购件物流更新（${stageLabel}）· ${parentReq.title}`,
+          body: details || `包裹状态已更新为「${stageLabel}」`,
+          linkUrl: `/procurement/#request/${encodeURIComponent(parentReq.id)}`,
+          actor: null,
+          excludeActor: false,
+          meta: { requestId: parentReq.id, parcelId, stage: nextStage },
+          at,
+        });
+      };
+
       for (const pkg of packages) {
         const currentParcels = db.prepare(`
           SELECT * FROM pc_parcels WHERE request_id IN (${reqPlaceholders}) ORDER BY created_at, rowid
@@ -473,6 +503,11 @@ export function reconcileSyncedPackages() {
                 pkg.pickup_code, pkg.pickup_station, pkg.last_event, pkg.events_json,
                 pkg.owner_id, at, at
               );
+              notifyParcelProgress(r.id, newId, pkg.stage, pkg, {
+                fallbackTracking: r.tracking_number,
+                gotNewPickup: Boolean(pkg.pickup_code),
+                stageAdvanced: ['shipped', 'in_transit', 'arrived'].includes(pkg.stage),
+              });
               matchedParcels++;
             }
             if (matchingReqs.length) continue;
@@ -501,6 +536,10 @@ export function reconcileSyncedPackages() {
                 pkg.pickup_code, pkg.pickup_station, pkg.last_event, pkg.events_json,
                 pkg.owner_id, at, at
               );
+              notifyParcelProgress(targetReqId, newId, pkg.stage, pkg, {
+                gotNewPickup: Boolean(pkg.pickup_code),
+                stageAdvanced: ['shipped', 'in_transit', 'arrived'].includes(pkg.stage),
+              });
               matchedParcels++;
               continue;
             } else {
@@ -522,6 +561,11 @@ export function reconcileSyncedPackages() {
                 pkg.pickup_code, pkg.pickup_station, pkg.last_event, pkg.events_json,
                 pkg.owner_id, at, at
               );
+              notifyParcelProgress(r.id, newId, pkg.stage, pkg, {
+                fallbackTracking: r.tracking_number,
+                gotNewPickup: Boolean(pkg.pickup_code),
+                stageAdvanced: ['shipped', 'in_transit', 'arrived'].includes(pkg.stage),
+              });
               matchedParcels++;
             }
             if (orderReqs.length) continue;
@@ -577,6 +621,10 @@ export function reconcileSyncedPackages() {
                 if (matchedItemSet.size > 0 && matchedItemSet.size < allReqItems.length) {
                   for (const itemId of matchedItemSet) insertParcelItemStmt.run(newId, itemId);
                 }
+                notifyParcelProgress(targetReq.id, newId, pkg.stage, pkg, {
+                  gotNewPickup: Boolean(pkg.pickup_code),
+                  stageAdvanced: ['shipped', 'in_transit', 'arrived'].includes(pkg.stage),
+                });
                 matchedParcels++;
                 continue;
               }
@@ -636,6 +684,14 @@ export function reconcileSyncedPackages() {
             nextEventsJson,
             at, p.id
           );
+          const stageAdvanced = nextStage !== p.stage && ['shipped', 'in_transit', 'arrived'].includes(nextStage);
+          const gotNewPickup = Boolean(pkg.pickup_code && pkg.pickup_code !== p.pickup_code);
+          notifyParcelProgress(p.request_id, p.id, nextStage, pkg, {
+            fallbackCarrier: p.carrier,
+            fallbackTracking: p.tracking_number,
+            gotNewPickup,
+            stageAdvanced,
+          });
           matchedParcels++;
         }
       }
@@ -704,20 +760,29 @@ export function syncRequestOrderParcel(requestId, actorId, { orderReference = ''
   }
 }
 
+const SQL_IN_CHUNK = 500;
+
 function loadParcelsForRequests(requestIds) {
   if (!requestIds.length) return new Map();
-  const placeholders = requestIds.map(() => '?').join(',');
-  const rows = db.prepare(`SELECT id, request_id AS requestId, mcp_package_id AS mcpPackageId,
-    order_reference AS orderReference, tracking_number AS trackingNumber, carrier, supplier, title,
-    stage, pickup_code AS pickupCode, pickup_station AS pickupStation, last_event AS lastEvent,
-    events_json AS eventsJson, created_at AS createdAt, updated_at AS updatedAt
-    FROM pc_parcels WHERE request_id IN (${placeholders}) ORDER BY created_at, rowid`).all(...requestIds);
+  const rows = [];
+  for (let start = 0; start < requestIds.length; start += SQL_IN_CHUNK) {
+    const chunk = requestIds.slice(start, start + SQL_IN_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    for (const r of db.prepare(`SELECT id, request_id AS requestId, mcp_package_id AS mcpPackageId,
+      order_reference AS orderReference, tracking_number AS trackingNumber, carrier, supplier, title,
+      stage, pickup_code AS pickupCode, pickup_station AS pickupStation, last_event AS lastEvent,
+      events_json AS eventsJson, created_at AS createdAt, updated_at AS updatedAt
+      FROM pc_parcels WHERE request_id IN (${placeholders}) ORDER BY created_at, rowid`).all(...chunk)) {
+      rows.push(r);
+    }
+  }
 
   const parcelIds = rows.map(r => r.id);
   const itemLinks = new Map();
-  if (parcelIds.length) {
-    const pHolders = parcelIds.map(() => '?').join(',');
-    for (const link of db.prepare(`SELECT parcel_id AS parcelId, item_id AS itemId FROM pc_parcel_items WHERE parcel_id IN (${pHolders}) ORDER BY rowid`).all(...parcelIds)) {
+  for (let start = 0; start < parcelIds.length; start += SQL_IN_CHUNK) {
+    const chunk = parcelIds.slice(start, start + SQL_IN_CHUNK);
+    const pHolders = chunk.map(() => '?').join(',');
+    for (const link of db.prepare(`SELECT parcel_id AS parcelId, item_id AS itemId FROM pc_parcel_items WHERE parcel_id IN (${pHolders}) ORDER BY rowid`).all(...chunk)) {
       if (!itemLinks.has(link.parcelId)) itemLinks.set(link.parcelId, []);
       itemLinks.get(link.parcelId).push(link.itemId);
     }
@@ -753,11 +818,14 @@ function loadActiveAndStockedItemsForRequests(requestIds) {
   const activeByReq = new Map(requestIds.map(id => [id, []]));
   const stockedByReq = new Map(requestIds.map(id => [id, new Set()]));
   if (!requestIds.length) return { activeByReq, stockedByReq };
-  const placeholders = requestIds.map(() => '?').join(',');
-  const activeRows = db.prepare(`SELECT i.id, i.request_id AS requestId FROM pc_items i WHERE i.request_id IN (${placeholders}) AND ${activeLine} ORDER BY i.ordinal`).all(...requestIds);
-  for (const r of activeRows) activeByReq.get(r.requestId)?.push(r.id);
-  const stockedRows = db.prepare(`SELECT s.item_id AS itemId, s.request_id AS requestId FROM pc_stock_receipts s WHERE s.request_id IN (${placeholders})`).all(...requestIds);
-  for (const s of stockedRows) stockedByReq.get(s.requestId)?.add(s.itemId);
+  for (let start = 0; start < requestIds.length; start += SQL_IN_CHUNK) {
+    const chunk = requestIds.slice(start, start + SQL_IN_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const activeRows = db.prepare(`SELECT i.id, i.request_id AS requestId FROM pc_items i WHERE i.request_id IN (${placeholders}) AND ${activeLine} ORDER BY i.ordinal`).all(...chunk);
+    for (const r of activeRows) activeByReq.get(r.requestId)?.push(r.id);
+    const stockedRows = db.prepare(`SELECT s.item_id AS itemId, s.request_id AS requestId FROM pc_stock_receipts s WHERE s.request_id IN (${placeholders})`).all(...chunk);
+    for (const s of stockedRows) stockedByReq.get(s.requestId)?.add(s.itemId);
+  }
   return { activeByReq, stockedByReq };
 }
 
@@ -918,10 +986,14 @@ export function buildItemLogisticsMap(requestState, parcels, items, itemReceipts
 
 export function attachLogisticsToRequests(rows, canViewFn = null) {
   if (!rows.length) return rows;
-  const reqIds = rows.map(r => r.id);
+  const reqIds = rows.filter(r => r.requestKind !== 'cnc').map(r => r.id);
   const byReq = loadParcelsForRequests(reqIds);
   const { activeByReq, stockedByReq } = loadActiveAndStockedItemsForRequests(reqIds);
   for (const row of rows) {
+    if (row.requestKind === 'cnc') {
+      row.logistics = buildRequestLogistics('approved', [], [], new Set());
+      continue;
+    }
     const allowed = canViewFn ? canViewFn(row) : true;
     const parcels = allowed ? annotateParcelsStockStatus(row.state, byReq.get(row.id) || [], activeByReq.get(row.id) || [], stockedByReq.get(row.id) || new Set()) : [];
     const activeIds = activeByReq.get(row.id) || [];
@@ -936,7 +1008,7 @@ export function attachLogisticsToRequests(rows, canViewFn = null) {
 export function attachLogisticsToDetail(request, allowed = true) {
   const activeItemIds = request.items.filter(it => it.quoteState !== 'returned' && !it.returnReason).map(it => it.id);
   const stockedIds = new Set(Object.keys(request.itemReceipts || {}));
-  if (!allowed) {
+  if (!allowed || request.requestKind === 'cnc') {
     request.parcels = [];
     request.logistics = buildRequestLogistics('approved', [], activeItemIds, stockedIds);
     request.itemLogistics = buildItemLogisticsMap('approved', [], request.items, {});
@@ -952,10 +1024,15 @@ export function attachLogisticsToDetail(request, allowed = true) {
 
 export function attachLogisticsToWorkbenchItems(items, reqMap, canViewFn = null) {
   if (!items.length) return items;
-  const reqIds = [...new Set(items.map(it => it.requestId))];
+  const reqIds = [...new Set(items.filter(it => it.requestKind !== 'cnc').map(it => it.requestId))];
   const byReq = loadParcelsForRequests(reqIds);
   for (const item of items) {
     const parent = reqMap.get(item.requestId);
+    if (item.requestKind === 'cnc' || parent?.requestKind === 'cnc') {
+      item.itemLogistics = null;
+      item.requestLogistics = buildRequestLogistics('approved', []);
+      continue;
+    }
     const allowed = canViewFn ? canViewFn(parent || item) : true;
     if (!allowed) {
       item.itemLogistics = null;
@@ -976,16 +1053,20 @@ export function attachLogisticsToWorkbenchItems(items, reqMap, canViewFn = null)
  */
 export function attachLogisticsToWarehousePending(pendingRows, user, { isChiefUser = false, isCainiaoUser = false, leadTeamIds = new Set() } = {}) {
   if (!pendingRows.length) return pendingRows;
-  const reqIds = [...new Set(pendingRows.map(r => r.requestId))];
+  const reqIds = [...new Set(pendingRows.filter(r => r.requestKind !== 'cnc').map(r => r.requestId))];
   const byReq = loadParcelsForRequests(reqIds);
-  const reqOwners = new Map(
+  const reqOwners = reqIds.length ? new Map(
     db.prepare(`SELECT id, applicant_id AS applicantId, team_id AS teamId, state FROM pc_requests WHERE id IN (${reqIds.map(() => '?').join(',')})`)
       .all(...reqIds)
       .map(r => [r.id, r])
-  );
+  ) : new Map();
   const fullViewer = Boolean(isAdminUser(user) || isChiefUser || isCainiaoUser);
 
   for (const row of pendingRows) {
+    if (row.requestKind === 'cnc') {
+      row.logistics = null;
+      continue;
+    }
     const reqMeta = reqOwners.get(row.requestId);
     const canSeeExpress = Boolean(
       fullViewer ||
@@ -1021,7 +1102,7 @@ const activeFullSyncPromises = new Map();
 const profileLocks = new Map();
 const syncStateByUser = new Map();
 
-export function createLogisticsController({ isChief, isCainiaoManager = () => false, leadsTeam, canManageWarehouse, requestHeader, detail, listRequests, logEvent, loadItemImagesMap = () => new Map(), runTransaction }) {
+export function createLogisticsController({ isChief, isCncManager = () => false, isCainiaoManager = () => false, leadsTeam, canManageWarehouse, requestHeader, detail, listRequests, logEvent, loadItemImagesMap = () => new Map(), runTransaction }) {
   function requireCainiaoManager(user) {
     if (!isCainiaoManager(user)) {
       fail(403, '只有已任命的菜鸟驿站负责人可以扫码登录和触发菜鸟驿站同步。');
@@ -1033,12 +1114,14 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
    * 1. 采购发起人本人可见；
    * 2. 本车组组长可见组内全部；
    * 3. 网站管理员与超级管理员可见全部；
-   * 4. 采购负责人与菜鸟驿站负责人可见全部已发起采购（及本人/本组草稿）。
+   * 4. 采购负责人与菜鸟驿站负责人可见全部已发起采购（及本人/本组草稿）；
+   * 5. CNC 负责人可见全部非草稿 CNC 加工单。
    */
   function canViewRequestLogistics(user, request) {
     if (!user || !request) return false;
     if (isAdminUser(user)) return true;
     if ((isChief(user) || isCainiaoManager(user)) && request.state !== 'draft') return true;
+    if (isCncManager(user) && request.requestKind === 'cnc' && request.state !== 'draft') return true;
     if (Number(request.applicantId) === Number(user.id)) return true;
     if (request.teamId && leadsTeam(user.id, request.teamId)) return true;
     return false;
@@ -1158,7 +1241,7 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
         END) AS arrivedPending
       FROM pc_parcels p
       JOIN pc_requests r ON r.id = p.request_id
-      WHERE r.trashed_at IS NULL AND r.state <> 'draft' AND p.mcp_package_id IS NOT NULL
+      WHERE r.trashed_at IS NULL AND r.request_kind <> 'cnc' AND r.state <> 'draft' AND p.mcp_package_id IS NOT NULL
     `).get();
 
     const rawStats = cainiaoUser
@@ -1253,8 +1336,8 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
           OR $chief = 1
           OR $cainiao = 1
           OR EXISTS (
-            SELECT 1 FROM pc_assignments la
-            WHERE la.user_id = $uid AND la.role = 'lead' AND la.team_id = r.team_id
+            SELECT 1 FROM pc_effective_team_leads la
+            WHERE la.user_id = $uid AND la.team_id = r.team_id
           )
         )
         AND (p.mcp_package_id IS NOT NULL OR p.tracking_number <> '' OR p.pickup_code <> '')
@@ -1530,6 +1613,9 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
   }
 
   function requireOrderableParcelState(reqRow) {
+    if (reqRow.requestKind === 'cnc') {
+      fail(409, 'CNC 加工单走队内加工流程，无需登记快递包裹。');
+    }
     if (!['ordered', 'received'].includes(reqRow.state)) {
       fail(409, reqRow.state === 'stocked' ? '该采购单已全部入库归档，无法继续变更物流包裹。' : '请先完成采购审批下单后再登记或修改快递包裹。');
     }
@@ -1708,6 +1794,7 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
   function arrivedPickupRequests(user) {
     const allVisible = listRequests(user, new URLSearchParams());
     return allVisible.filter(r =>
+      r.requestKind !== 'cnc' &&
       canViewRequestLogistics(user, r) &&
       ['ordered', 'received'].includes(r.state) &&
       r.logistics?.pickupList?.length > 0
@@ -1718,43 +1805,52 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
     if (['draft', 'rejected', 'submitted', 'approved', 'stocked'].includes(row.state)) {
       return row.state;
     }
+    if (row.requestKind === 'cnc') {
+      return row.state === 'ordered' ? 'machining' : 'pending_stock';
+    }
     return row.logistics?.stage || 'unplaced';
   }
 
   function progressOverview(user, params) {
-    const validFlowStages = new Set(['draft', 'submitted', 'approved', 'unplaced', 'ordered', 'pending_shipment', 'shipped', 'in_transit', 'arrived', 'stocked', 'rejected']);
+    const validFlowStages = new Set(['draft', 'submitted', 'approved', 'machining', 'pending_stock', 'unplaced', 'ordered', 'pending_shipment', 'shipped', 'in_transit', 'arrived', 'stocked', 'rejected']);
     const stageFilter = params.get('stage') || '';
     if (stageFilter && !validFlowStages.has(stageFilter)) fail(400, '未知的流程进度阶段。');
     const hideStocked = params.get('hideStocked') === '1';
 
     const baseParams = new URLSearchParams();
-    for (const k of ['teamId', 'mine', 'q']) {
+    for (const k of ['teamId', 'mine', 'q', 'requestKind']) {
       if (params.get(k)) baseParams.set(k, params.get(k));
     }
 
-    // 严格按“发起人看本人、组长看本组、管理员与采购负责人看全部”过滤流程进度与快递信息
+    // 严格按“发起人看本人、组长看本组、管理员与采购负责人看全部、CNC负责人看全部CNC”过滤流程进度
     const baseRequests = listRequests(user, baseParams).filter(r => canViewRequestLogistics(user, r));
     const reqIds = baseRequests.map(r => r.id);
-    const parcelsByReq = loadParcelsForRequests(reqIds);
+    const parcelsByReq = loadParcelsForRequests(reqIds.filter(id => baseRequests.find(r => r.id === id)?.requestKind !== 'cnc'));
 
     const itemsByReq = new Map(reqIds.map(id => [id, []]));
     const receiptsByReq = new Map(reqIds.map(id => [id, {}]));
     if (reqIds.length) {
-      const holders = reqIds.map(() => '?').join(',');
-      const rawItems = db.prepare(`SELECT i.id, i.request_id AS requestId, i.ordinal, i.kind, i.discipline,
-        i.vendor, i.name, i.spec, i.note, i.quantity, i.unit, i.unit_price_cents AS unitPriceCents, i.url,
-        i.material, i.process, i.category, i.meta, i.file_id AS fileId, i.drawing_file_id AS drawingFileId,
-        i.archive_file_id AS archiveFileId, mf.dimensions AS fileDimensions, COALESCE(mf.has_thumb,0) AS hasThumb,
-        sr.id AS receiptId, sr.created_at AS receivedAt, sr.actor_name AS receivedBy, sr.location AS stockLocation,
-        (EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,
-        ${quoteFields}, ${itemReturnFields}
-        FROM pc_items i
-        ${quoteJoin}
-        ${itemReturnJoin}
-        LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id
-        LEFT JOIN pc_files mf ON mf.id=i.file_id
-        WHERE i.request_id IN (${holders})
-        ORDER BY i.ordinal`).all(...reqIds);
+      const rawItems = [];
+      for (let start = 0; start < reqIds.length; start += SQL_IN_CHUNK) {
+        const chunk = reqIds.slice(start, start + SQL_IN_CHUNK);
+        const holders = chunk.map(() => '?').join(',');
+        for (const r of db.prepare(`SELECT i.id, i.request_id AS requestId, i.ordinal, i.kind, i.discipline,
+          i.vendor, i.name, i.spec, i.note, i.quantity, i.unit, i.unit_price_cents AS unitPriceCents, i.url,
+          i.material, i.process, i.category, i.meta, i.file_id AS fileId, i.drawing_file_id AS drawingFileId,
+          i.archive_file_id AS archiveFileId, mf.dimensions AS fileDimensions, COALESCE(mf.has_thumb,0) AS hasThumb,
+          sr.id AS receiptId, sr.created_at AS receivedAt, sr.actor_name AS receivedBy, sr.location AS stockLocation,
+          (EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,
+          ${quoteFields}, ${itemReturnFields}
+          FROM pc_items i
+          ${quoteJoin}
+          ${itemReturnJoin}
+          LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id
+          LEFT JOIN pc_files mf ON mf.id=i.file_id
+          WHERE i.request_id IN (${holders})
+          ORDER BY i.ordinal`).all(...chunk)) {
+          rawItems.push(r);
+        }
+      }
 
       const itemImagesMap = loadItemImagesMap(rawItems.map(r => r.id));
       for (const raw of rawItems) {
@@ -1788,9 +1884,13 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
     const stageCounts = {
       total: baseRequests.length,
       activeTotal: 0,
+      cncTotal: 0,
+      procurementTotal: 0,
       draft: 0,
       submitted: 0,
       approved: 0,
+      machining: 0,
+      pending_stock: 0,
       unplaced: 0,
       ordered: 0,
       pending_shipment: 0,
@@ -1805,18 +1905,21 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
     const arrivedPickups = [];
 
     for (const row of baseRequests) {
+      const isCnc = row.requestKind === 'cnc';
+      if (isCnc) stageCounts.cncTotal++;
+      else stageCounts.procurementTotal++;
       const items = itemsByReq.get(row.id) || [];
       const itemReceipts = receiptsByReq.get(row.id) || {};
       const activeIds = items.filter(it => it.quoteState !== 'returned' && !it.returnReason).map(it => it.id);
       const stockedIds = new Set(Object.keys(itemReceipts));
-      const parcels = annotateParcelsStockStatus(row.state, parcelsByReq.get(row.id) || [], activeIds, stockedIds);
+      const parcels = isCnc ? [] : annotateParcelsStockStatus(row.state, parcelsByReq.get(row.id) || [], activeIds, stockedIds);
       row.parcels = parcels;
       row.items = items;
       row.itemReceipts = itemReceipts;
-      row.itemLogistics = buildItemLogisticsMap(row.state, parcels, items, itemReceipts);
+      row.itemLogistics = isCnc ? buildItemLogisticsMap('approved', [], items, {}) : buildItemLogisticsMap(row.state, parcels, items, itemReceipts);
       row.flowStage = classifyRequestFlowStage(row);
 
-      if (['ordered', 'received'].includes(row.state) && parcels.length > 0) {
+      if (!isCnc && ['ordered', 'received'].includes(row.state) && parcels.length > 0) {
         const matchedStages = new Set([row.flowStage, ...parcels.map(p => p.stage)]);
         for (const st of matchedStages) {
           if (Object.hasOwn(stageCounts, st)) stageCounts[st]++;
@@ -1829,7 +1932,7 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
         stageCounts.activeTotal++;
       }
 
-      if (['ordered', 'received'].includes(row.state) && row.logistics?.pickupList?.length) {
+      if (!isCnc && ['ordered', 'received'].includes(row.state) && row.logistics?.pickupList?.length) {
         const itemNameById = new Map(items.map(it => [it.id, it.name]));
         for (const p of row.logistics.pickupList) {
           stageCounts.arrivedPickupCount++;
@@ -1850,7 +1953,7 @@ export function createLogisticsController({ isChief, isCainiaoManager = () => fa
       if (hideStocked && row.state === 'stocked' && stageFilter !== 'stocked') return false;
       if (!stageFilter) return true;
       if (row.flowStage === stageFilter) return true;
-      if (['ordered', 'received'].includes(row.state) && logisticsStages.includes(stageFilter)) {
+      if (row.requestKind !== 'cnc' && ['ordered', 'received'].includes(row.state) && logisticsStages.includes(stageFilter)) {
         return row.parcels.some(p => p.stage === stageFilter);
       }
       return false;

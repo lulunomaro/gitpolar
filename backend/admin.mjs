@@ -1,14 +1,16 @@
 import { readFile, readdir, lstat, realpath, stat, statfs } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { db, getUser, listAccountAccess, hasSuperAdminPolicy } from './store.mjs';
 import { roleMemberList, setSuperAdmin, superAdminList } from './team-permissions.mjs';
-import { dataRoot, bulkRoot, repoRoot, lfsRoot, procurementRoot, albumPreviewRoot, officePreviewRoot, firmwareCacheRoot, avatarRoot, dbPath, root, namespace, origin, githubConfigured, callbackUrl, maxLfsBytes, maxPreviewBytes, authProvider } from './config.mjs';
-import { requireAuth, body, json, fail, createUser, passwordHash } from './auth.mjs';
+import { canAccessDutiesAdmin, getAdminDutiesPayload, mutateAdminDuties } from './org-duties.mjs';
+import { dataRoot, bulkRoot, repoRoot, lfsRoot, procurementRoot, albumPreviewRoot, officePreviewRoot, firmwareCacheRoot, avatarRoot, workspaceFilesRoot, dbPath, root, namespace, origin, githubConfigured, callbackUrl, maxLfsBytes, maxPreviewBytes, authProvider } from './config.mjs';
+import { authenticate, requireOrigin, requireAuth, body, json, fail, createUser, passwordHash } from './auth.mjs';
 import { git, branchOverview } from './git.mjs';
 import { releaseLock } from './lfs.mjs';
 import { feishuLoginConfigured,feishuCallbackUrl } from './feishu.mjs';
 import { feishuCliStatus } from './feishu-cli.mjs';
 import { requestOrigin } from './request-origin.mjs';
+import { createNotification, disconnectUserNotificationStreams, getUserDisplayName } from './notifications.mjs';
 
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
 const versions = Promise.all([
@@ -18,82 +20,246 @@ const versions = Promise.all([
 let cachedStorage, scanning;
 const within = (base, path) => path.startsWith(base + sep);
 const add = (map, key, bytes) => map.set(key, (map.get(key) || 0) + bytes);
+const emptyBreakdown = () => ({totalBytes:0, gitBytes:0, lfsBytes:0, previewBytes:0, databaseBytes:0, otherBytes:0});
+function mergeBreakdown(target, source) {
+  for (const key of ['totalBytes', 'gitBytes', 'lfsBytes', 'previewBytes', 'databaseBytes', 'otherBytes']) {
+    target[key] += source[key];
+  }
+}
+
+export function linuxMajorMinor(dev) {
+  const value = BigInt(dev);
+  const major = Number(((value >> 8n) & 0xfffn) | ((value >> 32n) & ~0xfffn));
+  const minor = Number((value & 0xffn) | ((value >> 12n) & 0xffffff00n));
+  return `${major}:${minor}`;
+}
+
+const unescapeMountField = value => value.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+
+export async function inspectLinuxDevices(devs, {
+  sysDevBlockRoot = '/sys/dev/block',
+  mountInfoPath = '/proc/self/mountinfo',
+  resolveSysBlock = majMin => realpath(join(sysDevBlockRoot, majMin)).catch(() => null),
+  statPath = path => stat(path).catch(() => null)
+} = {}) {
+  const result = new Map();
+  if (!devs.size) return result;
+  let mountSourcesPromise;
+  function loadMountSources() {
+    mountSourcesPromise ??= readFile(mountInfoPath, 'utf8').catch(() => '').then(raw => {
+      const map = new Map();
+      for (const line of raw.split('\n')) {
+        const sepIdx = line.indexOf(' - ');
+        if (sepIdx < 0) continue;
+        const left = line.slice(0, sepIdx).trim().split(/\s+/);
+        const right = line.slice(sepIdx + 3).trim().split(/\s+/);
+        if (left[2] && right[1] && !map.has(left[2])) map.set(left[2], unescapeMountField(right[1]));
+      }
+      return map;
+    });
+    return mountSourcesPromise;
+  }
+  async function diskMedium(dir, depth = 0) {
+    if (depth > 4) return null;
+    const slaves = await readdir(join(dir, 'slaves')).catch(() => []);
+    if (slaves.length) {
+      const childInfos = await Promise.all(slaves.map(async name => {
+        const target = await realpath(join(dir, 'slaves', name)).catch(() => join(dir, 'slaves', name));
+        return diskMedium(target, depth + 1);
+      }));
+      if (childInfos.some(info => !info?.medium)) return null;
+      const kinds = new Set(childInfos.map(info => info.medium));
+      if (kinds.size !== 1) return null;
+      const model = await readFile(join(dir, 'device/model'), 'utf8').then(s => s.trim() || null, () => null)
+        || childInfos.find(info => info.model)?.model || null;
+      return {medium:[...kinds][0], model};
+    }
+    const rota = await readFile(join(dir, 'queue/rotational'), 'utf8').then(s => s.trim(), () => null);
+    if (rota !== '0' && rota !== '1') return null;
+    const model = await readFile(join(dir, 'device/model'), 'utf8').then(s => s.trim() || null, () => null);
+    return {medium: rota === '0' ? 'ssd' : 'hdd', model};
+  }
+  async function readBlockDir(majMin) {
+    const sysPath = await resolveSysBlock(majMin);
+    if (!sysPath) return null;
+    for (const dir of [sysPath, dirname(sysPath)]) {
+      const info = await diskMedium(dir);
+      if (info) return info;
+    }
+    return null;
+  }
+  async function resolveMajMin(majMin) {
+    const direct = await readBlockDir(majMin);
+    if (direct) return direct;
+    const mountSources = await loadMountSources();
+    const source = mountSources.get(majMin);
+    if (source?.startsWith('/dev/')) {
+      const devStat = await statPath(source);
+      if (devStat?.isBlockDevice?.() && devStat.rdev) return readBlockDir(linuxMajorMinor(devStat.rdev));
+    }
+    return null;
+  }
+  await Promise.all([...devs].map(async dev => {
+    const info = await resolveMajMin(linuxMajorMinor(dev));
+    if (info) result.set(dev, info);
+  }));
+  return result;
+}
+
+async function directoryIdentity(path, info) {
+  if (info?.dev && info?.ino) return `${info.dev}:${info.ino}`;
+  return realpath(path).catch(() => path);
+}
 
 // Scan asynchronously and cache for 15 seconds: NAS volumes may contain many CAD objects.
 // File lengths are apparent bytes, not filesystem allocation or deduplicated physical usage.
-async function scanStorage() {
-  const storage = {totalBytes:0, gitBytes:0, lfsBytes:0, previewBytes:0, databaseBytes:0, otherBytes:0, disk:null, warnings:[]};
-  const roots = bulkRoot === dataRoot || within(dataRoot, bulkRoot) ? [dataRoot]
-    : within(bulkRoot, dataRoot) ? [bulkRoot] : [dataRoot, bulkRoot];
-  const bindAliases = bulkRoot === dataRoot ? new Set()
-    : new Set(['repositories','lfs','procurement','album-previews','office-preview','firmware','avatars'].map(name => join(dataRoot, name)));
-  const seenDirs = new Set();
-  const gitSizes = new Map(), lfsSizes = new Map(), directories = [];
-  for (const r of roots) {
-    const canon = await realpath(r).catch(() => r);
-    if (!seenDirs.has(canon)) { seenDirs.add(canon); directories.push(r); }
-  }
-  while (directories.length) {
-    const batch = directories.splice(0, 8);
-    await Promise.all(batch.map(async directory => {
-      let entries;
-      try { entries = await readdir(directory, {withFileTypes:true}); }
-      catch (error) { storage.warnings.push(directory + ': ' + error.code); return; }
-      for (let offset = 0; offset < entries.length; offset += 64) {
-        await Promise.all(entries.slice(offset, offset + 64).map(async entry => {
-          const path = join(directory, entry.name);
-          if (bindAliases.has(path)) return;
-          let info;
-          try { info = await lstat(path); }
-          catch (error) { if(error.code !== 'ENOENT') storage.warnings.push(path + ': ' + error.code); return; }
-          if (info.isSymbolicLink()) { storage.warnings.push('已跳过符号链接： ' + path); return; }
-          if (info.isDirectory()) {
-            const canon = await realpath(path).catch(() => path);
-            if (!seenDirs.has(canon)) { seenDirs.add(canon); directories.push(path); }
-            return;
-          }
-          if (!info.isFile()) return;
-          const bytes = info.size;
-          storage.totalBytes += bytes;
-          if (within(repoRoot, path)) {
-            storage.gitBytes += bytes;
-            const parts = relative(repoRoot, path).split(sep);
-            if (parts[0] === namespace && parts[1]?.endsWith('.git')) add(gitSizes, parts[1].slice(0, -4), bytes);
-          } else if (within(lfsRoot, path)) {
-            storage.lfsBytes += bytes;
-            add(lfsSizes, relative(lfsRoot, path).split(sep)[0], bytes);
-          } else if (within(albumPreviewRoot, path) || within(officePreviewRoot, path)) {
-            storage.previewBytes += bytes;
-          } else if ([dbPath, dbPath + '-wal', dbPath + '-shm'].includes(path)) storage.databaseBytes += bytes;
-          else storage.otherBytes += bytes;
-        }));
-      }
-    }));
+export async function scanStorage({
+  rootsOverride,
+  pathsOverride,
+  inspectDevices = devs => process.platform === 'linux' ? inspectLinuxDevices(devs) : Promise.resolve(new Map()),
+  statfsFn = statfs,
+  lstatFn = lstat,
+  statFn = stat,
+  readdirFn = readdir
+} = {}) {
+  const storage = {
+    totalBytes:0, gitBytes:0, lfsBytes:0, previewBytes:0, databaseBytes:0, otherBytes:0,
+    ssdBytes:0, hddBytes:0, unknownMediumBytes:0,
+    media:{ssd:emptyBreakdown(), hdd:emptyBreakdown()},
+    disk:null, warnings:[]
+  };
+  const orderedRoots = rootsOverride || [...new Set([bulkRoot, dataRoot, workspaceFilesRoot].filter(Boolean))];
+  const seenDirs = new Set(), scannedRootDevs = new Set();
+  const gitSizes = new Map(), lfsSizes = new Map(), deviceTotals = new Map(), deviceSamples = new Map();
+  for (const rootDir of orderedRoots) {
+    let rootInfo;
+    try { rootInfo = await lstatFn(rootDir); }
+    catch (error) {
+      if (error.code !== 'ENOENT' || rootDir === dataRoot) storage.warnings.push(rootDir + ': ' + error.code);
+      continue;
+    }
+    if (rootInfo.isSymbolicLink()) { storage.warnings.push('已跳过符号链接： ' + rootDir); continue; }
+    if (!rootInfo.isDirectory()) continue;
+    scannedRootDevs.add(rootInfo.dev);
+    if (!deviceSamples.has(rootInfo.dev)) deviceSamples.set(rootInfo.dev, rootDir);
+    const rootKey = await directoryIdentity(rootDir, rootInfo);
+    if (seenDirs.has(rootKey)) continue;
+    seenDirs.add(rootKey);
+    const directories = [rootDir];
+    while (directories.length) {
+      const batch = directories.splice(0, 8);
+      await Promise.all(batch.map(async directory => {
+        let entries;
+        try { entries = await readdirFn(directory, {withFileTypes:true}); }
+        catch (error) { storage.warnings.push(directory + ': ' + error.code); return; }
+        for (let offset = 0; offset < entries.length; offset += 64) {
+          await Promise.all(entries.slice(offset, offset + 64).map(async entry => {
+            const path = join(directory, entry.name);
+            let info;
+            try { info = await lstatFn(path); }
+            catch (error) { if(error.code !== 'ENOENT') storage.warnings.push(path + ': ' + error.code); return; }
+            if (info.isSymbolicLink()) { storage.warnings.push('已跳过符号链接： ' + path); return; }
+            if (info.isDirectory()) {
+              const key = await directoryIdentity(path, info);
+              if (!seenDirs.has(key)) { seenDirs.add(key); directories.push(path); }
+              return;
+            }
+            if (!info.isFile()) return;
+            const bytes = info.size;
+            let category = 'otherBytes';
+            storage.totalBytes += bytes;
+            if (within(repoRoot, path)) {
+              category = 'gitBytes';
+              storage.gitBytes += bytes;
+              const parts = relative(repoRoot, path).split(sep);
+              if (parts[0] === namespace && parts[1]?.endsWith('.git')) add(gitSizes, parts[1].slice(0, -4), bytes);
+            } else if (within(lfsRoot, path)) {
+              category = 'lfsBytes';
+              storage.lfsBytes += bytes;
+              add(lfsSizes, relative(lfsRoot, path).split(sep)[0], bytes);
+            } else if (within(albumPreviewRoot, path) || within(officePreviewRoot, path)) {
+              category = 'previewBytes';
+              storage.previewBytes += bytes;
+            } else if ([dbPath, dbPath + '-wal', dbPath + '-shm'].includes(path)) {
+              category = 'databaseBytes';
+              storage.databaseBytes += bytes;
+            } else storage.otherBytes += bytes;
+
+            let devTotal = deviceTotals.get(info.dev);
+            if (!devTotal) {
+              deviceTotals.set(info.dev, devTotal = emptyBreakdown());
+              if (!deviceSamples.has(info.dev)) deviceSamples.set(info.dev, directory);
+            }
+            devTotal.totalBytes += bytes;
+            devTotal[category] += bytes;
+          }));
+        }
+      }));
+    }
   }
   const byDevice = new Map();
   const backupDirectory = process.env.GITPOLAR_BACKUP_DIR || (process.platform === 'linux' ? '/mnt/hdd2/gitpolar/backups' : null);
-  const paths = [
-    ['SSD 随机库与鉴权', dataRoot], ['机械盘顺序存储', bulkRoot !== dataRoot ? bulkRoot : null],
+  const paths = pathsOverride || [
+    ['随机库与鉴权', dataRoot], ['顺序大文件存储', bulkRoot !== dataRoot ? bulkRoot : null],
     ['Git 仓库', repoRoot], ['LFS 原件', lfsRoot],
     ['采购附件与入库照片', procurementRoot], ['相册预览', albumPreviewRoot],
     ['文档预览', officePreviewRoot], ['固件镜像', firmwareCacheRoot], ['用户头像', avatarRoot],
     ['个人文件', process.env.WORKSPACE_FILES_DIR], ['备份', backupDirectory]
   ];
+  async function ensureVolume(dev, samplePath) {
+    let volume = byDevice.get(dev);
+    if (!volume) {
+      let totalBytes = null, availableBytes = null;
+      try {
+        const disk = await statfsFn(samplePath);
+        totalBytes = disk.bsize * disk.blocks;
+        availableBytes = disk.bsize * disk.bavail;
+      } catch (error) {
+        storage.warnings.push('无法读取卷容量：' + samplePath + ' (' + error.code + ')');
+      }
+      volume = {labels:[], paths:[], totalBytes, availableBytes};
+      byDevice.set(dev, volume);
+    }
+    return volume;
+  }
   for (const [label, path] of paths) {
     if (!path) continue;
-    try {
-      const {dev} = await stat(path);
-      if (!byDevice.has(dev)) {
-        const disk = await statfs(path);
-        byDevice.set(dev, {labels:[], paths:[], totalBytes:disk.bsize * disk.blocks, availableBytes:disk.bsize * disk.bavail});
-      }
-      const volume = byDevice.get(dev);
-      volume.labels.push(label);
-      volume.paths.push(path);
-      if (path === dataRoot) storage.disk = {totalBytes:volume.totalBytes, availableBytes:volume.availableBytes};
-    } catch (error) {
+    let pathStat;
+    try { pathStat = await statFn(path); }
+    catch (error) {
       if (error.code !== 'ENOENT' || path === dataRoot) storage.warnings.push('无法读取卷容量：' + path + ' (' + error.code + ')');
+      continue;
     }
+    const volume = await ensureVolume(pathStat.dev, path);
+    volume.labels.push(label);
+    volume.paths.push(path);
+    if (path === dataRoot && volume.totalBytes !== null) {
+      storage.disk = {totalBytes:volume.totalBytes, availableBytes:volume.availableBytes};
+    }
+  }
+  for (const dev of deviceTotals.keys()) {
+    if (!byDevice.has(dev)) {
+      const samplePath = deviceSamples.get(dev) || dataRoot;
+      const volume = await ensureVolume(dev, samplePath);
+      volume.labels.push('子挂载卷');
+      volume.paths.push(samplePath);
+    }
+  }
+  const allDevs = new Set([...deviceTotals.keys(), ...byDevice.keys()]);
+  const detectedDevices = await inspectDevices(allDevs);
+  for (const [dev, breakdown] of deviceTotals) {
+    const medium = detectedDevices.get(dev)?.medium || null;
+    if (medium === 'ssd') mergeBreakdown(storage.media.ssd, breakdown);
+    else if (medium === 'hdd') mergeBreakdown(storage.media.hdd, breakdown);
+    else storage.unknownMediumBytes += breakdown.totalBytes;
+  }
+  storage.ssdBytes = storage.media.ssd.totalBytes;
+  storage.hddBytes = storage.media.hdd.totalBytes;
+  for (const [dev, volume] of byDevice) {
+    const hw = detectedDevices.get(dev);
+    volume.medium = hw?.medium || null;
+    volume.model = hw?.model || null;
+    volume.siteBytes = deviceTotals.has(dev) ? deviceTotals.get(dev).totalBytes : scannedRootDevs.has(dev) ? 0 : null;
   }
   storage.volumes = [...byDevice.values()];
   storage.scannedAt = new Date().toISOString();
@@ -107,14 +273,17 @@ async function storageSnapshot(refresh) {
 const count = (sql, ...values) => db.prepare(sql).get(...values).n;
 function userList() {
   // A separate directory-import process can claim a reservation while this list is read.
-  db.exec('BEGIN');
+  const ownTx = !db.isTransaction;
+  if (ownTx) db.exec('BEGIN');
   try {
     const accounts = new Map(listAccountAccess().map(account => [account.user.id,account]));
-    return db.prepare(`SELECT u.id,u.username,u.display_name AS name,u.role,u.created_at AS createdAt,
+    const rows = db.prepare(`SELECT u.id,u.username,u.display_name AS name,u.role,u.created_at AS createdAt,
       u.club_office AS clubOffice,
-      (SELECT GROUP_CONCAT(t.name || '组长','、') FROM pc_assignments a JOIN pc_teams t ON t.id=a.team_id
-        WHERE a.user_id=u.id AND a.role='lead') AS teamLeadership,
-      (EXISTS(SELECT 1 FROM pc_chiefs WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM pc_routing WHERE chief_user_id=u.id)) AS procurementChief,
+      (SELECT GROUP_CONCAT(t.name || '组长','、') FROM org_team_leaders l JOIN pc_teams t ON t.id=l.team_id
+        WHERE l.user_id=u.id) AS teamLeadership,
+      EXISTS(SELECT 1 FROM org_buyers WHERE user_id=u.id) AS procurementChief,
+      EXISTS(SELECT 1 FROM org_cnc_managers WHERE user_id=u.id) AS cncManager,
+      EXISTS(SELECT 1 FROM org_project_managers WHERE user_id=u.id) AS projectManagerDuty,
       EXISTS(SELECT 1 FROM pc_cainiao_managers WHERE user_id=u.id) AS cainiaoManager,
       u.github_id IS NOT NULL AS githubConnected,u.password_hash IS NOT NULL AS localLogin,
       (SELECT count(*) FROM tokens t WHERE t.user_id=u.id) AS tokens,
@@ -124,7 +293,12 @@ function userList() {
       return {...row, ...user, access, directoryPending, directoryRemoved, explicitReadOnly, feishuVerified,
         githubConnected:Boolean(row.githubConnected), localLogin:Boolean(row.localLogin), feishuConnected:feishuBound};
     });
-  } finally { db.exec('END'); }
+    if (ownTx && db.isTransaction) db.exec('COMMIT');
+    return rows;
+  } catch (error) {
+    if (ownTx && db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
+    throw error;
+  }
 }
 function userRecord(id) {
   const user = getUser(id);
@@ -144,6 +318,7 @@ function revokeCredentials(id) {
     db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
+  disconnectUserNotificationStreams(id);
 }
 function userCounts() {
   const accounts = listAccountAccess();
@@ -213,6 +388,22 @@ async function repositories(refresh) {
 }
 
 export async function adminApi(req,res,pathname,params,changed) {
+  if (pathname === '/api/admin/duties') {
+    const auth = authenticate(req);
+    if (!auth?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
+    if (!['GET','HEAD'].includes(req.method) && !auth.token) requireOrigin(req);
+    if (!canAccessDutiesAdmin(auth.user)) fail(403, '需要管理员或组长权限。');
+    if (req.method === 'GET') return json(res, getAdminDutiesPayload(auth.user));
+    if (req.method === 'POST') {
+      const payload = await body(req);
+      const fresh = authenticate(req);
+      if (!fresh?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
+      if (!canAccessDutiesAdmin(fresh.user)) fail(403, '需要管理员或组长权限。');
+      mutateAdminDuties(fresh.user, payload);
+      return json(res, getAdminDutiesPayload(fresh.user));
+    }
+    fail(405, '不支持此请求方法。');
+  }
   const actor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
   const refresh = params.get('refresh') === '1';
   if (pathname === '/api/admin/overview' && req.method === 'GET') return json(res, await overview(refresh));
@@ -261,9 +452,29 @@ export async function adminApi(req,res,pathname,params,changed) {
           if (admins.length === 1 && admins[0].user.id === id) fail(409, '必须至少保留一名管理员。');
         }
         const readOnly = value.role === undefined ? null : Number(value.role === 'reader' && !value.directoryContribution);
+        const beforeClubOffice = db.prepare('SELECT club_office FROM users WHERE id=?').get(id)?.club_office || '';
         db.prepare(`UPDATE users SET display_name=COALESCE(?,display_name),role=COALESCE(?,role),
           feishu_read_only=COALESCE(?,feishu_read_only),club_office=COALESCE(?,club_office) WHERE id=?`)
           .run(value.name ?? null,value.role ?? null,readOnly,value.clubOffice ?? null,id);
+        const dutyParts = [];
+        const roleLabels = { admin: '管理员', writer: '读写成员', reader: '只读成员' };
+        if (value.role !== undefined && value.role !== current.role) {
+          dutyParts.push(`站点角色调整为「${roleLabels[value.role] || value.role}」`);
+        }
+        if (value.clubOffice !== undefined && value.clubOffice !== beforeClubOffice) {
+          dutyParts.push(value.clubOffice ? `社团职务指派为「${value.clubOffice}」` : `社团职务「${beforeClubOffice}」已解除`);
+        }
+        if (dutyParts.length) {
+          createNotification({
+            recipients: [id],
+            category: 'duty',
+            eventType: 'duty_account_updated',
+            title: '你的职务或账号权限已更新',
+            body: `${getUserDisplayName(actor)} 将你的${dutyParts.join('，')}`,
+            linkUrl: '/#/profile',
+            actor,
+          });
+        }
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return json(res,{user:getUser(id)});
@@ -281,6 +492,7 @@ export async function adminApi(req,res,pathname,params,changed) {
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
+      disconnectUserNotificationStreams(id);
       return json(res,{ok:true,credentialsRevoked:true});
     }
     if (userMatch[2] === 'credentials' && req.method === 'DELETE') {
@@ -299,7 +511,18 @@ export async function adminApi(req,res,pathname,params,changed) {
     const repo = db.prepare('SELECT r.* FROM repos r JOIN locks l ON l.repo_id=r.id WHERE l.id=?').get(lockMatch[1]);
     if (!repo) fail(404,'找不到指定的文件锁。');
     const user = requireAuth(req,res,true,true);
-    releaseLock(repo,user,lockMatch[1],true);
+    const lock = releaseLock(repo,user,lockMatch[1],true);
+    if (lock?.owner_id && lock.owner_id !== user.id) {
+      createNotification({
+        recipients: [lock.owner_id],
+        category: 'repo',
+        eventType: 'repo_lock_released',
+        title: `你在仓库「${repo.name}」的文件锁已被管理员解除`,
+        body: `${getUserDisplayName(user)} 强制解除了 ${lock.path} 的文件锁`,
+        linkUrl: `/#/repos/${encodeURIComponent(repo.name)}`,
+        actor: user,
+      });
+    }
     changed(repo.name);
     return json(res,{ok:true});
   }

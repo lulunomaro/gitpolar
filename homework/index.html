@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>作业 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/homework/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/homework/app.js"></script>
+</head>
+<body data-ui-page="homework">
+  <a class="hw-skip" href="#homework-app">跳到作业内容</a>
+  <main class="hw-main" id="homework-app" tabindex="-1">
+    <p class="hw-loading" role="status">正在加载作业中心…</p>
+  </main>
+  <div id="hw-modal-root" class="hw-modal-root" hidden></div>
+  <div id="hw-toast" class="hw-toast" role="status" hidden></div>
+</body>
+</html>

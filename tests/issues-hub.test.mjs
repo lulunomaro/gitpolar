@@ -293,4 +293,60 @@ test('standalone Issue hub lets everyone (admin, writer, reader, personalOnly) f
   await call('guest1', '/api/issue-hub', { method: 'POST', data: { target: 'unknown', title: 'x' }, status: 400 });
   await call('guest1', '/api/issue-hub', { method: 'POST', data: { target: 'site', title: '   ' }, status: 400 });
   await call('guest1', '/api/issue-hub', { method: 'POST', data: { target: 'repo', repo: 'nonexistent-repo', title: 'x' }, status: 404 });
+
+  // Issue Completion Status marking, permissions, timeline events & ?completion= filtering
+  assert.equal(siteIssue1.completion, 'todo');
+  assert.equal(repoIssue1.completion, 'todo');
+
+  // Non-author non-admin cannot mark completion on site issue (403); non-author guest cannot mark completion on reader1's repo issue (403)
+  await call('reader1', '/api/issue-hub/site/1', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'done' },
+    status: 403,
+  });
+  await call('guest1', '/api/issue-hub/repo/robot-ctrl/1', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'done' },
+    status: 403,
+  });
+  await call('admin', '/api/issue-hub/site/1', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'invalid_state' },
+    status: 400,
+  });
+
+  // Reopen site #1 while marking in_progress, then mark done
+  const reopenedInProgress = (await call('admin', '/api/issue-hub/site/1', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'in_progress', reopen: true, body: '正在排查深色模式样式。' },
+  })).value.issue;
+  assert.equal(reopenedInProgress.state, 'open');
+  assert.equal(reopenedInProgress.completion, 'in_progress');
+  assert.equal(reopenedInProgress.completionLabel, '处理中');
+  assert.equal(reopenedInProgress.completedAt, null);
+
+  const markedDoneSite = (await call('admin', '/api/issue-hub/site/1', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'done', body: '已完成修复并上线。' },
+  })).value.issue;
+  assert.equal(markedDoneSite.completion, 'done');
+  assert.equal(markedDoneSite.completionLabel, '已完成');
+  assert.ok(markedDoneSite.completedAt);
+  assert.equal(markedDoneSite.completedBy, 'admin');
+  assert.ok(markedDoneSite.posts.some(p => p.event === 'completion' && p.body === '已完成'));
+
+  // Collaborator (writer1) marks repo issue completion via /api/repos/:repo/issues/:n
+  const markedDoneRepo = (await call('writer1', '/api/repos/robot-ctrl/issues/2', {
+    method: 'POST',
+    data: { action: 'completion', completion: 'done' },
+  })).value;
+  assert.equal(markedDoneRepo.completion, 'done');
+  assert.equal(markedDoneRepo.completedBy, 'writer1');
+
+  // Filter /api/issue-hub by ?completion=done and verify completionCounts
+  const doneHub = (await call('reader1', '/api/issue-hub?state=all&completion=done')).value;
+  assert.equal(doneHub.issues.length, 2);
+  assert.ok(doneHub.issues.every(item => item.completion === 'done'));
+  assert.equal(doneHub.completionCounts.done, 2);
+  assert.ok(Array.isArray(doneHub.completionStates) && doneHub.completionStates.length === 4);
 });

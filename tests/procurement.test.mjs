@@ -694,7 +694,10 @@ test('single-item notes across workbench/reports/exports/warehouse and single-it
   assert.equal(qBatch.lines[0].note, '加工备注 2');
 });
 
-test('frontend discipline forms and item progress helpers handle itemNote and single-item returns across all disciplines', async () => {
+let categoriesHookRegistered = false;
+function ensureProcurementCategoryHook() {
+  if (categoriesHookRegistered) return;
+  categoriesHookRegistered = true;
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './categories.js' && context.parentURL?.includes('/procurement/')) {
@@ -703,6 +706,10 @@ test('frontend discipline forms and item progress helpers handle itemNote and si
       return nextResolve(specifier, context);
     },
   });
+}
+
+test('frontend discipline forms and item progress helpers handle itemNote and single-item returns across all disciplines', async () => {
+  ensureProcurementCategoryHook();
   const { renderDisciplineForm, buildDisciplineItem } = await import('../procurement/disciplines.js');
   const { describeItemProgress } = await import('../procurement/progress.js');
   const esc = v => String(v ?? '');
@@ -882,4 +889,255 @@ test('applicant can withdraw submitted/approved requests back to draft before pu
   })).request;
   assert.equal(patchedQuoted.items[0].quantity, 3);
   assert.equal(patchedQuoted.items[0].note, '撤回后改数量');
+});
+
+test('batch itemNotes and request notes propagate through workbench, inbox, reports, progress, inventory receipts, trash, and UI helpers', {timeout: 90_000}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gitpolar-procurement-notes-flow-'));
+  const server = await launch(directory);
+  t.after(async () => {
+    await server.stop();
+    await rm(directory, {recursive: true, force: true, maxRetries: 3});
+  });
+  const pc = (who, path, method = 'GET', input) =>
+    http(server, base + path, {who, method, ...(input !== undefined ? {input} : {})});
+
+  const setupResp = await http(server, '/api/setup', {method: 'POST', input: {username: 'superadmin', name: '超管', password}});
+  const superAdmin = {...expect(setupResp, 201).user, cookie: setupResp.cookie};
+  const users = {};
+  for (const [username, name, role] of [
+    ['member', '备注测试成员', 'reader'],
+    ['lead', '备注测试组长', 'writer'],
+    ['chief', '备注测试采购', 'writer'],
+  ]) {
+    const created = expect(await http(server, '/api/users', {who: superAdmin, method: 'POST', input: {username, name, role, password}}), 201).user;
+    const login = await http(server, '/api/login', {method: 'POST', input: {username, password}});
+    expect(login);
+    users[username] = {...created, cookie: login.cookie};
+  }
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.member.id, teamId: mechanical, role: 'member'}));
+  expect(await pc(superAdmin, '/assignments', 'PUT', {userId: users.lead.id, teamId: mechanical, role: 'lead'}));
+  expect(await pc(superAdmin, '/chiefs', 'POST', {userId: users.chief.id}), 201);
+
+  const req = expect(await pc(users.member, '/requests', 'POST', {
+    title: '全链路备注传递测试批次',
+    notes: '整单备注：周五赛前联调急用',
+    teamId: mechanical,
+    items: [
+      {kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件一轴承', spec: '6704ZZ', note: '件一发一号工位', quantity: 2, unit: '个', unitPriceCents: 100},
+      {kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件二螺钉', spec: 'M3×8', note: '', quantity: 10, unit: '颗', unitPriceCents: 10},
+      {kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件三垫片', spec: 'M3', note: '', quantity: 10, unit: '片', unitPriceCents: 5},
+      {kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件四铜柱', spec: 'M3×15', note: '', quantity: 8, unit: '颗', unitPriceCents: 30},
+      {kind: 'standard', discipline: 'mechanical', category: '线材', name: '件五硅胶线', spec: '16AWG', note: '件五超出预览上限仍须传递', quantity: 5, unit: '米', unitPriceCents: 250},
+    ],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${req.id}/actions`, 'POST', {action: 'submit'}));
+
+  // Workbench requests (申请批次) & items carry notes, previewItems[].note, and full itemNotes (including item #5)
+  const wb = expect(await pc(users.lead, '/workbench'));
+  const wbReq = wb.requests.find(r => r.id === req.id);
+  assert.equal(wbReq.notes, '整单备注：周五赛前联调急用');
+  assert.equal(wbReq.previewItems.length, 4);
+  assert.equal(wbReq.previewItems[0].note, '件一发一号工位');
+  assert.deepEqual(wbReq.itemNotes.map(n => n.note), ['件一发一号工位', '件五超出预览上限仍须传递']);
+  const wbItem5 = wb.items.find(it => it.id === req.items[4].id);
+  assert.equal(wbItem5.note, '件五超出预览上限仍须传递');
+  assert.equal(wbItem5.requestNotes, '整单备注：周五赛前联调急用');
+
+  // Searching by request-level notes matches both requests and items in workbench
+  const wbNoteSearch = expect(await pc(users.lead, `/workbench?q=${encodeURIComponent('赛前联调急用')}`));
+  assert.ok(wbNoteSearch.requests.some(r => r.id === req.id));
+  assert.equal(wbNoteSearch.items.length, 5);
+
+  // Inbox carries notes & itemNotes for approver
+  const leadInbox = expect(await pc(users.lead, '/inbox'));
+  const inboxReq = leadInbox.requests.find(r => r.id === req.id);
+  assert.equal(inboxReq.notes, '整单备注：周五赛前联调急用');
+  assert.deepEqual(inboxReq.itemNotes.map(n => n.note), ['件一发一号工位', '件五超出预览上限仍须传递']);
+
+  // Workbench category filter narrows items list to chosen category while preserving whole-batch summary in requests
+  const wbWire = expect(await pc(users.lead, `/workbench?category=${encodeURIComponent('线材')}`));
+  assert.equal(wbWire.items.length, 1);
+  assert.equal(wbWire.items[0].note, '件五超出预览上限仍须传递');
+  const wbWireReq = wbWire.requests.find(r => r.id === req.id);
+  assert.equal(wbWireReq.previewItems.length, 4);
+  assert.deepEqual(wbWireReq.itemNotes.map(n => n.note), ['件一发一号工位', '件五超出预览上限仍须传递']);
+
+  // Return item #1 individually; parent active itemNotes & previewItems exclude returned item #1, revision inherits parent notes
+  const ret1 = expect(await pc(users.lead, `/requests/${req.id}/actions`, 'POST', {
+    action: 'returnItem',
+    itemId: req.items[0].id,
+    reason: '型号需核对',
+  }));
+  const ret1Rev = expect(await pc(users.member, `/requests/${ret1.itemReturn.revisionId}`)).request;
+  assert.equal(ret1Rev.notes, '整单备注：周五赛前联调急用');
+  assert.equal(ret1Rev.items[0].note, '件一发一号工位');
+  // Editing an existing item without sending `note` preserves existing single-item note; explicit empty string clears it
+  const keptNote = expect(await pc(users.member, `/requests/${ret1Rev.id}`, 'PATCH', {
+    items: [{id: ret1Rev.items[0].id, kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件一轴承', spec: '6704ZZ', quantity: 3, unit: '个', unitPriceCents: 100}],
+  })).request;
+  assert.equal(keptNote.items[0].note, '件一发一号工位');
+  const clearedNote = expect(await pc(users.member, `/requests/${ret1Rev.id}`, 'PATCH', {
+    items: [{id: ret1Rev.items[0].id, kind: 'standard', discipline: 'mechanical', category: '标准件', name: '件一轴承', spec: '6704ZZ', note: '', quantity: 3, unit: '个', unitPriceCents: 100}],
+  })).request;
+  assert.equal(clearedNote.items[0].note, '');
+
+  // Parent inbox previewItems excludes returned item #1 while keeping active item #5 in itemNotes
+  expect(await pc(users.lead, `/requests/${req.id}/actions`, 'POST', {action: 'approve'}));
+  const chiefInbox = expect(await pc(users.chief, '/inbox'));
+  const chiefInboxReq = chiefInbox.requests.find(r => r.id === req.id);
+  assert.ok(!chiefInboxReq.previewItems.some(p => p.id === req.items[0].id));
+  assert.deepEqual(chiefInboxReq.itemNotes.map(n => n.note), ['件五超出预览上限仍须传递']);
+  expect(await pc(users.chief, `/requests/${req.id}/actions`, 'POST', {action: 'chiefApprove'}));
+
+  // Reports requests respect category filter for itemNotes, carry request notes, and report accurate returnedItemCount
+  const repAll = expect(await pc(users.chief, `/reports?teamId=${mechanical}`));
+  const repAllReq = repAll.requests.find(r => r.id === req.id);
+  assert.equal(repAllReq.returnedItemCount, 1);
+  assert.equal(repAllReq.activeItemCount, 4);
+  const repWire = expect(await pc(users.chief, `/reports?teamId=${mechanical}&category=${encodeURIComponent('线材')}`));
+  const repWireReq = repWire.requests.find(r => r.id === req.id);
+  assert.equal(repWireReq.notes, '整单备注：周五赛前联调急用');
+  assert.deepEqual(repWireReq.itemNotes.map(n => n.note), ['件五超出预览上限仍须传递']);
+
+  // Progress overview carries notes & active itemNotes
+  const overview = expect(await pc(users.chief, '/progress-overview'));
+  const ovReq = overview.requests.find(r => r.id === req.id);
+  assert.equal(ovReq.notes, '整单备注：周五赛前联调急用');
+  assert.deepEqual(ovReq.itemNotes.map(n => n.note), ['件五超出预览上限仍须传递']);
+
+  // Export ZIP BOM.csv includes 明细状态, 单件备注, and 申请说明
+  const exportedZip = expect(await pc(users.chief, '/export', 'POST', {itemIds: [req.items[0].id, req.items[4].id]}));
+  const bomCsv = Buffer.from(unzipSync(new Uint8Array(exportedZip))['BOM.csv']).toString('utf8');
+  assert.match(bomCsv, /明细状态/);
+  assert.match(bomCsv, /已退回/);
+  assert.match(bomCsv, /有效/);
+  assert.match(bomCsv, /件五超出预览上限仍须传递/);
+  assert.match(bomCsv, /整单备注：周五赛前联调急用/);
+
+  // Warehouse pending/received & inventory receipts carry item note & requestNotes and support note search
+  const whBefore = expect(await http(server, '/api/warehouse', {who: users.chief}));
+  const pending5 = whBefore.pending.find(p => p.id === req.items[4].id);
+  assert.equal(pending5.note, '件五超出预览上限仍须传递');
+  assert.equal(pending5.requestNotes, '整单备注：周五赛前联调急用');
+  expect(await receivePhoto(server, users.chief.cookie, req.items[4].id, 'C-08'), 201);
+  const whAfter = expect(await http(server, '/api/warehouse', {who: users.chief}));
+  const rec5 = whAfter.received.find(r => r.itemId === req.items[4].id);
+  assert.equal(rec5.note, '件五超出预览上限仍须传递');
+  assert.equal(rec5.requestNotes, '整单备注：周五赛前联调急用');
+  const invByItemNote = expect(await pc(users.chief, `/inventory?q=${encodeURIComponent('超出预览上限')}`));
+  assert.equal(invByItemNote.receipts.length, 1);
+  assert.equal(invByItemNote.receipts[0].note, '件五超出预览上限仍须传递');
+  assert.equal(invByItemNote.receipts[0].requestNotes, '整单备注：周五赛前联调急用');
+  const invByReqNote = expect(await pc(users.chief, `/inventory?q=${encodeURIComponent('赛前联调急用')}`));
+  assert.equal(invByReqNote.receipts.length, 1);
+
+  // Trash carries notes & itemNotes and matches q against request notes
+  const toTrash = expect(await pc(users.member, '/requests', 'POST', {
+    title: '回收站备注保留单',
+    notes: '回收站整单备注关键词XYZ',
+    teamId: mechanical,
+    items: [{kind: 'standard', discipline: 'mechanical', name: '待撤件', spec: 'M5', note: '回收站单件备注ABC', quantity: 1, unit: '件', unitPriceCents: 100}],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${toTrash.id}/trash`, 'POST', {reason: '测试撤单'}));
+  const trashRes = expect(await pc(users.member, `/trash?q=${encodeURIComponent('关键词XYZ')}`));
+  assert.equal(trashRes.requests.length, 1);
+  assert.equal(trashRes.requests[0].notes, '回收站整单备注关键词XYZ');
+  assert.equal(trashRes.requests[0].previewItems[0].note, '回收站单件备注ABC');
+  assert.deepEqual(trashRes.requests[0].itemNotes.map(n => n.note), ['回收站单件备注ABC']);
+
+  // P1-1 & P1-2: Historical quote batch hides withdrawn draft's private notes from non-lead chief;
+  // quotePackage excludes returned lines & includes requestNotes; restoring superseded quoted order as draft allows editing without FK error.
+  const stepFile = expect(await http(server, `${base}/files?name=plate.step`, {
+    method: 'POST', who: users.member, raw: Buffer.from('ISO-10303-21; plate;'),
+  }), 201).file;
+  const quotedReq = expect(await pc(users.member, '/requests', 'POST', {
+    title: '报价历史权限与恢复测试单',
+    notes: '原申请公开说明',
+    teamId: mechanical,
+    items: [
+      {kind: 'machining', discipline: 'mechanical', category: 'CNC', name: '件甲', spec: '6061', note: '件甲备注', quantity: 1, unit: '件', fileId: stepFile.id, threads: []},
+      {kind: 'machining', discipline: 'mechanical', category: 'CNC', name: '件乙', spec: '6061', note: '件乙备注', quantity: 1, unit: '件', fileId: stepFile.id, threads: []},
+    ],
+  }), 201).request;
+  expect(await pc(users.member, `/requests/${quotedReq.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${quotedReq.id}/actions`, 'POST', {action: 'approve'}));
+  const qBatch = expect(await pc(users.chief, '/quotes', 'POST', {itemIds: [quotedReq.items[0].id, quotedReq.items[1].id]}), 201).batch;
+  expect(await pc(users.chief, `/quotes/${qBatch.id}/results`, 'POST', {
+    returnIssues: true,
+    results: [
+      {itemId: quotedReq.items[0].id, expectedState: 'pending', reason: '壁厚过薄', verdict: 'issue'},
+      {itemId: quotedReq.items[1].id, expectedState: 'pending', activityPrice: '6.80'},
+    ],
+  }));
+  // Quote package excludes returned item (件甲) and includes passed item (件乙) + 申请说明
+  const qZip = expect(await pc(users.chief, `/quotes/${qBatch.id}/package`));
+  const qFiles = unzipSync(new Uint8Array(qZip));
+  const qCsv = Buffer.from(qFiles['BOM.csv']).toString('utf8');
+  assert.doesNotMatch(qCsv, /件甲/);
+  assert.match(qCsv, /件乙/);
+  assert.match(qCsv, /件乙备注/);
+  assert.match(qCsv, /原申请公开说明/);
+  // Revision request exposes parentNotes via revisionOf without polluting required 修复说明 (notes)
+  const qBatchAfter = expect(await pc(users.chief, `/quotes/${qBatch.id}`)).batch;
+  const returnedLine = qBatchAfter.lines.find(l => l.id === quotedReq.items[0].id);
+  const qRevDetail = expect(await pc(users.member, `/requests/${returnedLine.revisionId}`)).request;
+  assert.equal(qRevDetail.notes, '');
+  assert.equal(qRevDetail.revisionOf.parentNotes, '原申请公开说明');
+  // Withdraw parent back to draft & write private draft note -> non-lead chief must NOT read private draft note via historical quote batch OR revision detail!
+  expect(await pc(users.member, `/requests/${quotedReq.id}/actions`, 'POST', {action: 'withdraw'}));
+  expect(await pc(users.member, `/requests/${quotedReq.id}`, 'PATCH', {notes: '私密草稿备注SECRET999'}));
+  const qBatchHidden = expect(await pc(users.chief, `/quotes/${qBatch.id}`)).batch;
+  assert.equal(qBatchHidden.lines.find(l => l.id === quotedReq.items[0].id).requestNotes, '');
+  const qRevChiefView = expect(await pc(users.chief, `/requests/${returnedLine.revisionId}`)).request;
+  assert.equal(qRevChiefView.revisionOf.parentNotes, '');
+  const qRevMemberView = expect(await pc(users.member, `/requests/${returnedLine.revisionId}`)).request;
+  assert.equal(qRevMemberView.revisionOf.parentNotes, '私密草稿备注SECRET999');
+  // Now re-approve, quote pass, supersede into trash, restore as draft -> editing items must succeed without FK error!
+  expect(await pc(users.member, `/requests/${quotedReq.id}/actions`, 'POST', {action: 'submit'}));
+  expect(await pc(users.lead, `/requests/${quotedReq.id}/actions`, 'POST', {action: 'approve'}));
+  const qBatch2 = expect(await pc(users.chief, '/quotes', 'POST', {itemIds: [quotedReq.items[1].id]}), 201).batch;
+  expect(await pc(users.chief, `/quotes/${qBatch2.id}/results`, 'POST', {
+    returnIssues: false,
+    results: [{itemId: quotedReq.items[1].id, expectedState: 'pending', activityPrice: '6.80'}],
+  }));
+  expect(await pc(users.member, '/requests', 'POST', {
+    title: '替代新单',
+    teamId: mechanical,
+    supersedesRequestId: quotedReq.id,
+    items: [{kind: 'standard', discipline: 'mechanical', name: '替代件', spec: 'M6', note: '替代备注', quantity: 1, unit: '件', unitPriceCents: 50}],
+  }), 201);
+  const restoredSup = expect(await pc(users.member, `/requests/${quotedReq.id}/restore`, 'POST', {}));
+  assert.equal(restoredSup.restoredAsDraft, true);
+  const activeItemAfterRestore = restoredSup.request.items.find(it => it.id === quotedReq.items[1].id);
+  const editedRestored = expect(await pc(users.member, `/requests/${quotedReq.id}`, 'PATCH', {
+    notes: '恢复后修改整单备注成功',
+    items: [{...activeItemAfterRestore, note: '恢复后修改单件备注成功'}],
+  })).request;
+  assert.equal(editedRestored.notes, '恢复后修改整单备注成功');
+  assert.equal(editedRestored.items.find(it => it.id === quotedReq.items[1].id).note, '恢复后修改单件备注成功');
+
+  // Frontend progress helpers render itemNotes + notes + digest note indicators with real HTML escaping
+  ensureProcurementCategoryHook();
+  const { renderBatchItemsDigest, renderBatchNotesSummary } = await import('../procurement/progress.js');
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const xssRow = {
+    itemCount: 2,
+    notes: '含特殊字符 <script>"&</script>',
+    previewItems: [{id: 'p1', name: '件一<A>', quantity: 1, note: '注"<b>&</b>'}],
+    itemNotes: [
+      {itemId: 'p1', name: '件一<A>', note: '注"<b>&</b>'},
+      {itemId: 'p5', name: '件五硅胶线', note: '件五超出预览上限仍须传递'},
+    ],
+  };
+  const digestHtml = renderBatchItemsDigest(xssRow, { esc });
+  assert.match(digestHtml, /pc-digest-note-dot/);
+  assert.doesNotMatch(digestHtml, /<b>/);
+  assert.match(digestHtml, /&quot;&lt;b&gt;&amp;&lt;\/b&gt;/);
+  const batchNotesHtml = renderBatchNotesSummary(xssRow, { esc });
+  assert.doesNotMatch(batchNotesHtml, /<script>/);
+  assert.match(batchNotesHtml, /&lt;script&gt;&quot;&amp;&lt;\/script&gt;/);
+  assert.match(batchNotesHtml, /件五硅胶线：.*件五超出预览上限仍须传递/);
+  const reqOnlyHtml = renderBatchNotesSummary(xssRow, { esc, includeItemNotes: false });
+  assert.doesNotMatch(reqOnlyHtml, /件五硅胶线/);
+  assert.match(reqOnlyHtml, /申请备注：/);
 });

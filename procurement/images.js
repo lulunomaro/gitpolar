@@ -117,15 +117,12 @@ export function renderImageUploader({
 }) {
   const readyCount = images.filter(img => !img.uploading).length;
   const heading = title || (compact ? '整单补充图片（选填）' : '上传参考图片 / 截图（选填）');
-  const subtitle = hint || (compact
-    ? '可在此区 Ctrl+V 粘贴整单截图或选择图片（最多 10 张）'
-    : '支持 Ctrl+C / Ctrl+V 直接粘贴截图、拖拽图片或选择文件（PNG/JPG/WebP/GIF，最多 10 张，单张 ≤ 16 MiB）');
   const cards = images.length
     ? `<div class="pc-img-grid">${images.map((img, idx) => {
         const src = img.previewUrl || (img.id ? fileUrl(img.id) : '');
         const label = img.name || `图片 ${idx + 1}`;
         return `<div class="pc-img-card${img.uploading ? ' is-uploading' : ''}" data-img-key="${esc(img._localId || img.id || idx)}">
-          <button type="button" class="pc-img-thumb-btn" data-do="view-upload-image" data-scope="${esc(scope)}" data-index="${idx}" title="点击查看大图：${esc(label)}"${img.uploading ? ' disabled' : ''}>
+          <button type="button" class="pc-img-thumb-btn" data-do="view-upload-image" data-scope="${esc(scope)}" data-index="${idx}" title="${esc(label)}"${img.uploading ? ' disabled' : ''}>
             ${src ? `<img src="${esc(src)}" alt="${esc(label)}" loading="lazy">` : ''}
             ${img.uploading ? '<span class="pc-img-state">上传中…</span>' : ''}
           </button>
@@ -142,7 +139,7 @@ export function renderImageUploader({
         ${icon('image')}
         <div>
           <strong>${esc(heading)}</strong>
-          <small>${esc(subtitle)}</small>
+          ${hint ? `<small>${esc(hint)}</small>` : ''}
         </div>
       </div>
       <div class="buttons">
@@ -232,7 +229,6 @@ export function renderSideImageGallery(entries, { esc, icon, title = '上传图�
   return `<div class="pc-side-gallery">
     <div class="pc-side-gallery-head">
       <strong>${icon('image')}${esc(title)} <span class="counter">${entries.length}</span></strong>
-      <small>点击缩略图查看大图</small>
     </div>
     <div class="pc-side-gallery-grid">
       ${entries.map((entry, i) => `<div class="pc-side-gallery-item">

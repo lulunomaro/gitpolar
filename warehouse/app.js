@@ -8,7 +8,7 @@ const navigation = mountProcurementTabs($('#tabs'), true);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = (name, size = 16) => {
   const [height,width,path] = icons[name];
-  return `<svg width="${size}" height="${size}" viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="currentColor">${path}</svg>`;
+  return `<svg class="gp-icon" width="${size}" height="${size}" viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="currentColor">${path}</svg>`;
 };
 const photoUrl = id => '/api/warehouse/receipts/' + encodeURIComponent(id) + '/photo';
 const dateFormat = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Asia/Shanghai'});
@@ -83,7 +83,8 @@ function showRows() {
   const q = $('#query').value.trim().toLocaleLowerCase();
   const baseRows = (received ? receivedByTeam : pendingByTeam).filter(row => {
     const pickupText = (row.logistics?.pickups || []).map(p => `${p.pickupCode || ''} ${p.pickupStation || ''}`).join(' ');
-    return [row.name,row.spec,row.note,row.category,row.teamName,row.applicantName,row.requestTitle,row.actorName,row.location,row.logistics?.stageLabel,row.logistics?.trackingNumber,pickupText]
+    const kindText = row.requestKind === 'cnc' ? 'cnc 加工' : '';
+    return [row.name,row.spec,row.note,row.requestNotes,row.category,row.teamName,row.applicantName,row.requestTitle,row.actorName,row.location,row.logistics?.stageLabel,row.logistics?.trackingNumber,pickupText,kindText]
       .some(value => value?.toLocaleLowerCase().includes(q));
   });
   for (const link of document.querySelectorAll('[data-view]')) {
@@ -129,23 +130,26 @@ function showRows() {
   if (!rows.length) {
     const filtered = Boolean(q || chosenTeam || activeActor);
     const title = filtered ? '没有匹配的物料' : received ? '暂无入库记录' : '暂无待入库物料';
-    const hint = filtered ? '可以尝试切换车组、清除入库人筛选或更换关键词。' : received ? '完成入库后，可在这里查看照片、入库人和时间。' : '采购总负责人审批通过后，物料会逐项显示在这里。';
-    $('#rows').innerHTML = `<div class="empty">${icon(received ? 'check-circle' : 'inbox',26)}<strong>${title}</strong>${hint}</div>`;
+    $('#rows').innerHTML = `<div class="empty">${icon(received ? 'check-circle' : 'inbox',26)}<strong>${title}</strong></div>`;
     return;
   }
   $('#rows').innerHTML = rows.map(row => {
     const thumb = received && row.hasPhoto ? `<img class="thumb" src="${photoUrl(row.id)}" alt="" loading="lazy">` : `<span class="mark">${icon(received ? 'check' : 'inbox')}</span>`;
+    const isCnc = row.requestKind === 'cnc';
+    const cncTag = isCnc ? '<span class="cnc-badge">CNC 加工</span>' : '';
     const teamTag = row.teamName ? `<span class="team-badge">${escape(row.teamName)}</span>` : '';
-    const log = !received ? row.logistics : null;
-    const stageBadge = log?.stageLabel ? `<span class="wh-stage" data-stage="${escape(log.stage)}">${escape(log.stageLabel)}</span>` : '';
+    const log = !received && !isCnc ? row.logistics : null;
+    const stageBadge = !received && isCnc
+      ? '<span class="wh-stage" data-stage="arrived">加工完成 · 待入库</span>'
+      : (log?.stageLabel ? `<span class="wh-stage" data-stage="${escape(log.stage)}">${escape(log.stageLabel)}</span>` : '');
     const pickupTags = (log?.pickups || []).filter(p => p.pickupCode || p.pickupStation).map(p =>
       `<span class="wh-pickup">${p.pickupCode ? `取件码 <b>${escape(p.pickupCode)}</b>` : '已到货'}${p.pickupStation ? ` · ${escape(p.pickupStation)}` : ''}</span>`
     ).join('');
-    const detail = [row.spec,row.note ? '备注：' + row.note : '',row.applicantName ? '申请：' + row.applicantName : '',row.requestTitle].filter(Boolean).join(' · ');
+    const detail = [row.spec,row.note ? '单件备注：' + row.note : '',row.requestNotes ? '申请备注：' + row.requestNotes : '',row.applicantName ? '申请：' + row.applicantName : '',row.requestTitle].filter(Boolean).join(' · ');
     const trace = received
       ? `<small class="inbound-trace"><strong class="actor-name">入库人：${escape(row.actorName || '历史未记录')}</strong> · ${escape(time(row.receivedAt))}</small>`
       : (pickupTags ? `<div class="wh-pickup-row">${pickupTags}</div>` : (log?.trackingNumber ? `<small>${escape([log.carrier, log.trackingNumber].filter(Boolean).join(' '))}</small>` : ''));
-    return `<article class="row" data-id="${escape(row.id)}">${thumb}<div><div class="row-title"><button type="button" class="item-link">${escape(row.name)}</button><span class="category">${escape(row.category)}</span>${teamTag}${stageBadge}</div><small>${escape(detail)}</small>${trace}</div><div class="row-end"><strong>${escape(row.quantity)} ${escape(row.unit)}</strong><small>${escape(received ? (row.location || '未填库位') : '登记入库 ›')}</small></div></article>`;
+    return `<article class="row" data-id="${escape(row.id)}">${thumb}<div><div class="row-title"><button type="button" class="item-link">${escape(row.name)}</button>${cncTag}<span class="category">${escape(row.category)}</span>${teamTag}${stageBadge}</div><small>${escape(detail)}</small>${trace}</div><div class="row-end"><strong>${escape(row.quantity)} ${escape(row.unit)}</strong><small>${escape(received ? (row.location || '未填库位') : '登记入库 ›')}</small></div></article>`;
   }).join('');
 }
 
@@ -173,7 +177,11 @@ async function load() {
     records = data;
     syncTeamControls();
     const cart = readStoredCart(cartStorageKey(data.procurement));
-    navigation.setCartCount(cart ? cart.drafts[cart.active].items.length : 0);
+    const activeDraft = cart ? cart.drafts[cart.active] : null;
+    const procCount = activeDraft?.requestKind === 'cnc' ? (cart.drafts.local?.items?.length || 0) : (activeDraft?.items?.length || 0);
+    const cncCount = activeDraft?.requestKind === 'cnc' ? (activeDraft?.items?.length || 0) : (cart?.drafts?.cnc?.items?.length || 0);
+    navigation.setCartCount(procCount);
+    navigation.setCncCartCount(cncCount);
     navigation.update(data.procurement);
     navigation.select('warehouse');
     $('#loading').hidden = true;
@@ -193,23 +201,28 @@ function openItem(id) {
   if (!row) return;
   selected = row;
   clearPhoto(); form.reset(); photoError('');
-  $('#dialog-title').textContent = received ? '入库凭证' : '物料入库';
+  const isCnc = row.requestKind === 'cnc';
+  $('#dialog-title').textContent = received ? '入库凭证' : (isCnc ? 'CNC 零件入库' : '物料入库');
   $('#material-name').textContent = row.name;
-  const pickupHint = !received && row.logistics?.pickups?.length
-    ? ' · ' + row.logistics.pickups.map(p => [p.pickupCode ? `取件码 ${p.pickupCode}` : '已到站', p.pickupStation].filter(Boolean).join(' ')).join(' / ')
-    : (!received && row.logistics?.stageLabel ? ` · 物流：${row.logistics.stageLabel}` : '');
-  $('#material-detail').textContent = [row.spec,row.note ? '单件备注：' + row.note : '',row.quantity + ' ' + row.unit,row.teamName,row.applicantName ? '申请：' + row.applicantName : '',row.requestTitle].filter(Boolean).join(' · ') + pickupHint;
+  const pickupHint = isCnc
+    ? (!received ? ' · CNC 加工完成待入库' : '')
+    : (!received && row.logistics?.pickups?.length
+      ? ' · ' + row.logistics.pickups.map(p => [p.pickupCode ? `取件码 ${p.pickupCode}` : '已到站', p.pickupStation].filter(Boolean).join(' ')).join(' / ')
+      : (!received && row.logistics?.stageLabel ? ` · 物流：${row.logistics.stageLabel}` : ''));
+  $('#material-detail').textContent = [row.spec,!received && row.note ? '单件备注：' + row.note : '',!received && row.requestNotes ? '申请备注：' + row.requestNotes : '',row.quantity + ' ' + row.unit,row.teamName,row.applicantName ? '申请：' + row.applicantName : '',row.requestTitle].filter(Boolean).join(' · ') + pickupHint;
   form.hidden = received;
   $('#record').hidden = !received;
   if (received) {
     const fields = [
+      ...(isCnc ? [['申请类型', 'CNC 加工单']] : []),
       ['入库人',row.actorName || '历史未记录'],
       ['入库时间',time(row.receivedAt)],
       ['库位',row.location || '未填写'],
       ...(row.note ? [['单件备注', row.note]] : []),
+      ...(row.requestNotes ? [['申请备注', row.requestNotes]] : []),
       ['所属车组',row.teamName || '未分组'],
       ['申请人',row.applicantName || '—'],
-      ['采购申请单',row.requestTitle || '—'],
+      [isCnc ? 'CNC 加工单' : '采购申请单',row.requestTitle || '—'],
     ];
     $('#record-fields').innerHTML = fields.map(([k,v]) => `<dt>${k}</dt><dd>${escape(v)}</dd>`).join('');
     const showRequestLink = Boolean(row.requestId && row.canOpenRequest !== false);
@@ -219,7 +232,7 @@ function openItem(id) {
     $('#no-photo').hidden = Boolean(row.hasPhoto);
     if (row.hasPhoto) $('#proof').src = photoUrl(row.id); else $('#proof').removeAttribute('src');
   }
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 async function pickPhoto(chosen) {
@@ -312,5 +325,5 @@ $('#refresh').onclick = () => { feedback(''); load(); };
 $('#loading').onclick = event => { if (event.target.id === 'retry') { feedback(''); load(); } };
 window.addEventListener('hashchange',showRows);
 window.addEventListener('pageshow',event => { if (event.persisted) load(); });
-document.querySelectorAll('[data-icon]').forEach(node => { node.innerHTML = icon(node.dataset.icon,node.closest('h1') ? 25 : 16); });
+document.querySelectorAll('[data-icon]').forEach(node => { node.innerHTML = icon(node.dataset.icon,node.closest('h1') ? 22 : 16); });
 load();

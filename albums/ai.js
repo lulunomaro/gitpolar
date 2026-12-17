@@ -138,10 +138,10 @@ export function setupAlbumAI({api, getRepo, getPhoto, render}) {
   function hint() {
     if (error) return ['无法读取识别结果',error];
     if (!status) return ['正在读取相册索引',''];
-    if (!status.enabled) return ['尚未启用相册 AI','启用 NAS 上的 Immich 机器学习服务后可使用此视图。'];
+    if (!status.enabled) return ['尚未启用相册 AI',''];
     if (loading) return ['正在搜索…',''];
     if (!status.ready && status.total) return ['等待识别结果',state.textContent];
-    if (key === 'ai' && !query()) return mode === 'text' ? ['搜索照片中的文字','在上方搜索框输入标牌、海报或截图中的文字。'] : ['用中文描述你要找的照片','可以输入「一群人在室内合影」或「桌上的工具」。'];
+    if (key === 'ai' && !query()) return mode === 'text' ? ['搜索照片中的文字',''] : ['描述搜图',''];
     return key === 'people' ? ['没有匹配的人物分组',''] : ['没有符合条件的照片',''];
   }
   function showPeople(root) {

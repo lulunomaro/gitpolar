@@ -15,6 +15,7 @@ import {
   alerts,
   importSarif,
 } from './ci.mjs';
+import { createNotification, getSiteAdminIds, getUserDisplayName, notifyRepoChange } from './notifications.mjs';
 
 export async function globalCollab(req, res, path) {
   const user = requireAuth(req, res);
@@ -76,6 +77,15 @@ async function publish(repo, user, v) {
     )
     .run(repo.id, v.name, v.version, path, oid, file.size, user.id, new Date().toISOString());
   if (!created.changes) fail(409, '此软件包版本已存在。');
+  notifyRepoChange({
+    repo,
+    actor: user,
+    eventType: 'repo_package_published',
+    title: `仓库「${repo.name}」发布了软件包 ${v.name}@${v.version}`,
+    body: `${getUserDisplayName(user)} 从 ${v.ref} 发布了 ${path}`,
+    linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/packages`,
+    meta: { packageName: v.name, version: v.version },
+  });
   return { id: Number(created.lastInsertRowid) };
 }
 export const collaborationRoute =
@@ -184,22 +194,50 @@ export async function repoCollab(req, res, repo, user, action, params, changed) 
       if (third) {
         requireManager(repo, user);
         if (!['open', 'resolved'].includes(v.state)) fail(400, '报告状态无效。');
+        const existingReport = db
+          .prepare('SELECT id, author_id, title FROM private_reports WHERE id=? AND repo_id=?')
+          .get(Number(third), repo.id);
         if (
           !db
             .prepare('UPDATE private_reports SET state=? WHERE id=? AND repo_id=?')
             .run(v.state, Number(third), repo.id).changes
         )
           fail(404, '找不到该报告。');
-      } else
+        if (existingReport) {
+          createNotification({
+            recipients: [existingReport.author_id],
+            category: 'repo',
+            eventType: 'repo_security_report_state',
+            title: `仓库「${repo.name}」私密安全报告已${v.state === 'resolved' ? '标记为已解决' : '重新打开'}`,
+            body: `${getUserDisplayName(user)} 更新了报告「${existingReport.title}」的状态`,
+            linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/security`,
+            actor: user,
+            meta: { repo: repo.name, reportId: existingReport.id },
+          });
+        }
+      } else {
+        const repTitle = field(v.title, 160, '标题');
+        const repBody = field(v.body, 6000, '报告');
         db.prepare(
           'INSERT INTO private_reports(repo_id,author_id,title,body,created_at) VALUES(?,?,?,?,?)',
         ).run(
           repo.id,
           user.id,
-          field(v.title, 160, '标题'),
-          field(v.body, 6000, '报告'),
+          repTitle,
+          repBody,
           new Date().toISOString(),
         );
+        createNotification({
+          recipients: [repo.creator_id, ...getSiteAdminIds()],
+          category: 'repo',
+          eventType: 'repo_security_report',
+          title: `仓库「${repo.name}」收到私密安全报告：${repTitle}`,
+          body: `${getUserDisplayName(user)} 提交了一份私密安全报告，请仓库维护者查看`,
+          linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/security`,
+          actor: user,
+          meta: { repo: repo.name },
+        });
+      }
       return send({ ok: true }, third ? 200 : 201);
     }
     if (sub === 'sarif' && method === 'POST')
@@ -237,6 +275,14 @@ export async function repoCollab(req, res, repo, user, action, params, changed) 
       db.prepare(
         'INSERT INTO ci_settings VALUES(?,?) ON CONFLICT(repo_id) DO UPDATE SET auto=excluded.auto',
       ).run(repo.id, +v.auto);
+      notifyRepoChange({
+        repo,
+        actor: user,
+        eventType: 'repo_rules',
+        title: `仓库「${repo.name}」合并与自动化规则已更新`,
+        body: `${getUserDisplayName(user)} 更新了仓库规则（评审要求：${v.requireReview ? '开启' : '关闭'}，自动检查：${v.auto ? '开启' : '关闭'}）`,
+        linkUrl: `/#/repos/${encodeURIComponent(repo.name)}/settings`,
+      });
       return send({ ok: true });
     }
   }

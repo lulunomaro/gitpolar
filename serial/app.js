@@ -1,7 +1,7 @@
 /*
- * standrobot串口 — gitpolar 前端集成适配版（修改日期：2026-12-03）
+ * standrobot串口 — gitpolar 前端集成适配版（修改日期：2026-12-04）
  * 基于 Polarbear_SerialWeb (https://github.com/zici233/Polarbear_SerialWeb) 与 Conductance-lab / SerialWeb 修改，遵循 GNU AGPL v3.0 许可发布。
- * StandardRobot++ 串口帧与调试协议参考 Serial_Port_Assistant (MIT)。完整对应源码可通过页面菜单「下载离线版到本地」(/serial/offline.html) 获取。
+ * StandardRobot++ 串口帧与调试协议参考 Serial_Port_Assistant (MIT)。完整对应源码可通过页面菜单「下载单文件离线版」(/serial/offline.html) 获取。
  */
     (() => {
       const VERSION = '2.1';
@@ -35,11 +35,46 @@
       const CHART_COLORS = ['#1d7af2', '#0e9f6e', '#d97706', '#c2410c', '#8b5cf6', '#ef4444', '#14b8a6', '#ec4899'];
       const CHART_COLOR_NAMES = ['蓝色', '绿色', '黄色', '橙色', '紫色', '红色', '青色', '粉色'];
       const TIMELINE_BIN_MAGIC = new Uint8Array([0x57, 0x53, 0x4c, 0x42, 0x49, 0x4e, 0x31, 0x00]);
+      const USB_COM_VENDOR_IDS = [
+        0x0483, // STMicroelectronics (DJI C板 STM32F407 / 达妙 DM板 STM32H723 / ST-LINK VCP)
+        0x1A86, // WCH 沁恒 (CH340 / CH341 / CH342 / CH343 / CH344 / CH347 / CH9102 / CH32V)
+        0x4348, // WinChipHead 沁恒旧版 CH340/CH341
+        0x10C4, // Silicon Labs (CP2102 / CP2104 / CP2105 / CP2108 / CP2102N)
+        0x0403, // FTDI (FT232R / FT232H / FT2232 / FT4232 / FT231X)
+        0x303A, // Espressif (ESP32-S2/S3/C3/C6/H2/P4 USB Serial & Horco CMSIS-DAP v2)
+        0x067B, // Prolific (PL2303 / PL2303HX / PL2303TA / PL2303GC)
+        0x0D28, // ARM / DAPLink / CMSIS-DAP Virtual COM Port
+        0xC251, // Keil / ARM CMSIS-DAP / ULINK CDC
+        0x1366, // SEGGER J-Link CDC UART
+        0x28E9, // GigaDevice 兆易创新 GD32 USB CDC & GD-Link
+        0x2E3C, // Artery 雅特力 AT32 USB CDC & AT-Link
+        0x34B7, // MindMotion 灵动微 / Geeklink CMSIS-DAP
+        0x2F81, // HPMicro 先楫半导体 USB CDC
+        0x2E8A, // Raspberry Pi RP2040 / RP2350 CDC & Debugprobe
+        0x2341, 0x2A03, // Arduino
+        0x239A, // Adafruit
+        0x1B4F, // SparkFun
+        0x16C0, // PJRC Teensy / VOTI USB CDC
+        0x04D8, 0x03EB, // Microchip / Atmel MCP2200 / MCP2221 / SAM / EDBG
+        0x1FC9, 0x15A2, // NXP / Freescale MCU-Link / LPC-Link2 / i.MX RT CDC
+        0x0451, 0x1CBE, // Texas Instruments XDS110 / MSP430 / Tiva CDC
+        0x04B4, 0x058B, // Cypress / Infineon KitProg3 / USB-Serial
+        0x1915, // Nordic nRF USB CDC
+        0x04E2, // MaxLinear / Exar XR21B1411 / XR21V1410
+        0x0557, // ATEN UC232A
+        0x9710, // MosChip USB-Serial
+        0x04D9, // Holtek USB-UART
+        0x1D50, // OpenMoko / Black Magic Probe / CANable CDC
+        0x0525, 0x1D6B, // Linux USB Gadget Serial (Jetson / RK3588 / RDK / OrangePi)
+        0x1209  // pid.codes open-source USB CDC
+      ];
+      const USB_COM_PORT_FILTERS = USB_COM_VENDOR_IDS.map((usbVendorId) => ({ usbVendorId }));
       const appEl = document.getElementById('serialweb-root') || document.body;
 
       const refs = {
         topbar: document.getElementById('app-topbar'),
         extensionPanel: document.getElementById('extension-panel'),
+        onlyUsbCom: document.getElementById('only-usb-com'),
         serialModeBtn: document.getElementById('serial-mode-btn'),
         parserModeBtn: document.getElementById('parser-mode-btn'),
         statusPill: document.querySelector('.status-pill'),
@@ -257,6 +292,7 @@
           dataBits: 8,
           stopBits: 1,
           parity: 'none',
+          onlyUsbCom: true,
           releaseSignalsOnBlur: false,
           flowControl: 'none',
           signalDtr: false,
@@ -1493,7 +1529,13 @@
 
       function applyTimelineGraphConfig(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
-        applyUserConfigSnapshot(snapshot.userConfig, { persist: false });
+        const userConfig = snapshot.userConfig && typeof snapshot.userConfig === 'object'
+          ? { ...snapshot.userConfig }
+          : snapshot.userConfig;
+        if (userConfig && window.GitpolarAppearance?.current?.colorMode) {
+          userConfig.theme = window.GitpolarAppearance.current.colorMode;
+        }
+        applyUserConfigSnapshot(userConfig, { persist: false });
       }
 
       function resolveTheme(theme) {
@@ -1788,6 +1830,14 @@
         syncOverlayBackdropState();
         refs.serialModeBtn?.classList.toggle('is-active', !state.layoutExpanded);
         refs.parserModeBtn?.classList.toggle('is-active', state.layoutExpanded);
+        if (refs.serialModeBtn) {
+          if (!state.layoutExpanded) refs.serialModeBtn.setAttribute('aria-current', 'page');
+          else refs.serialModeBtn.removeAttribute('aria-current');
+        }
+        if (refs.parserModeBtn) {
+          if (state.layoutExpanded) refs.parserModeBtn.setAttribute('aria-current', 'page');
+          else refs.parserModeBtn.removeAttribute('aria-current');
+        }
         refs.logoModeSwitch?.classList.toggle('parser-active', state.layoutExpanded);
       }
 
@@ -1951,6 +2001,7 @@
       }
 
       function isLocalOfflineRuntime() {
+        if (window.__STANDROBOT_OFFLINE_STANDALONE) return true;
         const host = window.location.hostname;
         return window.location.protocol === 'file:'
           || host === 'localhost'
@@ -2051,9 +2102,9 @@
       function addInitialWebSerialStatusLog() {
         state.serial.supported = isWebSerialApiAvailable();
         if (state.serial.supported) {
-          addSystemLog('Web Serial API 已就绪，点击左侧「连接设备」即可直接选择本机串口。', 'meta');
+          addSystemLog('Web Serial API 已就绪', 'meta');
         } else if (!window.isSecureContext && window.location.protocol === 'http:') {
-          addSystemLog('当前为 HTTP 访问，浏览器已禁用串口权限；请点击上方按钮切换至内网 HTTPS 连接。', 'error');
+          addSystemLog('当前为 HTTP 访问，浏览器已禁用串口权限；请先安装内网根证书并切换至 HTTPS 访问。', 'error');
         } else {
           addSystemLog('当前浏览器不支持 Web Serial API，请使用桌面版 Chrome 或 Edge 访问。', 'error');
         }
@@ -2593,8 +2644,15 @@
         refs.connectBtn.classList.toggle('is-release-hold', releaseActive || reconnecting);
         refs.connectBtn.classList.toggle('is-hint-error', !state.serial.supported || (hintActive && state.ui.connectHintKind === 'error'));
         if (!state.serial.supported) {
-          refs.connectBtn.textContent = '不支持 Web Serial API';
-          refs.connectBtn.title = '请使用桌面 Chrome 或 Edge，并通过 HTTPS 或 localhost 访问。';
+          const isHttpLan = !window.isSecureContext && window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+          if (isHttpLan) {
+            refs.serialStatusText.textContent = '首次需安装证书启用串口';
+            refs.connectBtn.textContent = '安装证书并连接串口';
+            refs.connectBtn.title = '首次使用自动下载安装内网证书，完成后自动进入 HTTPS 打开 COM 串口';
+          } else {
+            refs.connectBtn.textContent = '不支持 Web Serial API';
+            refs.connectBtn.title = '请使用桌面 Chrome 或 Edge，并通过 HTTPS 或 localhost 访问。';
+          }
           updateSignalControlsUI();
           return;
         }
@@ -2658,6 +2716,7 @@
         const autoHardwareFlowConfigured = state.settings.flowControl === 'hardware';
         const rtsManaged = effective.autoHardwareFlow;
 
+        if (refs.onlyUsbCom) refs.onlyUsbCom.checked = state.settings.onlyUsbCom !== false;
         refs.releaseOnBlur.checked = state.settings.releaseSignalsOnBlur;
         refs.releaseOnBlur.disabled = !state.serial.supported;
         refs.releaseOnBlurChip.classList.toggle('is-disabled', !state.serial.supported);
@@ -3220,7 +3279,7 @@
           const options = getSerialOpenOptions({ commit: true });
           syncSerialOptionState(options);
           port = source === 'manual'
-            ? await navigator.serial.requestPort()
+            ? await navigator.serial.requestPort(state.settings.onlyUsbCom !== false ? { filters: USB_COM_PORT_FILTERS } : {})
             : (preferredPort || state.serial.portHint);
           if (!port) return false;
           state.serial.port = port;
@@ -3724,8 +3783,11 @@
         if (!state.serial.supported || state.serial.connected) return;
         try {
           const authorizedPorts = await navigator.serial.getPorts();
-          if (authorizedPorts.length === 1) {
-            await connectSerial('auto-initial', authorizedPorts[0]);
+          const candidatePorts = state.settings.onlyUsbCom !== false
+            ? authorizedPorts.filter((item) => Boolean(item?.getInfo?.()?.usbVendorId))
+            : authorizedPorts;
+          if (candidatePorts.length === 1) {
+            await connectSerial('auto-initial', candidatePorts[0]);
           }
         } catch (error) {
           console.error(error);
@@ -3822,7 +3884,7 @@
         const realtimeRow = `
           <button class="timeline-pick-item ${value === 'realtime' ? 'active' : ''}" data-timeline-pick="realtime">
             <span class="timeline-pick-name">实时模式</span>
-            <span class="timeline-pick-meta">${state.recording.active ? '当前录制中' : '串口实时数据流'}</span>
+            ${state.recording.active ? '<span class="timeline-pick-meta">当前录制中</span>' : ''}
           </button>
         `;
 
@@ -3873,7 +3935,6 @@
           `
             <button class="timeline-pick-item timeline-import-item" data-import-timeline="1">
               <span class="timeline-pick-name">导入时间线</span>
-              <span class="timeline-pick-meta">从 BIN / TXT / CSV 时间线文件导入原始数据与配置</span>
             </button>
           `
         ].join('');
@@ -5065,8 +5126,8 @@
       function getRobotChartGroupHint(chart) {
         const count = chart.bindings.length;
         const hasData = chart.bindings.some((key) => state.derived.numericSeries[key]?.length);
-        if (!count || !hasData) return chart.robotGroup || count ? '等待对应数据包；收到数据后自动绘制。' : '选择数据包后自动绑定通道。';
-        return '已绑定 ' + count + ' 个通道；展开“选择通道”可勾选需要显示的曲线。';
+        if (!count || !hasData) return '等待数据';
+        return '已绑定 ' + count + ' 个通道';
       }
 
       function syncRobotChartBindings() {
@@ -5134,7 +5195,7 @@
           const packet = robot.latestPackets[group];
           const meta = packet ? 'ID 0x' + packet.id.toString(16).toUpperCase().padStart(2, '0') + ' · 设备时间戳 ' + packet.deviceTimestamp : '等待数据包';
           const fields = packet ? Object.entries(packet.values).map(([key, value]) => `<div class="robot-packet-field"><dt title="${escapeHtml(key)}">${escapeHtml(getRobotInfoFieldLabel(key))}</dt><dd>${escapeHtml(formatRobotInfoValue(key, value))}</dd></div>`).join('') : '';
-          return `<section class="robot-packet-card" data-robot-packet="${group}" data-packet-state="${packet ? 'received' : 'waiting'}"><div class="robot-packet-head"><strong>${title}</strong><small>${meta}</small></div>${packet ? '<dl class="robot-packet-fields">' + fields + '</dl>' : '<div class="panel-subtitle">收到对应数据后在此显示。</div>'}</section>`;
+          return `<section class="robot-packet-card" data-robot-packet="${group}" data-packet-state="${packet ? 'received' : 'waiting'}"><div class="robot-packet-head"><strong>${title}</strong><small>${meta}</small></div>${packet ? '<dl class="robot-packet-fields">' + fields + '</dl>' : ''}</section>`;
         }).join('');
       }
 
@@ -5313,7 +5374,7 @@
         ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
         if (!values) {
           ctx.fillStyle = theme.getPropertyValue('--text-soft').trim();
-          ctx.font = '12px sans-serif'; ctx.fillText('等待姿态数据 · 当前为零位示意', 12, height - 10);
+          ctx.font = '12px sans-serif'; ctx.fillText('等待姿态数据', 12, height - 10);
         }
       }
 
@@ -6825,7 +6886,7 @@
           chart.alignScale = true;
         }
 
-        const barConfig = '<div class="panel-subtitle">柱状图显示所选通道的最新值，纵轴保留协议原始单位。</div>';
+        const barConfig = '';
         const settingsIcon = `
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="3.2"></circle>
@@ -6855,7 +6916,7 @@
         const scopeTiming = chart.type === 'bar' ? '' : `<div class="chart-config-pair">
           <div class="chart-config-field"><label>采样周期 Δt (ms)</label><input type="number" data-chart-fft-frame-interval value="${escapeHtml(chart.fftFrameIntervalMs)}" min="0.001" step="any" placeholder="自动 · 接收时间估计"></div>
           ${chart.type === 'time' ? '<div class="chart-config-field"><label>显示时长 (s)</label><input type="number" data-scope-time-window value="' + chart.timeWindowMs / 1000 + '" min="0.01" max="60" step="any"></div>' : ''}
-        </div><div class="panel-subtitle">固定 Δt 使用采样序号计时，适合串口批量发送；留空使用接收时间估计。</div>`;
+        </div>`;
         const timeConfig = chart.type === 'time' ? `
           <div class="chart-config-section">
             ${scopeTiming}
@@ -6906,7 +6967,7 @@
               <canvas id="canvas-${chart.id}" width="1024" height="220"></canvas>
             </div>
             <div class="scope-legend" data-scope-legend></div>
-            <div class="scope-readout" data-scope-readout>滚轮缩放 · 拖动平移 · 图例切换通道</div>
+            <div class="scope-readout" data-scope-readout></div>
             <div class="chart-panel-resize-handle chart-panel-resize-handle-bottom" data-chart-panel-resize="bottom"></div>
           </article>
         `;
@@ -6966,7 +7027,7 @@
           disposeCustomSelects(refs.chartList);
           refs.chartList.innerHTML = state.charts.length
             ? state.charts.map((chart) => renderChartPanel(chart)).join('')
-            : '<div class="panel-subtitle">当前还没有图表，点击上方添加时域或频域图。</div>';
+            : '<div class="panel-subtitle">暂无图表</div>';
           refs.chartList.dataset.rendered = 'true';
           syncCustomSelects(refs.chartList);
           restoreChartScrollState(scrollState);
@@ -7345,8 +7406,8 @@
             : `Δt ${formatAxisValue(dx)} ms · ΔY ${formatAxisValue(dy)}${dx > 0 ? ' · 1/Δt ' + formatAxisValue(1000 / dx) + ' Hz' : ''} · ${getFieldDisplayLabel(a.key)}`;
         } else if (chart.scopeHover) {
           const coordinate = chart.scopeHover.x - (chart.drawMeta?.anchorTime || 0);
-          readout.textContent = `${chart.type === 'fft' ? 'f ' : 't '}${formatAxisValue(coordinate)} ${chart.type === 'fft' ? 'Hz' : 'ms'}${chart.cursorMode ? ' · 点击放置 A / B 游标' : ''}`;
-        } else readout.textContent = chart.cursorMode ? '点击波形放置 A / B 游标；再次点击重新测量' : '滚轮缩放 · 拖动平移 · 图例切换通道';
+          readout.textContent = `${chart.type === 'fft' ? 'f ' : 't '}${formatAxisValue(coordinate)} ${chart.type === 'fft' ? 'Hz' : 'ms'}`;
+        } else readout.textContent = '';
         const readings = chart.scopeHover ? getScopeReadings(chart, chart.scopeHover.x) : [];
         const legend = panel.querySelector('[data-scope-legend]');
         const signature = JSON.stringify(chart.bindings);
@@ -7489,7 +7550,7 @@
         ctx.textBaseline = 'bottom';
         ctx.fillText(xTitle, left + plotW * 0.5, height - 7);
         ctx.save();
-        ctx.translate(14, top + plotH * 0.5);
+        ctx.translate(12, top + plotH * 0.5);
         ctx.rotate(-Math.PI / 2);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -7499,7 +7560,7 @@
       }
 
       function drawTimeChart(ctx, width, height, chart, keys) {
-        const padding = { top: 8, right: 12, bottom: 36, left: 46 };
+        const padding = { top: 10, right: 14, bottom: 36, left: 58 };
         const plotW = width - padding.left - padding.right;
         const plotH = height - padding.top - padding.bottom;
         const seriesList = keys.map((key) => {
@@ -7882,7 +7943,7 @@
           ctx.fill();
           ctx.restore();
           ctx.save();
-          ctx.fillStyle = state.theme === 'dark' ? '#e5f0f5' : '#193048';
+          ctx.fillStyle = appEl.classList.contains('theme-dark') ? '#f0f6fc' : '#1f2328';
           ctx.font = 'bold 11px "Segoe UI", "PingFang SC", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
@@ -7906,7 +7967,7 @@
       }
 
       function drawFftChart(ctx, width, height, chart, keys) {
-        const padding = { top: 8, right: 12, bottom: 36, left: 46 };
+        const padding = { top: 10, right: 14, bottom: 36, left: 58 };
         const plotW = width - padding.left - padding.right;
         const plotH = height - padding.top - padding.bottom;
         const windowSize = normalizeFftSize(chart.fftWindow);
@@ -8787,6 +8848,7 @@
           dataBits: [7, 8].includes(Number(source.dataBits)) ? Number(source.dataBits) : state.settings.dataBits,
           stopBits: [1, 2].includes(Number(source.stopBits)) ? Number(source.stopBits) : state.settings.stopBits,
           parity: ['none', 'even', 'odd'].includes(source.parity) ? source.parity : state.settings.parity,
+          onlyUsbCom: typeof source.onlyUsbCom === 'boolean' ? source.onlyUsbCom : state.settings.onlyUsbCom !== false,
           releaseSignalsOnBlur: Boolean(source.releaseSignalsOnBlur),
           flowControl: source.flowControl === 'hardware' ? 'hardware' : 'none',
           signalDtr: Boolean(source.signalDtr),
@@ -8888,6 +8950,7 @@
         if (refs.dataBits) refs.dataBits.value = String(state.settings.dataBits);
         if (refs.stopBits) refs.stopBits.value = String(state.settings.stopBits);
         if (refs.parity) refs.parity.value = state.settings.parity;
+        if (refs.onlyUsbCom) refs.onlyUsbCom.checked = state.settings.onlyUsbCom !== false;
         if (refs.releaseOnBlur) refs.releaseOnBlur.checked = state.settings.releaseSignalsOnBlur;
         if (refs.flowControl) refs.flowControl.checked = state.settings.flowControl === 'hardware';
         if (refs.autoReconnect) refs.autoReconnect.checked = state.settings.autoReconnect;
@@ -8978,7 +9041,8 @@
             dataBits: 8,
             stopBits: 1,
             parity: 'none',
-            releaseSignalsOnBlur: false,
+            onlyUsbCom: true,
+          releaseSignalsOnBlur: false,
             flowControl: 'none',
             signalDtr: false,
             signalRts: false,
@@ -10100,6 +10164,14 @@
         document.addEventListener('pointercancel', finishReorderDrag);
 
         refs.connectBtn.addEventListener('click', () => {
+          if (!state.serial.supported && !window.isSecureContext && window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)) {
+            if (typeof window.__standrobotOpenCertSetup === 'function') {
+              window.__standrobotOpenCertSetup(true);
+            } else {
+              window.location.assign(`https://${window.location.hostname}${window.location.pathname}${window.location.search}${window.location.hash}`);
+            }
+            return;
+          }
           if (state.serial.disconnecting) {
             return;
           }
@@ -10146,6 +10218,10 @@
         refs.flowControl.addEventListener('change', () => {
           scheduleSerialOpenOptionsApply('flow-control-apply', { immediate: true });
         });
+        refs.onlyUsbCom?.addEventListener('change', () => {
+          state.settings.onlyUsbCom = Boolean(refs.onlyUsbCom.checked);
+          scheduleLocalPrefsSave();
+        });
         refs.releaseOnBlur.addEventListener('change', () => {
           state.settings.releaseSignalsOnBlur = refs.releaseOnBlur.checked;
           if (refs.releaseOnBlur.checked) {
@@ -10185,8 +10261,14 @@
         refs.newlineMode.addEventListener('change', () => { state.settings.newlineMode = refs.newlineMode.value; });
         refs.appendNewline.addEventListener('change', () => { state.settings.appendNewline = refs.appendNewline.checked; });
         refs.layoutToggleBtn.addEventListener('click', toggleLayoutMode);
-        refs.serialModeBtn?.addEventListener('click', toggleLayoutMode);
-        refs.parserModeBtn?.addEventListener('click', toggleLayoutMode);
+        refs.serialModeBtn?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (state.layoutExpanded) toggleLayoutMode();
+        });
+        refs.parserModeBtn?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (!state.layoutExpanded) toggleLayoutMode();
+        });
         refs.mobileConfigBackdrop.addEventListener('click', () => {
           closeTimelinePicker();
           setCompactConfigOpen(false);
@@ -10738,6 +10820,7 @@
         refs.dataBits.value = String(state.settings.dataBits);
         refs.stopBits.value = String(state.settings.stopBits);
         refs.parity.value = state.settings.parity;
+        if (refs.onlyUsbCom) refs.onlyUsbCom.checked = state.settings.onlyUsbCom !== false;
         refs.releaseOnBlur.checked = state.settings.releaseSignalsOnBlur;
         refs.flowControl.checked = state.settings.flowControl === 'hardware';
         refs.autoReconnect.checked = state.settings.autoReconnect;
@@ -10815,11 +10898,114 @@
 
       const httpsBanner = document.getElementById('serial-https-banner');
       const httpsLink = document.getElementById('serial-https-link');
+      const certDialog = document.getElementById('serial-cert-dialog');
+      const certStatusBox = document.getElementById('serial-cert-status');
+      const certStatusText = document.getElementById('serial-cert-status-text');
+      const certDownloadBtn = document.getElementById('cert-download-btn');
+      const certCopyPsBtn = document.getElementById('cert-copy-ps-btn');
+      const certCloseBtn = document.getElementById('serial-cert-close');
+      const certBannerBtn = document.getElementById('serial-open-cert-guide');
+      const AUTO_CERT_DL_KEY = 'standrobot:ca-auto-dl-v2';
+
+      const triggerCertInstallerDownload = () => {
+        const link = document.createElement('a');
+        link.href = '/serial/install-lan-ca.cmd';
+        link.download = '安装standrobot串口证书.cmd';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => link.remove(), 1000);
+      };
+
+      if (window.location.protocol === 'https:') {
+        const curParams = new URLSearchParams(window.location.search);
+        if (curParams.get('fromHttp') === '1') {
+          try { sessionStorage.setItem('gitpolar:serial-from-http', '1'); } catch {}
+          curParams.delete('fromHttp');
+          const cleanSearch = curParams.toString();
+          const cleanUrl = window.location.pathname + (cleanSearch ? '?' + cleanSearch : '') + window.location.hash;
+          try { window.history.replaceState(null, '', cleanUrl); } catch {}
+        }
+        document.addEventListener('click', (e) => {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          let cameFromHttp = false;
+          try { cameFromHttp = sessionStorage.getItem('gitpolar:serial-from-http') === '1'; } catch {}
+          if (!cameFromHttp) return;
+          const a = e.target.closest('.gp-global a[href], #gp-navigation a[href], #gp-account a[href]');
+          if (!a) return;
+          const rawHref = a.getAttribute('href') || '';
+          if (!rawHref.startsWith('/') || rawHref.startsWith('//') || /^\/serial(?:\/|$)/.test(rawHref)) return;
+          e.preventDefault();
+          window.location.assign(`http://${window.location.hostname}${rawHref}`);
+        });
+      }
+
       if (httpsBanner && httpsLink && !window.isSecureContext && window.location.protocol === 'http:' &&
           !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)) {
-        const targetUrl = `https://${window.location.hostname}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        const targetObj = new URL(`https://${window.location.hostname}${window.location.pathname}${window.location.search}${window.location.hash}`);
+        targetObj.searchParams.set('fromHttp', '1');
+        const targetUrl = targetObj.href;
+        const probeUrl = `https://${window.location.hostname}/api/health`;
         httpsLink.href = targetUrl;
-        httpsBanner.hidden = false;
+        let probing = false;
+        const probeHttpsReady = async () => {
+          if (probing) return false;
+          probing = true;
+          try {
+            const res = await fetch(probeUrl, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
+            if (res.ok) {
+              if (certStatusBox) certStatusBox.classList.add('is-ready');
+              if (certStatusText) certStatusText.textContent = '证书已信任生效，正在自动进入 HTTPS 串口工作台…';
+              window.location.replace(targetUrl);
+              return true;
+            }
+          } catch {}
+          probing = false;
+          return false;
+        };
+
+        window.__standrobotOpenCertSetup = async (downloadNow = false) => {
+          if (await probeHttpsReady()) return;
+          if (downloadNow) triggerCertInstallerDownload();
+          if (certDialog && !certDialog.open) {
+            try { certDialog.showModal(); } catch { certDialog.setAttribute('open', ''); }
+          }
+        };
+
+        certBannerBtn?.addEventListener('click', (e) => {
+          e.preventDefault();
+          window.__standrobotOpenCertSetup(true);
+        });
+        certCloseBtn?.addEventListener('click', () => {
+          certDialog?.close?.();
+        });
+        certDialog?.addEventListener('click', (e) => {
+          if (e.target === certDialog) certDialog.close();
+        });
+        certCopyPsBtn?.addEventListener('click', async () => {
+          const cmd = `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm http://${window.location.host}/serial/install-lan-ca.ps1 | iex"`;
+          try {
+            await navigator.clipboard.writeText(cmd);
+            toast('已复制一键安装命令', '', 'success');
+          } catch {
+            window.prompt('复制以下一键安装命令（按 Win + R 粘贴回车运行）：', cmd);
+          }
+        });
+
+        probeHttpsReady().then((upgraded) => {
+          if (upgraded) return;
+          httpsBanner.hidden = false;
+          // Open guided certificate dialog without auto-triggering a .cmd download (avoids Edge SmartScreen warnings)
+          if (certDialog && !certDialog.open) {
+            try { certDialog.showModal(); } catch {}
+          }
+          const timer = setInterval(async () => {
+            if (document.visibilityState === 'visible' && await probeHttpsReady()) {
+              clearInterval(timer);
+            }
+          }, 1800);
+          window.addEventListener('focus', () => { probeHttpsReady(); });
+        });
       }
 
       if (window.location.protocol !== 'file:' && !window.__STANDROBOT_OFFLINE_STANDALONE) {

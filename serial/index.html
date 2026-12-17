@@ -3,136 +3,157 @@
 <head>
   <meta charset="utf-8">
   <!-- AI-INSTRUCTIONS · SERIALWEB-AGENT-PROMPT
-       standrobot串口（gitpolar 集成版，修改日期 2026-12-03，GNU AGPL v3.0）
+       standrobot串口（gitpolar 集成版，修改日期 2026-12-04，GNU AGPL v3.0）
        完整提示词在 body 末尾 id="ai-agent-prompt"。 -->
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>standrobot串口 · gitpolar</title>
   <link rel="icon" href="/assets/favicon.png">
   <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
   <link rel="stylesheet" href="/ui/motion.css">
   <link rel="stylesheet" href="/ui/github.css">
   <link rel="stylesheet" href="/serial/styles.css">
   <script src="/serial/bootstrap.js"></script>
-  <script type="module" src="/ui/shell.js"></script>
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
   <script defer src="/serial/app.js"></script>
 </head>
 <body data-ui-page="serial" spellcheck="false">
   <div id="serialweb-root" class="serialweb-root layout-expanded">
-    <div id="serial-https-banner" class="serial-https-banner" role="status" hidden>
-      <span>当前通过明文 HTTP 打开，Chrome / Edge 仅在 HTTPS 下开放网页直连本机 USB 串口权限。</span>
-      <span class="serial-https-actions">
-        <a id="serial-https-link" class="serial-https-btn" href="#">切换至内网 HTTPS 直连串口</a>
-        <a class="serial-ca-link" href="/serial/gitpolar-lan-ca.crt" download="gitpolar-lan-ca.crt">下载内网根证书（可选）</a>
-      </span>
+    <div class="gp-serial-notices">
+      <div id="serial-https-banner" class="serial-https-banner" role="status" hidden>
+        <span>需安装内网 HTTPS 根证书</span>
+        <span class="serial-https-actions">
+          <a id="serial-open-cert-guide" class="serial-https-btn" href="/serial/install-lan-ca.cmd" download="安装standrobot串口证书.cmd">下载并安装证书 (.cmd)</a>
+          <a class="serial-ca-link" href="/serial/gitpolar-lan-ca.crt" download="gitpolar-lan-ca.crt">仅下载 .crt</a>
+          <a id="serial-https-link" class="serial-ca-link" href="#">已装好证书，进入 HTTPS</a>
+        </span>
+      </div>
+      <div id="serial-team-notice" class="serial-team-notice" role="alert" hidden>
+        <span>standrobot串口需要团队成员账号后方可使用。</span>
+      </div>
     </div>
-    <div id="serial-team-notice" class="serial-team-notice" role="alert" hidden>
-      <span>standrobot串口需要团队成员账号后方可使用。</span>
-    </div>
+    <dialog id="serial-cert-dialog" aria-labelledby="serial-cert-title">
+      <div class="serial-cert-head">
+        <h2 id="serial-cert-title">安装内网证书</h2>
+        <button id="serial-cert-close" class="serial-cert-close" type="button">稍后</button>
+      </div>
+      <div class="serial-cert-body">
+        <div id="serial-cert-status" class="serial-cert-status" role="status">
+          <span class="serial-cert-dot" aria-hidden="true"></span>
+          <span id="serial-cert-status-text">等待证书安装…</span>
+        </div>
+        <div class="serial-cert-actions">
+          <a id="cert-download-btn" href="/serial/install-lan-ca.cmd" download="安装standrobot串口证书.cmd">重新下载安装程序 (.cmd)</a>
+          <button id="cert-copy-ps-btn" type="button">复制 Win+R 一键安装命令</button>
+          <a class="serial-ca-link" href="/serial/gitpolar-lan-ca.crt" download="gitpolar-lan-ca.crt">下载 .crt</a>
+        </div>
+      </div>
+    </dialog>
   <div class="app-shell">
     <header id="app-topbar" class="topbar">
-      <section class="brand-block">
-        <div class="status-pill">
-          <span id="serial-status-dot" class="status-dot warn"></span>
-          <div class="status-pill-copy">
-            <span class="status-pill-title">standrobot串口</span>
-            <span id="serial-status-text" class="status-pill-subtitle" data-hover="展开/折叠连接管理">串口离线</span>
-          </div>
-          <div id="logo-mode-switch" class="logo-mode-switch" aria-label="模式切换">
-            <button id="serial-mode-btn" class="logo-mode-btn is-active" type="button" title="串口监视">
-              <span class="logo-mode-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16">
-                  <path d="M2.5 3.5h11"></path>
-                  <path d="M2.5 8h7"></path>
-                  <path d="M2.5 12.5h11"></path>
-                  <path d="M11.5 6.2l2 1.8-2 1.8"></path>
-                </svg>
-              </span>
-              <span class="logo-mode-text">监视</span>
-            </button>
-            <button id="parser-mode-btn" class="logo-mode-btn" type="button" title="图形解析">
-              <span class="logo-mode-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16">
-                  <path d="M2.5 13.5h11"></path>
-                  <path d="M3.5 11l2.2-2.8 2.4 1.9 4-5.1"></path>
-                  <path d="M11.7 5h1.8v1.8"></path>
-                </svg>
-              </span>
-              <span class="logo-mode-text">解析</span>
-            </button>
-          </div>
+      <div class="gp-serial-heading">
+        <div class="gp-serial-title-group">
+          <a class="serial-site-back" href="/#/">返回工作台</a>
+          <h1>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1.75V13.5h13.75a.75.75 0 0 1 0 1.5H.75a.75.75 0 0 1-.75-.75V1.75a.75.75 0 0 1 1.5 0Zm14.28 2.53-5.25 5.25a.75.75 0 0 1-1.06 0L7 7.06 4.28 9.78a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l3.25-3.25a.75.75 0 0 1 1.06 0L10 7.94l4.72-4.72a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z"></path></svg>
+            <span>standrobot串口</span>
+          </h1>
         </div>
-      </section>
 
-      <section class="timeline-block">
-        <div class="timeline-controls-wrap">
-          <div id="timeline-ribbon-shell" class="timeline-ribbon-shell">
-            <button id="stop-record-btn" class="record-toggle-btn" title="开始录制">REC</button>
-            <div class="timeline-bar-wrap">
-              <div class="timeline-track-box">
-                <div id="timeline-live-indicator" class="timeline-live-indicator">
-                  <div id="timeline-live-bar" class="timeline-live-bar"></div>
-                </div>
-                <div id="timeline-freeze-hub" class="timeline-freeze-hub" aria-hidden="true">
-                  <button id="timeline-freeze-btn" class="timeline-freeze-btn" type="button" title="冻结实时视图" aria-label="冻结实时视图" aria-pressed="false">
-                    <svg id="timeline-freeze-icon" viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M6 3.5v9"></path>
-                      <path d="M10 3.5v9"></path>
-                    </svg>
-                  </button>
-                </div>
-                <div id="timeline-history-strip" class="timeline-history-strip hidden">
-                  <div id="timeline-progress" class="timeline-progress"></div>
-                  <input id="timeline-slider" type="range" min="0" max="1000" step="any" value="1000">
-                </div>
-              </div>
-              <div class="timeline-inline-meta">
-                <span id="timeline-label" class="sr-only">实时模式</span>
-                <span id="timeline-stamp">等待串口数据</span>
-              </div>
+        <div class="gp-serial-toolbar">
+          <div class="status-pill" role="button" tabindex="0" title="点击展开或折叠左侧连接配置栏">
+            <span id="serial-status-dot" class="status-dot warn"></span>
+            <div class="status-pill-copy">
+              <span class="status-pill-title">standrobot串口</span>
+              <span id="serial-status-text" class="status-pill-subtitle">串口离线</span>
             </div>
-            <button id="timeline-picker-btn" class="timeline-picker-btn" title="展开时间线列表">▾</button>
-            <label for="timeline-select" class="sr-only">Timeline</label>
-            <select id="timeline-select" class="hidden"></select>
-            <div id="timeline-picker-panel" class="timeline-picker-panel"></div>
           </div>
-        </div>
-      </section>
 
-      <section class="corner-block">
-        <div class="corner-actions">
-          <a class="serial-site-back" href="/#/">← 返回工作台</a>
+          <div class="timeline-controls-wrap">
+            <div id="timeline-ribbon-shell" class="timeline-ribbon-shell">
+              <button id="stop-record-btn" class="record-toggle-btn" type="button" title="开始或停止录制时间线">录制</button>
+              <div class="timeline-bar-wrap">
+                <div class="timeline-track-box">
+                  <div id="timeline-live-indicator" class="timeline-live-indicator">
+                    <div id="timeline-live-bar" class="timeline-live-bar"></div>
+                  </div>
+                  <div id="timeline-freeze-hub" class="timeline-freeze-hub" aria-hidden="true">
+                    <button id="timeline-freeze-btn" class="timeline-freeze-btn" type="button" title="冻结实时视图" aria-label="冻结实时视图" aria-pressed="false">
+                      <svg id="timeline-freeze-icon" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M6 3.5v9"></path>
+                        <path d="M10 3.5v9"></path>
+                      </svg>
+                    </button>
+                  </div>
+                  <div id="timeline-history-strip" class="timeline-history-strip hidden">
+                    <div id="timeline-progress" class="timeline-progress"></div>
+                    <input id="timeline-slider" type="range" min="0" max="1000" step="any" value="1000">
+                  </div>
+                </div>
+                <div class="timeline-inline-meta">
+                  <span id="timeline-label" class="sr-only">实时模式</span>
+                  <span id="timeline-stamp">等待串口数据</span>
+                </div>
+              </div>
+              <button id="timeline-picker-btn" class="timeline-picker-btn" type="button" title="展开时间线录制与导出列表">▾</button>
+              <label for="timeline-select" class="sr-only">Timeline</label>
+              <select id="timeline-select" class="hidden"></select>
+              <div id="timeline-picker-panel" class="timeline-picker-panel"></div>
+            </div>
+          </div>
+
           <div class="menu-anchor">
-            <button id="system-menu-btn" class="icon-btn" title="System Menu">&#9776;</button>
+            <button id="system-menu-btn" class="icon-btn" type="button" title="界面配置与工具菜单">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8.2 8.2 0 0 1 .701.031C9.444.095 9.99.645 10.16 1.29l.288 1.107c.018.066.079.158.212.224.231.114.454.243.668.386.123.082.233.09.299.071l1.103-.303c.644-.176 1.392.021 1.82.63.27.385.506.792.704 1.218.315.675.111 1.422-.364 1.891l-.814.806c-.049.048-.098.147-.088.294.016.257.016.515 0 .772-.01.147.038.246.088.294l.814.806c.475.469.679 1.216.364 1.891a7.977 7.977 0 0 1-.704 1.217c-.428.61-1.176.807-1.82.63l-1.102-.302c-.067-.019-.177-.011-.3.071a5.909 5.909 0 0 1-.668.386c-.133.066-.194.158-.211.224l-.29 1.106c-.168.646-.715 1.196-1.458 1.26a8.006 8.006 0 0 1-1.402 0c-.743-.064-1.289-.614-1.458-1.26l-.289-1.106c-.018-.066-.079-.158-.212-.224a5.738 5.738 0 0 1-.668-.386c-.123-.082-.233-.09-.299-.071l-1.103.303c-.644.176-1.392-.021-1.82-.63a8.12 8.12 0 0 1-.704-1.218c-.315-.675-.111-1.422.363-1.891l.815-.806c.05-.048.098-.147.088-.294a6.214 6.214 0 0 1 0-.772c.01-.147-.038-.246-.088-.294l-.815-.806C.635 6.045.431 5.298.746 4.623a7.92 7.92 0 0 1 .704-1.217c.428-.61 1.176-.807 1.82-.63l1.102.302c.067.019.177.011.3-.071.214-.143.437-.272.668-.386.133-.066.194-.158.211-.224l.29-1.106C6.009.645 6.556.095 7.299.03 7.53.01 7.764 0 8 0Zm-.571 1.525c-.036.003-.108.036-.137.146l-.289 1.105c-.147.561-.549.967-.998 1.189-.173.086-.34.183-.5.29-.417.278-.97.423-1.529.27l-1.103-.303c-.109-.03-.175.016-.195.045-.22.312-.412.644-.573.99-.014.031-.021.11.059.19l.815.806c.411.406.562.957.53 1.456a4.709 4.709 0 0 0 0 .582c.032.499-.119 1.05-.53 1.456l-.815.806c-.081.08-.073.159-.059.19.162.346.353.677.573.989.02.03.085.076.195.046l1.102-.303c.56-.153 1.113-.008 1.53.27.161.107.328.204.501.29.447.222.85.629.997 1.189l.289 1.105c.029.109.101.143.137.146a6.6 6.6 0 0 0 1.142 0c.036-.003.108-.036.137-.146l.289-1.105c.147-.561.549-.967.998-1.189.173-.086.34-.183.5-.29.417-.278.97-.423 1.529-.27l1.103.303c.109.029.175-.016.195-.045.22-.313.411-.644.573-.99.014-.031.021-.11-.059-.19l-.815-.806c-.411-.406-.562-.957-.53-1.456a4.709 4.709 0 0 0 0-.582c-.032-.499.119-1.05.53-1.456l.815-.806c.081-.08.073-.159.059-.19a6.464 6.464 0 0 0-.573-.989c-.02-.03-.085-.076-.195-.046l-1.102.303c-.56.153-1.113.008-1.53-.27a4.44 4.44 0 0 0-.501-.29c-.447-.222-.85-.629-.997-1.189l-.289-1.105c-.029-.11-.101-.143-.137-.146a6.6 6.6 0 0 0-1.142 0ZM11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9.5 8a1.5 1.5 0 1 0-3.001.001A1.5 1.5 0 0 0 9.5 8Z"></path></svg>
+              <span>更多</span>
+            </button>
             <div id="system-menu" class="floating-menu">
               <button id="version-info-btn" class="menu-static-line version-info-btn" type="button">
-                <span id="runtime-mode-label" class="runtime-mode-label">关于 v2.0</span>
-                <span id="online-mode-chip" class="online-mode-chip">当前在线最新</span>
+                <span id="runtime-mode-label" class="runtime-mode-label">关于 v2.1</span>
+                <span id="online-mode-chip" class="online-mode-chip">在线版</span>
               </button>
               <div class="menu-theme-line">
-                <span class="menu-theme-label">主题：</span>
+                <span class="menu-theme-label">主题</span>
                 <div id="menu-theme-group" class="menu-theme-group">
-                  <button class="menu-theme-opt is-active" data-theme="system">跟随系统</button>
-                  <button class="menu-theme-opt" data-theme="light">浅色模式</button>
-                  <button class="menu-theme-opt" data-theme="dark">深色模式</button>
+                  <button class="menu-theme-opt is-active" type="button" data-theme="system">跟随系统</button>
+                  <button class="menu-theme-opt" type="button" data-theme="light">浅色</button>
+                  <button class="menu-theme-opt" type="button" data-theme="dark">深色</button>
                 </div>
               </div>
               <div id="config-menu-row" class="menu-config-line">
-                <span class="menu-config-label">配置：</span>
-                <button id="copy-user-config-btn" type="button">复制配置</button>
-                <button id="paste-user-config-btn" type="button">粘贴导入</button>
-                <button id="reset-user-config-btn" type="button">清空配置</button>
+                <span class="menu-config-label">配置</span>
+                <button id="copy-user-config-btn" type="button">复制</button>
+                <button id="paste-user-config-btn" type="button">导入</button>
+                <button id="reset-user-config-btn" type="button">重置</button>
               </div>
               <div id="config-menu-confirm-row" class="menu-config-line hidden">
-                <span class="menu-config-warning">此操作会丢失当前设置</span>
+                <span class="menu-config-warning">确认清空当前串口与解析配置？</span>
                 <button id="confirm-user-config-btn" class="danger-btn" type="button">确认</button>
                 <button id="cancel-user-config-btn" type="button">取消</button>
               </div>
-              <a id="download-local-link" href="/serial/offline.html" download="standrobot串口离线版.html">下载离线版到本地</a>
+              <a class="serial-lan-cert-item" href="/serial/install-lan-ca.cmd" download="install-gitpolar-lan-ca.cmd">Windows 一键信任 HTTPS 证书 (.cmd)</a>
+              <a class="serial-lan-cert-item" href="/serial/gitpolar-lan-ca.crt" download="gitpolar-lan-ca.crt">下载内网根证书 (.crt)</a>
+              <a id="download-local-link" href="/serial/offline.html" download="standrobot串口离线版.html">下载单文件离线版 (.html)</a>
               <a id="serial-license-link" href="/serial/LICENSE" target="_blank" rel="noopener noreferrer">开源许可 (AGPL-3.0)</a>
             </div>
           </div>
         </div>
-      </section>
+      </div>
+
+      <nav id="logo-mode-switch" class="logo-mode-switch gp-serial-tabs" aria-label="standrobot串口功能切换">
+        <button id="parser-mode-btn" class="logo-mode-btn is-active" type="button" aria-current="page">
+          <span class="logo-mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16"><path d="M1.5 1.75V13.5h13.75a.75.75 0 0 1 0 1.5H.75a.75.75 0 0 1-.75-.75V1.75a.75.75 0 0 1 1.5 0Zm14.28 2.53-5.25 5.25a.75.75 0 0 1-1.06 0L7 7.06 4.28 9.78a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l3.25-3.25a.75.75 0 0 1 1.06 0L10 7.94l4.72-4.72a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z"></path></svg>
+          </span>
+          <span class="logo-mode-text">IMU 协议与数据波形</span>
+        </button>
+        <button id="serial-mode-btn" class="logo-mode-btn" type="button">
+          <span class="logo-mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16"><path d="M0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25ZM7.25 8a.749.749 0 0 1-.22.53l-2.25 2.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L5.44 8 3.72 6.28a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215l2.25 2.25c.141.14.22.331.22.53Zm1.5 1.5h3a.75.75 0 0 1 0 1.5h-3a.75.75 0 0 1 0-1.5Z"></path></svg>
+          </span>
+          <span class="logo-mode-text">串口监视与收发</span>
+        </button>
+      </nav>
     </header>
 
     <div id="mobile-config-backdrop" class="mobile-config-backdrop" aria-hidden="true"></div>
@@ -170,6 +191,12 @@
           </div>
 
           <div class="config-grid">
+            <label class="toggle-row field span-4" for="only-usb-com">
+              <div>
+                <div class="mini-label">仅显示 COM 口</div>
+              </div>
+              <input id="only-usb-com" type="checkbox" checked>
+            </label>
             <div class="field">
               <label for="baud-rate">波特率</label>
               <div id="baud-rate-anchor" class="baud-rate-anchor">
@@ -349,11 +376,10 @@
             </div>
             <div class="robot-imu-layout">
               <div class="robot-attitude">
-                <canvas id="robot-attitude-canvas" role="img" aria-label="IMU 三维立方体姿态与固定参考坐标系：背景网格和虚线参考轴保持不动，机体实线轴随姿态旋转；Yaw 绕 Z，Pitch 绕 Y，Roll 绕 X"></canvas>
+                <canvas id="robot-attitude-canvas" role="img" aria-label="IMU 三维立方体姿态"></canvas>
                 <div class="robot-axis-legend" aria-label="机体旋转轴">
                   <span data-imu-axis="yaw">Yaw 偏航 · Z</span><span data-imu-axis="pitch">Pitch 俯仰 · Y</span><span data-imu-axis="roll">Roll 横滚 · X</span>
                 </div>
-                <div class="robot-reference-note">背景网格 / 虚线轴：固定参考系 · 实线彩轴：机体坐标系</div>
               </div>
               <div id="robot-imu-values" class="robot-imu-values"></div>
             </div>
@@ -362,19 +388,11 @@
               <div id="robot-packet-grid" class="robot-packet-grid"></div>
             </section>
             <div id="robot-protocol-status" class="robot-protocol-status" role="status"></div>
-            <details class="robot-protocol-help"><summary>协议说明与数据包类型</summary>
-              <p>帧格式：5A + 载荷长度 UInt8 + 数据 ID UInt8 + CRC8 + 载荷 + CRC16 LE。载荷前 4 字节为设备时间戳 UInt32 LE；所有数值均为小端。</p>
-              <p>IMU（0x02）：yaw / pitch / roll / yaw_vel / pitch_vel / roll_vel，均为 Float32，原始单位 rad / rad/s。面板单位切换仅影响展示，图表保留原始单位。</p>
-              <p>自定义调试包（0x01）：时间戳后重复“10 字节 UTF-8 名称（零填充）+ 1 字节类型（0=UInt32，1=Float32）+ 4 字节数值”。字段自动出现在解析结果和图表通道中。</p>
-              <p>机器人运行信息按数据包在 IMU 姿态下方单独显示，兼容当前 HERO ID 及对应旧 ID。错误校验或载荷会被丢弃并计数。</p>
-            </details>
           </section>
 
           <section id="text-parser-pane" class="parser-config-card hidden">
             <div class="parser-card-head">
-              <div class="panel-title">文本解析配置
-                <span class="help-icon" data-tip="如何编写解析规则：&#10;&#10;三种标记（必须 / 开头 + 数字序号）：&#10;/nameN → 匹配文本，用作键名&#10;/intN  → 匹配整数&#10;/floatN → 匹配小数&#10;&#10;标记之间可放任意分隔符&#10;分隔符按原样匹配输入数据&#10;规则为单行：回车与粘贴带入的换行会被忽略&#10;&#10;例 1：/name0=/int0 /name1=/float1&#10;可解析：温度=42 湿度=3.14&#10;结果→ 温度:42, 湿度:3.14&#10;&#10;例 2：/name0:/int0,/name1=/float1&#10;可解析：温度:42,湿度=3.14&#10;&#10;例 3（动态键名）：/name0=/int0&#10;同一规则可解析不同输入：&#10; 传感器A=25 → 传感器A:25&#10; 传感器B=30 → 传感器B:30&#10;name 会自动将捕获的文本&#10;作为该条数据的键名">?</span>
-              </div>
+              <div class="panel-title">文本解析配置</div>
               <button id="apply-recommended-rule-btn" class="auto-detect-btn" type="button">自动识别：不可用</button>
             </div>
             <div class="field">
@@ -391,9 +409,7 @@
           <section id="binary-parser-pane" class="parser-config-card hidden">
             <div class="parser-card-head">
               <div>
-                <div class="panel-title">十六进制结构表
-                  <span class="help-icon" data-tip="行类型（按表格下拉顺序）：&#10;• 帧头 — 帧起始标识，16进制&#10;  留空则跳过&#10;• 帧尾 — 帧结束标识，16进制&#10;  留空则不检查帧尾&#10;• 数据 — 数值数据，需选择&#10;  数据类型 + 填写标签名&#10;• 校验和 — 自动计算 SUM8&#10;  仅覆盖 data 行的字节&#10;• 间隔符 — 留空占位 1 字节&#10;  填入则匹配指定16进制&#10;&#10;数值大小端说明：&#10;LE = Little Endian（低位在前）&#10;BE = Big Endian（高位在前）&#10;&#10;可用数据类型：&#10;UInt8 / Int8&#10;UInt16 LE/BE / Int16 LE/BE&#10;UInt32 LE/BE / Int32 LE/BE&#10;Float32 LE/BE / Bool(8bit)">?</span>
-                </div>
+                <div class="panel-title">十六进制结构表</div>
               </div>
               <button id="add-binary-row-btn" class="secondary-btn">新增一行</button>
             </div>
@@ -410,7 +426,7 @@
 
           <section class="parser-results-card">
             <div class="parser-results-head">
-              <div class="panel-title parser-results-title"><span id="parser-results-label">实时解析结果</span> <span class="panel-title-note">可录制时间线导出解析结果</span></div>
+              <div class="panel-title parser-results-title"><span id="parser-results-label">实时解析结果</span></div>
               <button id="toggle-parser-results-btn" class="secondary-btn parser-results-toggle" type="button" aria-expanded="false">展开</button>
             </div>
             <div id="parser-preview" class="parser-result-grid"></div>
@@ -421,7 +437,7 @@
         <section class="charts-panel">
           <div class="chart-add-strip">
             <div class="chart-add-copy">
-              <div class="panel-title">数据波形</div><div class="panel-subtitle">在图框设置中选择 IMU、自定义数据或其他数据包通道</div>
+              <div class="panel-title">数据波形</div>
             </div>
             <div class="button-row">
               <button id="add-time-chart-btn" class="secondary-btn">时域图</button>
@@ -478,7 +494,6 @@
                       <button id="auto-send-switch" class="module-switch" type="button" aria-label="启用定时发送" aria-pressed="false"></button>
                       <div class="module-copy">
                         <div class="panel-title">定时发送</div>
-                        <div class="panel-subtitle">循环列表按周期自动发送</div>
                       </div>
                       <div class="module-head-inline">
                         <div class="field-inline">
@@ -498,7 +513,6 @@
                       <button id="condition-send-switch" class="module-switch" type="button" aria-label="启用触发发送" aria-pressed="false"></button>
                       <div class="module-copy">
                         <div class="panel-title">触发发送</div>
-                        <div class="panel-subtitle">命中规则后自动应答</div>
                       </div>
                       <button id="add-condition-rule-btn" class="secondary-btn module-head-action">新增触发规则</button>
                     </div>
@@ -512,7 +526,6 @@
                       <button id="preset-send-switch" class="module-switch" type="button" aria-label="展开预设发送" aria-pressed="false"></button>
                       <div class="module-copy">
                         <div class="panel-title">预设发送</div>
-                        <div class="panel-subtitle">发送内容并等待期望接收，开关控制全局快捷键</div>
                       </div>
                       <button id="add-preset-item-btn" class="secondary-btn module-head-action">新增预设项</button>
                     </div>
@@ -557,7 +570,6 @@
       <div class="version-modal-head">
         <div>
           <div id="version-modal-title" class="version-modal-title">standrobot串口 在线版本 v2.1</div>
-          <div class="version-modal-subtitle">网页串口调试与图形解析工具</div>
         </div>
         <button id="version-modal-close" class="version-modal-close" type="button" aria-label="关闭版本信息">
           <svg class="version-modal-close-icon" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
@@ -567,7 +579,7 @@
         </button>
       </div>
       <div class="version-modal-body">
-        <section class="version-hero" aria-label="standrobot串口 简介">
+        <section class="version-hero" aria-label="standrobot串口">
           <div class="version-hero-top">
             <span class="version-hero-mark" aria-hidden="true">
               <svg viewBox="0 0 64 64">
@@ -584,7 +596,6 @@
             </span>
             <div class="version-hero-copy">
               <strong class="version-hero-title">standrobot串口 · StandardRobot++ 网页串口工作台</strong>
-              <span class="version-hero-desc">网页串口工作台：通过 Web Serial API 连接串口设备，支持在线访问与离线本地使用；涵盖设备连接管理、实时监视、文本/HEX 解析、时域/频域/柱状图绘制、手动/定时/触发/预设发送，以及时间线录制、回放与导出；并嵌入可供 AI 直接读取的开发 skill，可用于开发同类型应用，或以其为基座构建应用型程序。</span>
             </div>
           </div>
           <div class="version-hero-actions">

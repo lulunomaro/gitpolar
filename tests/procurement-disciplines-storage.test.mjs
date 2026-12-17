@@ -498,6 +498,7 @@ test('four-step procurement flow, four disciplines, Gerber zip and SSD/HDD stora
       ['embedded', 'simple'],
       ['algorithm', 'simple'],
       ['publicity', 'simple'],
+      ['raw_material', 'simple'],
     ];
     for (const [discipline, mode] of variants) {
       const html = renderDisciplineForm({
@@ -520,14 +521,348 @@ test('four-step procurement flow, four disciplines, Gerber zip and SSD/HDD stora
       const firstSubmitAttrs = buttons.find(attrs => !/\btype=["'](?:button|reset)["']/.test(attrs));
       assert.ok(firstSubmitAttrs?.includes('data-implicit-submit'), `${discipline}/${mode} first submit button must be guard`);
       assert.ok(/\bdisabled\b/.test(firstSubmitAttrs) && /\bhidden\b/.test(firstSubmitAttrs), `${discipline}/${mode} guard must be disabled and hidden`);
+      assert.doesNotMatch(html, /<datalist\b/i, `${discipline}/${mode} must not use native <datalist>`);
+      assert.doesNotMatch(html, /\blist=["']/, `${discipline}/${mode} must not bind input[list]`);
+      assert.match(html, /data-pc-combo/, `${discipline}/${mode} must render custom DOM combobox`);
+      assert.match(html, /autocomplete="off"/, `${discipline}/${mode} combobox input must disable native autofill popup`);
+      if (discipline === 'mechanical' && mode === 'standard') {
+        assert.match(html, /data-pc-combo-option="紧固件（螺钉\/螺母\/垫圈）"/);
+        assert.match(html, /data-pc-combo-option="机械工具与耗材"/);
+      }
     }
 
     const appSource = await readFile(new URL('../procurement/app.js', import.meta.url), 'utf8');
     const wbSource = await readFile(new URL('../procurement/workbench.js', import.meta.url), 'utf8');
+    const logisticsSource = await readFile(new URL('../procurement/logistics.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(appSource, /<datalist\b/i);
+    assert.doesNotMatch(logisticsSource, /<datalist\b/i);
+    assert.match(appSource, /installProcurementCombos\(document\)/);
     assert.match(appSource, /<form id="machine-form">\$\{implicitSubmitGuard\}/);
     assert.match(appSource, /<form id="cart-form" class="pc-submit-box">\$\{implicitSubmitGuard\}/);
     assert.match(appSource, /<form id="cart-form">\$\{implicitSubmitGuard\}/);
     assert.match(appSource, /saveMachine\(form,\s*intent\s*===\s*'next'\)/);
     assert.match(wbSource, /<form id="pc-batch-form" class="panel-body stack">'\+implicitSubmitGuard\+'/);
+
+    // Interactive unit test for installProcurementCombos: click, prefilled open, filter, keyboard nav, Escape, arrow toggle
+    const { installProcurementCombos } = await import('../procurement/disciplines.js');
+    const listeners = new Map();
+    const fakeRoot = {
+      activeElement: null,
+      addEventListener(type, fn, capture) {
+        const key = `${type}:${Boolean(capture)}`;
+        if (!listeners.has(key)) listeners.set(key, []);
+        listeners.get(key).push(fn);
+      },
+      emit(type, event) {
+        for (const fn of (listeners.get(`${type}:true`) || [])) fn(event);
+        if (!event._stopped) {
+          for (const fn of (listeners.get(`${type}:false`) || [])) fn(event);
+        }
+      },
+    };
+    const makeOption = (id, val) => {
+      const classes = new Set(['pc-combo-option']);
+      const attrs = new Map([['role', 'option'], ['aria-selected', 'false']]);
+      const opt = {
+        id,
+        hidden: false,
+        dataset: { pcComboOption: val },
+        classList: {
+          add: c => classes.add(c),
+          remove: c => classes.delete(c),
+          toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+          contains: c => classes.has(c),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: k => attrs.get(k) ?? null,
+        matches: sel => sel === '[data-pc-combo-option]',
+        closest(sel) {
+          if (sel === '[data-pc-combo-option]') return opt;
+          if (sel === '[data-pc-combo-list]' || sel === '[data-pc-combo-list], [data-pc-combo-arrow]') return listEl;
+          if (sel === '[data-pc-combo]') return comboEl;
+          return null;
+        },
+      };
+      return opt;
+    };
+    const options = [
+      makeOption('dl-mech-std-type-opt-0', '紧固件（螺钉/螺母/垫圈）'),
+      makeOption('dl-mech-std-type-opt-1', '轴承 / 轴套 / 销轴'),
+      makeOption('dl-mech-std-type-opt-2', '气动元件 / 气管接头'),
+    ];
+    const inputAttrs = new Map([['aria-expanded', 'false']]);
+    const dispatched = [];
+    const inputEl = {
+      value: '轴承 / 轴套 / 销轴',
+      disabled: false,
+      readOnly: false,
+      setAttribute: (k, v) => inputAttrs.set(k, String(v)),
+      getAttribute: k => inputAttrs.get(k) ?? null,
+      removeAttribute: k => inputAttrs.delete(k),
+      focus: () => { fakeRoot.activeElement = inputEl; },
+      dispatchEvent: ev => { dispatched.push(ev.type); },
+      matches: sel => sel === '[data-pc-combo-input]',
+      closest(sel) {
+        if (sel === '[data-pc-combo-input]') return inputEl;
+        if (sel === '[data-pc-combo]') return comboEl;
+        return null;
+      },
+    };
+    const arrowEl = {
+      matches: sel => sel === '[data-pc-combo-arrow]',
+      closest(sel) {
+        if (sel === '[data-pc-combo-arrow]' || sel === '[data-pc-combo-list], [data-pc-combo-arrow]') return arrowEl;
+        if (sel === '[data-pc-combo]') return comboEl;
+        return null;
+      },
+    };
+    const listEl = {
+      hidden: true,
+      querySelectorAll: sel => (sel === '[data-pc-combo-option]' ? options : []),
+    };
+    const comboClasses = new Set(['pc-combo']);
+    const comboEl = {
+      isConnected: true,
+      classList: {
+        add: c => comboClasses.add(c),
+        remove: c => comboClasses.delete(c),
+        contains: c => comboClasses.has(c),
+      },
+      contains: el => [comboEl, inputEl, arrowEl, listEl, ...options].includes(el),
+      querySelector(sel) {
+        if (sel === '[data-pc-combo-input]') return inputEl;
+        if (sel === '[data-pc-combo-list]') return listEl;
+        return null;
+      },
+    };
+    const mkEv = (target, extra = {}) => ({
+      target,
+      defaultPrevented: false,
+      _stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this._stopped = true; },
+      ...extra,
+    });
+
+    installProcurementCombos(fakeRoot);
+
+    // 1. Focusing pre-filled input shows ALL options (not filtered down to 1) and marks current match
+    fakeRoot.activeElement = inputEl;
+    fakeRoot.emit('focusin', mkEv(inputEl));
+    assert.equal(listEl.hidden, false);
+    assert.equal(options.filter(o => !o.hidden).length, 3);
+    assert.equal(options[1].classList.contains('is-current'), true);
+
+    // 2. Typing filters options dynamically; non-matching custom text hides popup cleanly
+    inputEl.value = '气动';
+    fakeRoot.emit('input', mkEv(inputEl));
+    assert.equal(listEl.hidden, false);
+    assert.deepEqual(options.filter(o => !o.hidden).map(o => o.dataset.pcComboOption), ['气动元件 / 气管接头']);
+
+    inputEl.value = '自定义非标件';
+    fakeRoot.emit('input', mkEv(inputEl));
+    assert.equal(listEl.hidden, true);
+
+    // 3. Clicking arrow toggles popup open showing all options, clicking option selects & prevents <label> re-trigger
+    const arrowClick = mkEv(arrowEl);
+    fakeRoot.emit('click', arrowClick);
+    assert.equal(arrowClick.defaultPrevented, true);
+    assert.equal(listEl.hidden, false);
+    assert.equal(options.filter(o => !o.hidden).length, 3);
+
+    const optClick = mkEv(options[0]);
+    fakeRoot.emit('click', optClick);
+    assert.equal(optClick.defaultPrevented, true);
+    assert.equal(optClick._stopped, true);
+    assert.equal(inputEl.value, '紧固件（螺钉/螺母/垫圈）');
+    assert.equal(listEl.hidden, true);
+    assert.deepEqual(dispatched, ['input', 'change']);
+
+    // 4. Keyboard ArrowDown + Enter selects option without submitting form; Escape closes popup
+    fakeRoot.emit('keydown', mkEv(inputEl, { key: 'ArrowDown' }));
+    assert.equal(listEl.hidden, false);
+    assert.equal(options[0].getAttribute('aria-selected'), 'true');
+    fakeRoot.emit('keydown', mkEv(inputEl, { key: 'ArrowDown' }));
+    assert.equal(options[1].getAttribute('aria-selected'), 'true');
+    const enterEv = mkEv(inputEl, { key: 'Enter' });
+    fakeRoot.emit('keydown', enterEv);
+    assert.equal(enterEv.defaultPrevented, true);
+    assert.equal(inputEl.value, '轴承 / 轴套 / 销轴');
+    assert.equal(listEl.hidden, true);
+
+    fakeRoot.emit('click', mkEv(inputEl));
+    assert.equal(listEl.hidden, false);
+    const escEv = mkEv(inputEl, { key: 'Escape' });
+    fakeRoot.emit('keydown', escEv);
+    assert.equal(escEv.defaultPrevented, true);
+    assert.equal(escEv._stopped, true);
+    assert.equal(listEl.hidden, true);
+  });
+
+  await t.test('raw_material standalone section renders vendor/material/shape(板材|棒材)/L×W×H fields, builds & validates structured items, and persists via API', async () => {
+    const {
+      disciplines,
+      buildDisciplineItem,
+      formatItemMetaSummary,
+      resolveEditTarget,
+    } = await import('../procurement/disciplines.js');
+    const esc = value => String(value ?? '');
+    const field = (label, control) => `<label><span>${label}</span>${control}</label>`;
+    const option = (value, text) => `<option value="${value}">${text}</option>`;
+
+    const rawDisc = disciplines.find(d => d.id === 'raw_material');
+    assert.ok(rawDisc, 'raw_material discipline must exist');
+    assert.equal(rawDisc.alwaysAllowed, true);
+
+    const html = renderDisciplineForm({
+      discipline: 'raw_material',
+      mode: 'simple',
+      item: null,
+      gerberState: null,
+      esc,
+      icon: () => '',
+      field,
+      option,
+      priceInput: () => '',
+      categories: procurementCategories,
+    });
+    for (const needle of ['name="vendor"', 'name="material"', 'name="rawShape"', 'value="板材"', 'value="棒材"', 'name="lengthMm"', 'name="widthMm"', 'name="heightMm"']) {
+      assert.ok(html.includes(needle), `raw_material form missing ${needle}`);
+    }
+
+    const plateItem = buildDisciplineItem({
+      form: {
+        dataset: { discipline: 'raw_material', mode: 'simple' },
+        _values: {
+          rawShape: '板材',
+          vendor: '1688 铝材直营店',
+          material: '铝合金 6061',
+          lengthMm: '300',
+          widthMm: '200',
+          heightMm: '10',
+          name: '',
+          quantity: '2',
+          unit: '块',
+          price: '45.50',
+          url: '',
+          notesSpec: 'T6 状态',
+          itemNote: '底盘装甲用',
+        },
+      },
+      inputs: f => f._values,
+      safeUrl: v => v || '',
+      cents: v => Math.round(Number(v || 0) * 100),
+      original: null,
+      gerberState: null,
+      itemImages: [],
+    });
+    assert.equal(plateItem.discipline, 'raw_material');
+    assert.equal(plateItem.category, '原料');
+    assert.equal(plateItem.vendor, '1688 铝材直营店');
+    assert.equal(plateItem.material, '铝合金 6061');
+    assert.equal(plateItem.process, '板材');
+    assert.equal(plateItem.name, '铝合金 6061 板材 300×200×10mm');
+    assert.deepEqual(plateItem.meta, {
+      subType: 'raw_material',
+      rawShape: '板材',
+      lengthMm: '300 mm',
+      widthMm: '200 mm',
+      heightMm: '10 mm',
+      notesSpec: 'T6 状态',
+    });
+    // Editing an auto-named raw material's dimension updates the auto-generated name automatically
+    const editedPlate = buildDisciplineItem({
+      form: {
+        dataset: { discipline: 'raw_material', mode: 'simple' },
+        _values: {
+          rawShape: '板材',
+          vendor: '1688 铝材直营店',
+          material: '铝合金 6061',
+          lengthMm: '320',
+          widthMm: '200',
+          heightMm: '10',
+          name: plateItem.name,
+          quantity: '2',
+          unit: '块',
+          price: '45.50',
+          url: '',
+          notesSpec: 'T6 状态',
+          itemNote: '底盘装甲用',
+        },
+      },
+      inputs: f => f._values,
+      safeUrl: v => v || '',
+      cents: v => Math.round(Number(v || 0) * 100),
+      original: plateItem,
+      gerberState: null,
+      itemImages: [],
+    });
+    assert.equal(editedPlate.name, '铝合金 6061 板材 320×200×10mm');
+    assert.match(formatItemMetaSummary(plateItem), /形状：板材.*材料：铝合金 6061.*长 300 mm × 宽 200 mm × 高 10 mm/);
+    assert.deepEqual(resolveEditTarget(plateItem), { discipline: 'raw_material', mode: 'simple' });
+
+    const rodItem = buildDisciplineItem({
+      form: {
+        dataset: { discipline: 'raw_material', mode: 'simple' },
+        _values: {
+          rawShape: '棒材',
+          vendor: '淘宝金属材料',
+          material: '45 号钢',
+          lengthMm: '500mm',
+          widthMm: '25',
+          heightMm: '25',
+          name: '45号钢圆棒',
+          quantity: '3',
+          unit: '根',
+          price: '',
+          url: '',
+          notesSpec: '',
+          itemNote: '',
+        },
+      },
+      inputs: f => f._values,
+      safeUrl: v => v || '',
+      cents: v => Math.round(Number(v || 0) * 100),
+      original: null,
+      gerberState: null,
+      itemImages: [],
+    });
+    assert.equal(rodItem.process, '棒材');
+    assert.equal(rodItem.name, '45号钢圆棒');
+    assert.equal(rodItem.meta.lengthMm, '500 mm');
+
+    // Missing required dimension throws clear validation error
+    assert.throws(() => buildDisciplineItem({
+      form: {
+        dataset: { discipline: 'raw_material', mode: 'simple' },
+        _values: {
+          rawShape: '板材', vendor: '淘宝', material: '铝合金 6061',
+          lengthMm: '100', widthMm: '', heightMm: '5', quantity: '1', unit: '块',
+        },
+      },
+      inputs: f => f._values,
+      safeUrl: () => '',
+      cents: () => 0,
+      original: null,
+      gerberState: null,
+      itemImages: [],
+    }), /宽/);
+
+    // Persist through real backend API and verify stored meta/category/discipline
+    const saved = ok(await server.pc('/requests', {
+      method: 'POST',
+      who: member,
+      data: {
+        teamId: 'mechanical',
+        title: '原料毛坯采购测试单',
+        items: [plateItem, rodItem],
+      },
+    }), 201).request;
+    assert.equal(saved.items.length, 2);
+    assert.equal(saved.items[0].discipline, 'raw_material');
+    assert.equal(saved.items[0].category, '原料');
+    assert.equal(saved.items[0].meta.rawShape, '板材');
+    assert.equal(saved.items[0].meta.lengthMm, '300 mm');
+    assert.equal(saved.items[1].meta.rawShape, '棒材');
   });
 });

@@ -1,3 +1,5 @@
+import { clearCachedSession, writeCachedSession } from '/ui/navigation.js';
+
 const button = document.querySelector('#login');
 const errorText = document.querySelector('#error');
 const scan = document.querySelector('#scan');
@@ -43,10 +45,12 @@ async function readSettings() {
   const [session, runtime] = await Promise.all([request('/api/session'), request('/api/runtime')]);
   if (session.capabilities?.personalWorkbench && ['/', '/#/'].includes(destination)) destination = '/#/workbench';
   if (session.user) {
+    writeCachedSession(session);
     remember(null);
     location.replace(destination);
     return false;
   }
+  clearCachedSession();
   const site = new URL(session.feishuLoginUrl || session.origin || location.origin);
   if (site.hostname === location.hostname && site.protocol === location.protocol && site.port !== location.port) {
     location.replace(new URL('/login/' + location.search, site.origin).href);
@@ -88,6 +92,7 @@ function finish(message) {
     showError(message);
     button.focus();
   } else {
+    clearCachedSession({ broadcast: false });
     location.replace(destination);
   }
 }

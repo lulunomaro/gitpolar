@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>通知 · gitpolar</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <script src="/ui/appearance.js"></script>
+  <script src="/live.js"></script>
+  <link rel="stylesheet" href="/ui/motion.css">
+  <link rel="stylesheet" href="/ui/github.css">
+  <link rel="stylesheet" href="/notifications/styles.css">
+  <script type="module" blocking="render" src="/ui/shell.js"></script>
+  <script type="module" src="/notifications/app.js"></script>
+</head>
+<body data-ui-page="notifications">
+  <a class="nt-skip" href="#notify-app">跳到通知与消息内容</a>
+  <main class="nt-main" id="notify-app" tabindex="-1">
+    <p class="nt-loading" role="status">正在加载通知中心…</p>
+  </main>
+  <dialog id="nt-dialog" class="nt-dialog" aria-labelledby="nt-dialog-title"></dialog>
+  <dialog id="nt-lightbox" class="nt-lightbox" aria-label="图片预览"></dialog>
+  <div id="nt-toast" class="nt-toast" role="status" hidden></div>
+</body>
+</html>

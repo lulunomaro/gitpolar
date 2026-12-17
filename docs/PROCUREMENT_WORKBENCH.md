@@ -1,6 +1,6 @@
 # 采购工作台交互
 
-本轮对照用户提供的 rmuc-machining-hub 原项目：static/index.html、static/app.js、backend/bom_parser.py、backend/app.py。参考项目在 C:/Users/lulu/.gemini/antigravity/scratch/rmuc-machining-hub，原项目只读取，未修改。
+本轮对照用户提供的 rmuc-machining-hub 原项目：static/index.html、static/app.js、backend/bom_parser.py、backend/app.py。参考项目在 <workspace>/rmuc-machining-hub，原项目只读取，未修改。
 
 ## 查看与定位
 

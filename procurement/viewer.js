@@ -116,21 +116,55 @@ function dockButton(action, svgBody, label, pressed = null) {
   return btn;
 }
 
-function parseStepWorker(bytes) {
+let sharedStepWorker = null;
+let sharedStepIdleTimer = null;
+let sharedStepQueue = Promise.resolve();
+
+function resetSharedStepWorker() {
+  clearTimeout(sharedStepIdleTimer);
+  sharedStepIdleTimer = null;
+  if (sharedStepWorker) {
+    try { sharedStepWorker.terminate(); } catch {}
+    sharedStepWorker = null;
+  }
+}
+
+function parseStepWorker(bytes, { linearDeflection = 0.002 } = {}) {
   const buffer = bytes instanceof ArrayBuffer ? bytes.slice(0) : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Promise((resolve, reject) => {
-    const worker = new Worker('/cad-worker.js');
-    function cleanup() { worker.terminate(); }
+  const run = () => new Promise((resolve, reject) => {
+    clearTimeout(sharedStepIdleTimer);
+    if (!sharedStepWorker) sharedStepWorker = new Worker('/cad-worker.js');
+    const worker = sharedStepWorker;
+    const armIdle = () => {
+      clearTimeout(sharedStepIdleTimer);
+      sharedStepIdleTimer = setTimeout(resetSharedStepWorker, 60000);
+    };
     worker.onmessage = ({ data }) => {
-      cleanup();
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      armIdle();
       if (data.ok) resolve(data);
       else reject(new Error(data.error || 'STEP 解析失败。'));
     };
-    worker.onerror = () => { cleanup(); reject(new Error('STEP 解析器加载失败，请检查 NAS 的 CAD 资源。')); };
-    worker.onmessageerror = () => { cleanup(); reject(new Error('无法读取 STEP 几何数据。')); };
-    try { worker.postMessage({ format: 'step', bytes: buffer }, [buffer]); }
-    catch (err) { cleanup(); reject(err); }
+    worker.onerror = () => {
+      resetSharedStepWorker();
+      reject(new Error('STEP 解析器加载失败，请检查浏览器增强安全模式（WebAssembly）或 NAS 的 CAD 资源。'));
+    };
+    worker.onmessageerror = () => {
+      resetSharedStepWorker();
+      reject(new Error('无法读取 STEP 几何数据。'));
+    };
+    try {
+      worker.postMessage({ format: 'step', bytes: buffer, linearDeflection }, [buffer]);
+    } catch (err) {
+      resetSharedStepWorker();
+      reject(err);
+    }
   });
+  const job = sharedStepQueue.then(run, run);
+  sharedStepQueue = job.catch(() => {});
+  return job;
 }
 
 function create(container, { onPick, onUnavailable, compact = false } = {}) {
@@ -139,7 +173,7 @@ function create(container, { onPick, onUnavailable, compact = false } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const canvas = renderer.domElement;
-  canvas.setAttribute('aria-label', 'STEP 三维模型，左键拖动旋转、右键平移、滚轮缩放、点击孔壁标螺纹');
+  canvas.setAttribute('aria-label', 'STEP 三维模型');
   container.replaceChildren(canvas);
 
   const camera = new THREE.PerspectiveCamera(34, 1, 0.01, 10000);
@@ -634,7 +668,7 @@ let thumbRenderer = null;
 let thumbQueue = Promise.resolve();
 
 function renderStepThumbnailNow(bytes, { marks = [], width = 176, height = 132 } = {}) {
-  return parseStepWorker(bytes).then(message => {
+  return parseStepWorker(bytes, { linearDeflection: 0.03 }).then(message => {
     if (!thumbRenderer) {
       thumbRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
       thumbRenderer.setPixelRatio(2);

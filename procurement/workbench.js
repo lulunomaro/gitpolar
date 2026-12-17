@@ -2,12 +2,13 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','
 import { categories, folderProcess, itemCategory, knownCategory } from './categories.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 import {
-  hydrateStepThumbnails, renderBatchItemsDigest, renderBatchProgressCell,
+  hydrateStepThumbnails, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
   renderBatchThumb, renderItemProgressCell, renderItemSummaryBlock, renderVisualThumb
 } from './progress.js';
 import { buildInspectorImageEntries, renderInlinePhotoStage, renderSideImageGallery } from './images.js';
 import { implicitSubmitGuard } from './disciplines.js';
-const states = {draft:'草稿',submitted:'待组长审批',approved:'待采购审批',rejected:'已退回',ordered:'待入库',received:'待入库',stocked:'已入库'};
+import { fixScrewGradeTo129, formatScrewConfirmText, inspectScrewGrade, summarizeScrewGrades } from './screw-grade.js';
+const states = {draft:'草稿',submitted:'待组长审批',approved:'待采购 / CNC批',rejected:'已退回',machining:'加工中 (CNC)',ordered:'待入库',received:'待入库',stocked:'已入库'};
 const day = value => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date(value));
 const today = () => day(Date.now());
 const choices = (values,current) => (current&&!values.includes(current)?[current,...values]:values).map(value => '<option' + (value === current ? ' selected' : '') + '>' + esc(value) + '</option>').join('');
@@ -16,14 +17,14 @@ const blank = () => ({items:[],warnings:[],selected:new Set(),sourceName:'',titl
 export function createWorkbench(kit) {
   const view = document.querySelector('#view');
   const {api,fetchChecked,icon,money,time,notify} = kit;
-  const state = {q:'',state:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',offset:0,mode:'items',selected:new Set(),cache:new Map(),requestId:'',itemId:''};
+  const state = {q:'',state:'',requestKind:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',offset:0,mode:'items',selected:new Set(),cache:new Map(),requestId:'',itemId:''};
   let data, stage = blank(), inspectorAbort, inlineViewer, importBusy = false, inspectorPhotos = [], inspectorPhotoIndex = 0;
   const action = (name,label,extra='',primary=false) => '<button type="button" class="btn' + (primary ? ' primary' : '') + '" data-pc="' + name + '" ' + extra + '>' + label + '</button>';
   const exportBlob = (blob,name) => { const a = document.createElement('a'),url = URL.createObjectURL(blob); a.href=url;a.download=name;a.click();setTimeout(() => URL.revokeObjectURL(url),1000); };
   function dispose() { inspectorAbort?.abort();inlineViewer?.dispose();inlineViewer=null; }
   function parameters() {
     const params = new URLSearchParams();
-    for (const key of ['q','state','date','applicant','category','from','to']) if (state[key]) params.set(key,state[key]);
+    for (const key of ['q','state','requestKind','date','applicant','category','from','to']) if (state[key]) params.set(key,state[key]);
     if (state.mine) params.set('mine','1');
     return params;
   }
@@ -34,18 +35,18 @@ export function createWorkbench(kit) {
     for (const row of data.tree) { if(!dates.has(row.date))dates.set(row.date,[]);dates.get(row.date).push(row); }
     return '<aside class="pc-sidebar panel"><div class="pc-sidebar-title">' + icon('clock') + '<b>按日期与提交人</b></div>' +
       '<button class="pc-tree-row' + (!state.date&&!state.applicant?' active':'') + '" data-pc="date" data-date="">' + icon('list') + '<span>全部申请</span><span class="counter">' + data.tree.reduce((n,r)=>n+r.requestCount,0) + '</span></button>' +
-      [...dates].map(([date,people],index) => '<details class="pc-date"' + (state.date===date || (!state.date&&index<3)?' open':'') + '><summary><span>' + esc(date===today()?'今天 · '+date:date) + '</span><span class="counter">' + people.reduce((n,r)=>n+r.itemCount,0) + '</span></summary><button class="pc-tree-row pc-tree-child' + (state.date===date&&!state.applicant?' active':'') + '" data-pc="date" data-date="'+date+'">本日全部提交</button>' + people.map(person => '<button class="pc-tree-row pc-tree-child' + (state.date===date&&state.applicant===String(person.applicantId)?' active':'') + '" data-pc="date" data-date="'+date+'" data-person="'+person.applicantId+'"><span class="pc-person">'+esc(person.applicantName.slice(0,1))+'</span><span>'+esc(person.applicantName)+'</span><span class="counter">'+person.itemCount+'</span></button>').join('') + '</details>').join('') +
-      (!dates.size?'<p class="muted pc-padding">提交申请后会自动按日期归档。</p>':'') + '</aside>';
+      [...dates].map(([date,people],index) => '<details class="pc-date"' + (state.date===date || (!state.date&&index<3)?' open':'') + '><summary><span>' + esc(date===today()?'今天 · '+date:date) + '</span><span class="counter">' + people.reduce((n,r)=>n+r.itemCount,0) + '</span></summary><button class="pc-tree-row pc-tree-child' + (state.date===date&&!state.applicant?' active':'') + '" data-pc="date" data-date="'+date+'">本日全部提交</button>' + people.map(person => '<button class="pc-tree-row pc-tree-child' + (state.date===date&&state.applicant===String(person.applicantId)?' active':'') + '" data-pc="date" data-date="'+date+'" data-person="'+person.applicantId+'"><span class="pc-person">'+esc(person.applicantName.slice(0,1))+'</span><span>'+esc(person.applicantName)+'</span><span class="counter">'+person.itemCount+'</span></button>').join('') + '</details>').join('') + '</aside>';
   }
   function filters() {
     const people=[...new Map(data.tree.map(row=>[row.applicantId,row.applicantName])).entries()];
-    return '<form id="pc-filter" class="pc-filter"><label class="search-box">'+icon('search')+'<input name="q" type="search" placeholder="搜索物料、规格、单件备注、运单号、取件码或入库人…" aria-label="搜索采购明细" value="'+esc(state.q)+'"></label><div class="pc-filter-row"><select name="applicant" aria-label="提交人"><option value="">全部提交人</option>'+people.map(([id,name])=>'<option value="'+id+'"'+(String(id)===state.applicant?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select><select name="state" aria-label="申请状态"><option value="">全部状态</option>'+Object.entries(states).map(([id,label])=>'<option value="'+id+'"'+(id===state.state?' selected':'')+'>'+label+'</option>').join('')+'</select><label class="check-row"><input type="checkbox" name="mine"'+(state.mine?' checked':'')+'>仅我的</label><button class="btn" type="submit">筛选</button>'+action('reset','清除')+'</div><details class="pc-date-range"><summary>日期范围'+(state.from||state.to?' · '+esc(state.from)+' ～ '+esc(state.to):'')+'</summary><div class="pc-filter-row"><input type="date" name="from" value="'+esc(state.from)+'" aria-label="开始日期"><span>至</span><input type="date" name="to" value="'+esc(state.to)+'" aria-label="结束日期"><button class="btn">应用</button></div></details></form>';
+    return '<form id="pc-filter" class="pc-filter"><label class="search-box">'+icon('search')+'<input name="q" type="search" placeholder="搜索物料、CNC零件、规格、单件备注、运单号、取件码或入库人…" aria-label="搜索采购明细" value="'+esc(state.q)+'"></label><div class="pc-filter-row"><select name="requestKind" aria-label="申请类型"><option value="">全部类型</option><option value="procurement"'+(state.requestKind==='procurement'?' selected':'')+'>普通采购</option><option value="cnc"'+(state.requestKind==='cnc'?' selected':'')+'>CNC 加工</option></select><select name="applicant" aria-label="提交人"><option value="">全部提交人</option>'+people.map(([id,name])=>'<option value="'+id+'"'+(String(id)===state.applicant?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select><select name="state" aria-label="申请状态"><option value="">全部状态</option>'+Object.entries(states).map(([id,label])=>'<option value="'+id+'"'+(id===state.state?' selected':'')+'>'+label+'</option>').join('')+'</select><label class="check-row"><input type="checkbox" name="mine"'+(state.mine?' checked':'')+'>仅我的</label><button class="btn" type="submit">筛选</button>'+action('reset','清除')+'</div><details class="pc-date-range"><summary>日期范围'+(state.from||state.to?' · '+esc(state.from)+' ～ '+esc(state.to):'')+'</summary><div class="pc-filter-row"><input type="date" name="from" value="'+esc(state.from)+'" aria-label="开始日期"><span>至</span><input type="date" name="to" value="'+esc(state.to)+'" aria-label="结束日期"><button class="btn">应用</button></div></details></form>';
   }
   const miniBadge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`;
   function itemRows() {
-    return '<div class="table-wrap pc-table"><table><thead><tr><th><input type="checkbox" data-pc-select-all aria-label="全选本页"></th><th>截图与物料规格（点击整行在右侧预览）</th><th>单件备注</th><th>数量</th><th>提交人 / 批次</th><th>进度追踪 / 入库情况</th></tr></thead><tbody>' + data.items.map(item => {
+    return '<div class="table-wrap pc-table"><table><thead><tr><th><input type="checkbox" data-pc-select-all aria-label="全选本页"></th><th>截图与物料规格</th><th>单件备注</th><th>数量</th><th>提交人 / 批次</th><th>进度追踪 / 入库情况</th></tr></thead><tbody>' + data.items.map(item => {
+      const isCnc = item.requestKind === 'cnc';
       const thumb = renderVisualThumb(item, { esc });
-      const titleHtml = `<span class="pc-item-name">${esc(item.name)}</span>`;
+      const titleHtml = (isCnc ? miniBadge('CNC', 'purple') : '') + `<span class="pc-item-name">${esc(item.name)}</span>`;
       const summary = renderItemSummaryBlock(item, {
         esc,
         badge: miniBadge,
@@ -54,30 +55,36 @@ export function createWorkbench(kit) {
         dwgDownloadUrl: item.drawingFileId ? kit.fileUrl(item.drawingFileId) : '',
       });
       const returned = Boolean(item.returnReason || item.quoteState === 'returned');
+      const noteCellHtml = [
+        item.note ? '<div class="pc-note-text" title="' + esc(item.note) + '">' + esc(item.note) + '</div>' : '',
+        item.requestNotes ? '<div class="pc-note-req-sub" title="申请备注：' + esc(item.requestNotes) + '">申请备注：' + esc(item.requestNotes) + '</div>' : '',
+      ].filter(Boolean).join('') || '<span class="muted">—</span>';
       return '<tr class="pc-clickable-row' + (state.itemId === item.id ? ' pc-current' : '') + (returned ? ' pc-row-returned' : '') + '" data-pc-row-inspect="' + esc(item.id) + '" tabindex="0">' +
         '<td class="pc-check-cell"><input type="checkbox" data-pc-select="' + esc(item.id) + '" aria-label="选择 ' + esc(item.name) + '"' + (state.selected.has(item.id) ? ' checked' : '') + '></td>' +
         '<td><div class="pc-visual-cell">' + thumb + summary + '</div></td>' +
-        '<td class="pc-note-cell">' + (item.note ? '<div class="pc-note-text" title="' + esc(item.note) + '">' + esc(item.note) + '</div>' : '<span class="muted">—</span>') + '</td>' +
-        '<td class="num"><strong>' + item.quantity + ' ' + esc(item.unit) + '</strong><div class="pc-cell-sub">' + (item.unitPriceCents ? money(item.unitPriceCents) : '待核价') + '</div></td>' +
+        '<td class="pc-note-cell">' + noteCellHtml + '</td>' +
+        '<td class="num"><strong>' + item.quantity + ' ' + esc(item.unit) + '</strong><div class="pc-cell-sub">' + (item.unitPriceCents ? money(item.unitPriceCents) : isCnc ? 'CNC 加工' : '待核价') + '</div></td>' +
         '<td><b class="pc-person-name">' + esc(item.applicantName) + '</b><div class="pc-cell-sub">' + esc(day(item.createdAt)) + ' · ' + esc(item.teamName) + '</div><a class="pc-cell-link" href="#request/' + esc(item.requestId) + '">' + esc(item.requestTitle) + '</a></td>' +
-        '<td>' + renderItemProgressCell(item, null, { esc }) + kit.quoteUI.status(item, kit.canQuote()) + '</td></tr>';
+        '<td>' + renderItemProgressCell(item, null, { esc }) + (isCnc ? '' : kit.quoteUI.status(item, kit.canQuote())) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
   function requestRows() {
-    return '<div class="table-wrap pc-table"><table><thead><tr><th>批次截图与包含物料（点击整行在右侧预览）</th><th>提交人 / 车组</th><th>提交日期</th><th>明细数</th><th>整批进度追踪 / 入库情况</th></tr></thead><tbody>' + data.requests.map(row =>
-      '<tr class="pc-clickable-row' + (state.requestId === row.id ? ' pc-current' : '') + '" data-pc-req-inspect="' + esc(row.id) + '" tabindex="0"><td><div class="pc-visual-cell">' + renderBatchThumb(row, { esc }) + '<div class="pc-item-rich"><div class="pc-item-head"><span class="pc-item-name">' + esc(row.title) + '</span><a class="btn compact pc-open-req" href="#request/' + esc(row.id) + '">进入详情 ›</a></div>' + renderBatchItemsDigest(row, { esc }) + '</div></div></td>' +
+    return '<div class="table-wrap pc-table"><table><thead><tr><th>批次截图与包含物料</th><th>单件备注 / 申请备注</th><th>提交人 / 车组</th><th>提交日期</th><th>明细数</th><th>整批进度追踪 / 入库情况</th></tr></thead><tbody>' + data.requests.map(row => {
+      const isCnc = row.requestKind === 'cnc';
+      return '<tr class="pc-clickable-row' + (state.requestId === row.id ? ' pc-current' : '') + '" data-pc-req-inspect="' + esc(row.id) + '" tabindex="0"><td><div class="pc-visual-cell">' + renderBatchThumb(row, { esc }) + '<div class="pc-item-rich"><div class="pc-item-head">' + (isCnc ? miniBadge('CNC', 'purple') : '') + '<span class="pc-item-name">' + esc(row.title) + '</span><a class="btn compact pc-open-req" href="#request/' + esc(row.id) + '">进入详情 ›</a></div>' + renderBatchItemsDigest(row, { esc }) + '</div></div></td>' +
+      '<td class="pc-note-cell">' + (renderBatchNotesSummary(row, { esc }) || '<span class="muted">—</span>') + '</td>' +
       '<td><b class="pc-person-name">' + esc(row.applicantName) + '</b><div class="pc-cell-sub">' + esc(row.teamName) + '</div></td>' +
       '<td class="num">' + esc(day(row.createdAt)) + '</td>' +
-      '<td class="num"><strong>' + row.itemCount + ' 项</strong><div class="pc-cell-sub">' + (row.totalCents ? money(row.totalCents) : '待核价') + '</div></td>' +
-      '<td>' + renderBatchProgressCell(row, { esc }) + '</td></tr>'
-    ).join('') + '</tbody></table></div>';
+      '<td class="num"><strong>' + row.itemCount + ' 项</strong><div class="pc-cell-sub">' + (row.totalCents ? money(row.totalCents) : isCnc ? 'CNC 加工' : '待核价') + '</div></td>' +
+      '<td>' + renderBatchProgressCell(row, { esc }) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
   }
   function selectionBar() {
     return '<div class="pc-selection" id="pc-selection"'+(state.selected.size?'':' hidden')+'><span>已选择 <b>'+state.selected.size+'</b> 项</span>'+action('export',icon('file')+'导出所选与 BOM','',false)+(kit.canQuote()?action('quote',icon('upload')+'送到铨洲报价'):'')+action('approve',icon('check')+'批量审核')+action('clear-selection','取消选择')+(data.total>data.items.length&&data.total<=1000?action('select-matching','选择当前筛选全部 '+data.total+' 项'):'')+'</div>';
   }
   async function requestsPage(signal) {
     const url = new URLSearchParams(location.hash.split('?')[1]||'');
-    if(url.size){for(const key of ['q','state','date','applicant','category','from','to'])state[key]=url.get(key)||'';state.mine=url.get('mine')==='1';state.mode=url.get('mode')==='requests'?'requests':'items';}
+    if(url.size){for(const key of ['q','state','requestKind','date','applicant','category','from','to'])state[key]=url.get(key)||'';state.mine=url.get('mine')==='1';state.mode=url.get('mode')==='requests'?'requests':'items';}
     const p=parameters();p.set('limit','100');p.set('offset',state.offset);
     data=await api('/workbench?'+p,{signal});if(signal.aborted)return;
     for(const item of data.items)state.cache.set(item.id,item);
@@ -90,17 +97,14 @@ export function createWorkbench(kit) {
     const pager = '<div class="pc-pager"><span>'+data.total+' 项 · 本页 '+data.items.length+' 项</span><div class="buttons">'+
       action('prev','上一页',state.offset?'':'disabled')+action('next','下一页',state.offset+data.limit<data.total?'':'disabled')+'</div></div>';
     const empty = data.tree.length ? '<h2>没有符合条件的物料</h2>'+action('reset','清除筛选') :
-      '<h2>还没有采购申请</h2><p>添加物料或导入清单，向本组组长提交第一份申请。</p>';
+      '<h2>还没有采购申请</h2>';
     const m = kit.meta();
     kit.setTrashCount?.(data.trashCount);
-    const trashBadge = Number(data.trashCount || 0) > 0 ? ' <span class="counter">' + data.trashCount + '</span>' : '';
-    view.innerHTML = `<div class="heading pc-heading"><div><h1>采购工作台</h1><p>按日期与提交人归档查询、追踪菜鸟订单与取件码、送铨洲报价或批量导出。</p></div><div class="actions">
-      <a class="btn primary" href="#submit">${icon('plus')}发起采购</a>
+    view.innerHTML = `<div class="heading pc-heading"><div><h1>采购工作台</h1></div><div class="actions">
       <a class="btn" href="#import">${icon('upload')}批量导入 BOM</a>
       ${m?.cainiaoManager ? `<a class="btn" href="#permissions">${icon('truck')}菜鸟驿站同步</a>` : ''}
       ${m?.canViewReports ? `<a class="btn" href="#reports">${icon('file')}采购汇总 / 导出表格</a>` : ''}
       ${m?.canSeeInventory ? `<a class="btn" href="#inventory">${icon('stock')}库存查询</a>` : ''}
-      <a class="btn" href="#trash">${icon('trash')}回收站${trashBadge}</a>
       ${action('refresh',icon('refresh')+'刷新')}</div></div>
       <div class="pc-workbench">${tree()}<section class="panel pc-center">
       <div class="pc-center-heading"><strong>${esc(state.date || '全部申请')} <span class="counter">${data.requests.length}</span></strong>
@@ -136,36 +140,115 @@ export function createWorkbench(kit) {
       if (entries.length) {
         host.innerHTML = renderInlinePhotoStage(entries, 0, { esc, icon, targetAttr: 'data-pc-img' });
       } else {
-        host.innerHTML='<div class="pc-preview-message">'+renderVisualThumb(item,{esc,parentReq})+'<span>'+(item.drawingFileId?'已附 DWG 二维图纸，可点击下方「下载 DWG」查看。':'此物料无 STEP 三维模型或上传图片，下方展示采购规格与进度。')+'</span></div>';
+        host.innerHTML='<div class="pc-preview-message">'+renderVisualThumb(item,{esc,parentReq})+'<span>'+(item.drawingFileId?'已附 DWG 二维图纸':'暂无预览图')+'</span></div>';
       }
       return;
     }
     const current=inspectorAbort;
     host.innerHTML='<div class="pc-inline-canvas"></div><div class="pc-preview-loading" role="status">正在读取 STEP…</div>';
     const caption=host.querySelector('.pc-preview-loading');
+    let viewer = null;
     try {
       const [response,factory]=await Promise.all([fetchChecked(kit.fileUrl(item.fileId),{signal:current.signal}),kit.viewerFactory()]);
       const bytes=await response.arrayBuffer();if(current!==inspectorAbort||current.signal.aborted)return;
-      const viewer=inlineViewer=factory.create(host.querySelector('.pc-inline-canvas'),{});
+      viewer=inlineViewer=factory.create(host.querySelector('.pc-inline-canvas'),{});
       const marks=kit.itemHoleMarks(item);const info=await viewer.load(bytes,{findHoles:true});if(current!==inspectorAbort||current.signal.aborted){viewer.dispose();if(inlineViewer===viewer)inlineViewer=null;return;}
       viewer.setAnnotations(marks);
       caption.className='viewer-meta';
       caption.textContent=formatStepDimensions(info.dimensions);
     }catch(error){
-      inlineViewer?.dispose();inlineViewer=null;
+      if (viewer) { viewer.dispose(); if (inlineViewer === viewer) inlineViewer = null; }
       if(error?.name!=='AbortError'&&current===inspectorAbort)host.innerHTML='<div class="pc-preview-message">'+esc(error.message)+'</div>';
     }
   }
+  async function renderInspector(row, itemId, { preserveShell = false } = {}) {
+    const host=document.querySelector('#pc-inspector');if(!host)return;
+    const item=(itemId && row.items.find(it=>it.id===itemId))||row.items.find(it=>it.fileId || it.images?.length)||row.items.find(it=>it.note)||row.items[0];
+    if(!item)return;
+    kit.setRequest(row);state.requestId=row.id;state.itemId=item.id;
+    host.hidden=false;host.inert=false;
+    const entries = buildInspectorImageEntries({ item, parentReq: row, fileUrl: kit.fileUrl });
+    inspectorPhotos = entries;
+    inspectorPhotoIndex = 0;
+    const itemReceipt = row.itemReceipts?.[item.id];
+    const receiptPairs = itemReceipt
+      ? '<dt>入库人</dt><dd>'+esc(itemReceipt.receivedBy||'—')+'</dd><dt>入库时间</dt><dd>'+esc(time(itemReceipt.receivedAt))+'</dd>'+(itemReceipt.stockLocation?'<dt>入库库位</dt><dd>'+esc(itemReceipt.stockLocation)+'</dd>':'')
+      : '';
+    const companionGallery = item.fileId && entries.length
+      ? renderSideImageGallery(entries, { esc, icon, title: '上传图片 / 附图', zoomAttr: 'data-pc-img-zoom' })
+      : '';
+    const headingTitle = item.fileId ? '右侧 3D 预览与详情' : entries.length ? '右侧图片预览与详情' : '右侧预览与详情';
+    const headingIcon = item.fileId ? 'cube' : entries.length ? 'image' : 'part';
+    const canReturnItem = Boolean(kit.canReturnSingleItem?.(item, row));
+    const itemDetailBtn = '<button type="button" class="btn compact' + (canReturnItem ? ' primary' : '') + '" data-pc="open-item-detail">' + icon('part') + (canReturnItem ? '单件详情 / 单独退回' : '查看单件完整详情') + '</button>';
+    const noteCallout = item.note
+      ? '<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">' + esc(item.note) + '</p></div>'
+      : '';
+    const reqNoteCallout = row.notes
+      ? '<div class="pc-note-callout pc-note-request"><strong>整单申请备注</strong><p class="preserve">' + esc(row.notes) + '</p></div>'
+      : '';
+    const isCnc = row.requestKind === 'cnc';
+    const itemSlotHtml = '<h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+noteCallout+reqNoteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs"><dt>数量</dt><dd>'+item.quantity+' '+esc(item.unit)+'</dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd>'+(isCnc?'':'<dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd>')+'<dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(item.spec?'<p class="pc-spec">'+esc(item.spec)+'</p>':'')+(isCnc?'':kit.quoteUI.status(item,kit.canQuote()));
+
+    const headingBadges = (isCnc ? miniBadge('CNC', 'purple') : '') + kit.stateBadge(row);
+    const existingSlot = preserveShell ? host.querySelector('#pc-inspector-item-slot') : null;
+    if (existingSlot && host.dataset.requestId === row.id) {
+      const heading = host.querySelector('.pc-inspector-heading');
+      if (heading) heading.innerHTML = '<span>'+icon(headingIcon)+' '+headingTitle+'</span><div class="buttons">'+headingBadges+'</div>';
+      for (const btn of host.querySelectorAll('.pc-inspector-item-btn')) {
+        const active = btn.dataset.itemId === item.id;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      existingSlot.innerHTML = itemSlotHtml;
+    } else {
+      const visibleItems = (state.mode === 'items' && state.category)
+        ? row.items.filter(it => itemCategory(it) === state.category)
+        : row.items;
+      const switcherItems = visibleItems.some(it => it.id === item.id) ? visibleItems : row.items;
+      const itemSwitcher = switcherItems.length > 1
+        ? '<div class="pc-inspector-items" role="group" aria-label="本批物料切换">' + switcherItems.map((it, idx) => {
+            const active = it.id === item.id;
+            const noteStr = String(it.note || '').trim();
+            const tip = noteStr ? `${it.name}\n单件备注：${noteStr}` : it.name;
+            return '<button type="button" class="pc-inspector-item-btn' + (active ? ' active' : '') + (noteStr ? ' has-note' : '') + '" data-pc="inspect-item" data-item-id="' + esc(it.id) + '" aria-pressed="' + active + '" title="' + esc(tip) + '"><span>' + (idx + 1) + '. ' + esc(it.name) + '</span>' + (noteStr ? '<span class="pc-digest-note-dot">注</span>' : '') + '</button>';
+          }).join('') + '</div>'
+        : '';
+      const canGoWarehouse = isCnc ? row.state === 'received' : ['ordered','received'].includes(row.state);
+      const warehouseLink = canGoWarehouse ? '<a class="btn primary pc-full-request" href="/warehouse/#pending">'+icon('stock')+'去入库管理拍照入库</a>' : row.state==='stocked' ? '<a class="btn pc-full-request" href="/warehouse/#received">'+icon('stock')+'查看入库凭证照片</a>' : '';
+      const manageButtons = [
+        kit.canWithdrawRow?.(row) ? '<button type="button" class="btn compact primary" data-do="withdraw-request">' + icon('back') + '撤回并修改</button>' : '',
+        ...(kit.canTrashRow?.(row) ? [
+          '<button type="button" class="btn compact" data-do="supersede-request">' + icon('refresh') + '修改重提（顶掉此单）</button>',
+          '<button type="button" class="btn compact danger" data-do="trash-request">' + icon('trash') + '撤销进回收站</button>',
+        ] : []),
+      ].filter(Boolean);
+      const trashControls = manageButtons.length ? '<div class="buttons pc-inspector-manage">' + manageButtons.join('') + '</div>' : '';
+      const rejectNotesBox = kit.renderRejectionNotesPanel?.(row) || '';
+      host.dataset.requestId = row.id;
+      host.innerHTML='<div class="pc-inspector-heading"><span>'+icon(headingIcon)+' '+headingTitle+'</span><div class="buttons">'+headingBadges+'</div></div><div class="pc-inspector-body">'+itemSwitcher+'<div id="pc-inspector-item-slot">'+itemSlotHtml+'</div><div id="pc-inspector-req-footer"><a class="btn pc-full-request" href="#request/'+row.id+'">查看完整申请 · '+row.items.length+' 项</a>'+warehouseLink+trashControls+rejectNotesBox+kit.actionForm(kit.actionsFor(row),row)+'</div></div>';
+    }
+    for(const tr of view.querySelectorAll('tr.pc-current'))tr.classList.remove('pc-current');
+    view.querySelector('tr[data-pc-row-inspect="'+CSS.escape(item.id)+'"]')?.classList.add('pc-current');
+    view.querySelector('tr[data-pc-req-inspect="'+CSS.escape(row.id)+'"]')?.classList.add('pc-current');
+    const preview = document.querySelector('#pc-inline-preview');
+    await inlinePreview(item,preview,row);
+  }
   async function inspect(requestId,itemId,signal) {
+    const existingHost=document.querySelector('#pc-inspector');
+    if (!signal && kit.request()?.id === requestId && existingHost?.dataset.requestId === requestId && existingHost.querySelector('#pc-inspector-item-slot')) {
+      dispose();inspectorAbort=new AbortController();
+      return renderInspector(kit.request(), itemId, { preserveShell: true });
+    }
     dispose();inspectorAbort=new AbortController();const own=inspectorAbort;
-    kit.setRequest(null);
-    const existingHost=document.querySelector('#pc-inspector');if(existingHost)existingHost.inert=true;
+    if(existingHost)existingHost.inert=true;
     let result;
     try {
       result=await api('/requests/'+encodeURIComponent(requestId),{signal:signal?AbortSignal.any([signal,own.signal]):own.signal});
     } catch (error) {
       if (own !== inspectorAbort || own.signal.aborted) return;
       if (error?.status === 404) {
+        kit.setRequest(null);
         state.requestId = ''; state.itemId = '';
         if (existingHost) {
           existingHost.inert = false;
@@ -179,41 +262,7 @@ export function createWorkbench(kit) {
       throw error;
     }
     if(own!==inspectorAbort||own.signal.aborted)return;
-    const row=result.request;kit.setRequest(row);state.requestId=row.id;
-    const item=(itemId && row.items.find(it=>it.id===itemId))||row.items.find(it=>it.fileId || it.images?.length)||row.items[0];state.itemId=item.id;
-    const host=document.querySelector('#pc-inspector');if(!host)return;host.hidden=false;host.inert=false;
-    const entries = buildInspectorImageEntries({ item, parentReq: row, fileUrl: kit.fileUrl });
-    inspectorPhotos = entries;
-    inspectorPhotoIndex = 0;
-    const itemReceipt = row.itemReceipts?.[item.id];
-    const receiptPairs = itemReceipt
-      ? '<dt>入库人</dt><dd>'+esc(itemReceipt.receivedBy||'—')+'</dd><dt>入库时间</dt><dd>'+esc(time(itemReceipt.receivedAt))+'</dd>'+(itemReceipt.stockLocation?'<dt>入库库位</dt><dd>'+esc(itemReceipt.stockLocation)+'</dd>':'')
-      : '';
-    const warehouseLink = ['ordered','received'].includes(row.state) ? '<a class="btn primary pc-full-request" href="/warehouse/#pending">'+icon('stock')+'去入库管理拍照入库</a>' : row.state==='stocked' ? '<a class="btn pc-full-request" href="/warehouse/#received">'+icon('stock')+'查看入库凭证照片</a>' : '';
-    const companionGallery = item.fileId && entries.length
-      ? renderSideImageGallery(entries, { esc, icon, title: '上传图片 / 附图', zoomAttr: 'data-pc-img-zoom' })
-      : '';
-    const headingTitle = item.fileId ? '右侧 3D 预览与详情' : entries.length ? '右侧图片预览与详情' : '右侧预览与详情';
-    const headingIcon = item.fileId ? 'cube' : entries.length ? 'image' : 'part';
-    const manageButtons = [
-      kit.canWithdrawRow?.(row) ? '<button type="button" class="btn compact primary" data-do="withdraw-request">' + icon('back') + '撤回并修改</button>' : '',
-      ...(kit.canTrashRow?.(row) ? [
-        '<button type="button" class="btn compact" data-do="supersede-request">' + icon('refresh') + '修改重提（顶掉此单）</button>',
-        '<button type="button" class="btn compact danger" data-do="trash-request">' + icon('trash') + '撤销进回收站</button>',
-      ] : []),
-    ].filter(Boolean);
-    const trashControls = manageButtons.length ? '<div class="buttons pc-inspector-manage">' + manageButtons.join('') + '</div>' : '';
-    const canReturnItem = Boolean(kit.canReturnSingleItem?.(item, row));
-    const itemDetailBtn = '<button type="button" class="btn compact' + (canReturnItem ? ' primary' : '') + '" data-pc="open-item-detail">' + icon('part') + (canReturnItem ? '单件详情 / 单独退回' : '查看单件完整详情') + '</button>';
-    const noteCallout = item.note
-      ? '<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">' + esc(item.note) + '</p></div>'
-      : '';
-    host.innerHTML='<div class="pc-inspector-heading"><span>'+icon(headingIcon)+' '+headingTitle+'</span>'+kit.stateBadge(row.state)+'</div><div class="pc-inspector-body"><h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+noteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs"><dt>数量</dt><dd>'+item.quantity+' '+esc(item.unit)+'</dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd><dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd><dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(item.spec?'<p class="pc-spec">'+esc(item.spec)+'</p>':'')+'<a class="btn pc-full-request" href="#request/'+row.id+'">查看完整申请 · '+row.items.length+' 项</a>'+warehouseLink+trashControls+kit.quoteUI.status(item,kit.canQuote())+kit.actionForm(kit.actionsFor(row),row)+'</div>';
-    for(const tr of view.querySelectorAll('tr.pc-current'))tr.classList.remove('pc-current');
-    view.querySelector('tr[data-pc-row-inspect="'+CSS.escape(item.id)+'"]')?.classList.add('pc-current');
-    view.querySelector('tr[data-pc-req-inspect="'+CSS.escape(row.id)+'"]')?.classList.add('pc-current');
-    const preview = document.querySelector('#pc-inline-preview');
-    await inlinePreview(item,preview,row);
+    await renderInspector(result.request, itemId, { preserveShell: false });
   }
   let draftUser = null;
   const isPart = item => Boolean(item.fileId) && (item.category ? item.category !== '标准件' : item.kind === 'machining');
@@ -294,8 +343,113 @@ export function createWorkbench(kit) {
     if(item.kind==='machining'&&!item.fileId&&!item.drawingFileId)return '缺少 STEP / DWG';
     return '';
   }
+  let stageStockTimer = null;
+  let stageStockAbort = null;
+  const stageStockHits = new Map();
+
+  function renderStageStockBadge(key) {
+    const hit = stageStockHits.get(String(key));
+    if (!hit || (!hit.hasStock && !hit.hasTransit)) return '';
+    if (hit.hasStock) {
+      const top = hit.stockMatches[0];
+      return '<div class="pc-stock-pill' + (hit.hasExactStock ? ' is-exact' : '') + '">' + icon('stock') + '库存已有：' + esc(top.name) + '（' + esc(top.quantity) + ' ' + esc(top.unit) + '）</div>';
+    }
+    const t = hit.transitMatches[0];
+    return '<div class="pc-stock-pill">' + icon('clock') + '在途待入库：' + esc(t.name) + '（' + esc(t.quantity) + ' ' + esc(t.unit) + '）</div>';
+  }
+
+  function updateStageStockDom() {
+    const banner = document.querySelector('#pc-stage-stock-summary');
+    for (const slot of document.querySelectorAll('[data-stage-stock-key]')) {
+      slot.innerHTML = renderStageStockBadge(slot.dataset.stageStockKey);
+    }
+    if (!banner) return;
+    const matchedKeys = stage.items.filter(it => stageStockHits.get(String(it._key))?.hasStock);
+    if (!matchedKeys.length) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+      return;
+    }
+    banner.innerHTML = '<span>' + icon('stock') + ' <strong>库存配对提醒：</strong>待提交清单中有 <strong>' + matchedKeys.length + '</strong> 项在本地仓库已有库存，请确认是否仍需重复发件。</span>' + action('stage-select-stocked', '勾选已有库存项');
+    banner.hidden = false;
+  }
+
+  function scheduleStageStockMatch(immediate = false) {
+    clearTimeout(stageStockTimer);
+    stageStockAbort?.abort();
+    if (!document.querySelector('#pc-stage-rows')) return;
+    if (!stage.items.length) {
+      stageStockHits.clear();
+      updateStageStockDom();
+      return;
+    }
+    const run = () => {
+      const ctrl = new AbortController();
+      stageStockAbort = ctrl;
+      const payloadItems = stage.items.map((it, idx) => ({
+        key: String(it._key || idx),
+        name: it.name || '',
+        spec: it.spec || '',
+        category: itemCategory(it),
+        material: it.material || '',
+        package: it.meta?.package || '',
+        lcscCode: it.meta?.lcscCode || '',
+      }));
+      api('/inventory/match', {
+        method: 'POST',
+        signal: ctrl.signal,
+        data: { items: payloadItems },
+      }).then(res => {
+        if (ctrl.signal.aborted || !Array.isArray(res?.results)) return;
+        stageStockHits.clear();
+        for (const r of res.results) stageStockHits.set(String(r.key), r);
+        updateStageStockDom();
+      }).catch(() => {});
+    };
+    if (immediate) run();
+    else stageStockTimer = setTimeout(run, 220);
+  }
+
+  function stageTeamContext() {
+    const teamId = stage.teamId || '';
+    const teamName = kit.meta?.()?.teams?.find(t => t.id === teamId)?.name || '';
+    return { teamId, teamName };
+  }
+
+  function renderStageScrewBadge(item) {
+    const check = inspectScrewGrade(item, stageTeamContext());
+    if (!check.isScrew) return '';
+    const cls = check.status === 'ok_12_9' ? 'is-ok' : (check.status === 'warn_other_grade' ? 'is-danger' : 'is-warn');
+    return '<div class="pc-screw-pill ' + cls + '" title="' + esc(check.message) + '">' + esc(check.shortLabel) + '</div>';
+  }
+
+  function updateStageScrewDom() {
+    const ctx = stageTeamContext();
+    const byKey = new Map(stage.items.map((it, idx) => [String(it._key || idx), it]));
+    for (const slot of document.querySelectorAll('[data-stage-screw-key]')) {
+      const it = byKey.get(slot.dataset.stageScrewKey);
+      slot.innerHTML = it ? renderStageScrewBadge(it) : '';
+    }
+    const banner = document.querySelector('#pc-stage-screw-summary');
+    if (!banner) return;
+    const sum = summarizeScrewGrades(stage.items, ctx);
+    if (!sum.flagged.length) {
+      banner.hidden = true;
+      banner.classList.remove('is-danger');
+      banner.innerHTML = '';
+      return;
+    }
+    const parts = [];
+    if (sum.otherCount) parts.push('<strong>' + sum.otherCount + '</strong> 项为非 12.9 级');
+    if (sum.missingCount) parts.push('<strong>' + sum.missingCount + '</strong> 项未标注 12.9 级');
+    banner.classList.toggle('is-danger', sum.otherCount > 0);
+    banner.innerHTML = '<span>' + icon('alert') + ' <strong>12.9级螺丝检测：</strong>待提交清单中 ' + parts.join('、') + '，请核对强度等级。</span>' +
+      (sum.missingCount > 0 ? action('stage-apply-screw-129', '未标项设为 12.9级') : '');
+    banner.hidden = false;
+  }
+
   function stagingRows() {
-    return stage.items.map((item,index)=>'<tr><td><input type="checkbox" data-pc-stage-select="'+index+'" aria-label="选择第 '+(index+1)+' 行"'+(stage.selected.has(index)?' checked':'')+'></td><td><button class="pc-row-index" data-pc="stage-preview" data-index="'+index+'" title="查看此物料">'+(index+1)+'</button></td><td><input data-pc-stage-field="name" data-index="'+index+'" aria-label="第 '+(index+1)+' 行名称" value="'+esc(item.name)+'"><div class="pc-cell-sub '+(stageIssues(item)?'pc-issue':'')+'">'+esc(stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'')+'</div>'+partLink(item)+'</td><td><select data-pc-stage-field="category" data-index="'+index+'" aria-label="第 '+(index+1)+' 行类别">'+choices(categories,itemCategory(item))+'</select></td><td><input type="number" min="1" max="1000000" step="1" data-pc-stage-field="quantity" data-index="'+index+'" aria-label="第 '+(index+1)+' 行数量" value="'+item.quantity+'"></td><td><input data-pc-stage-field="unit" data-index="'+index+'" maxlength="32" aria-label="第 '+(index+1)+' 行单位" value="'+esc(item.unit)+'"></td><td><input data-pc-stage-field="spec" data-index="'+index+'" aria-label="第 '+(index+1)+' 行规格" value="'+esc(item.spec)+'"></td><td><input data-pc-stage-field="note" data-index="'+index+'" maxlength="1000" aria-label="第 '+(index+1)+' 行单件备注" placeholder="选填" value="'+esc(item.note)+'"></td><td><input data-pc-stage-field="material" data-index="'+index+'" aria-label="第 '+(index+1)+' 行材料" value="'+esc(item.material)+'"></td><td><input type="number" min="0" step="0.01" data-pc-stage-field="unitPriceCents" data-index="'+index+'" aria-label="第 '+(index+1)+' 行预算单价" value="'+(item.unitPriceCents?item.unitPriceCents/100:'')+'" placeholder="待核价"></td><td><input data-pc-stage-field="url" data-index="'+index+'" aria-label="第 '+(index+1)+' 行购买链接" placeholder="商品链接" value="'+esc(item.url)+'"></td><td>'+action('stage-remove','×','data-index="'+index+'" aria-label="移除第 '+(index+1)+' 行"')+'</td></tr>').join('');
+    return stage.items.map((item,index)=>'<tr><td><input type="checkbox" data-pc-stage-select="'+index+'" aria-label="选择第 '+(index+1)+' 行"'+(stage.selected.has(index)?' checked':'')+'></td><td><button class="pc-row-index" data-pc="stage-preview" data-index="'+index+'" title="查看此物料">'+(index+1)+'</button></td><td><input data-pc-stage-field="name" data-index="'+index+'" aria-label="第 '+(index+1)+' 行名称" value="'+esc(item.name)+'"><div class="pc-cell-sub '+(stageIssues(item)?'pc-issue':'')+'">'+esc(stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'')+'</div><div data-stage-screw-key="'+esc(item._key || index)+'">'+renderStageScrewBadge(item)+'</div><div data-stage-stock-key="'+esc(item._key || index)+'">'+renderStageStockBadge(item._key || index)+'</div>'+partLink(item)+'</td><td><select data-pc-stage-field="category" data-index="'+index+'" aria-label="第 '+(index+1)+' 行类别">'+choices(categories,itemCategory(item))+'</select></td><td><input type="number" min="1" max="1000000" step="1" data-pc-stage-field="quantity" data-index="'+index+'" aria-label="第 '+(index+1)+' 行数量" value="'+item.quantity+'"></td><td><input data-pc-stage-field="unit" data-index="'+index+'" maxlength="32" aria-label="第 '+(index+1)+' 行单位" value="'+esc(item.unit)+'"></td><td><input data-pc-stage-field="spec" data-index="'+index+'" aria-label="第 '+(index+1)+' 行规格" value="'+esc(item.spec)+'"></td><td><input data-pc-stage-field="note" data-index="'+index+'" maxlength="1000" aria-label="第 '+(index+1)+' 行单件备注" placeholder="选填" value="'+esc(item.note)+'"></td><td><input data-pc-stage-field="material" data-index="'+index+'" aria-label="第 '+(index+1)+' 行材料" value="'+esc(item.material)+'"></td><td><input type="number" min="0" step="0.01" data-pc-stage-field="unitPriceCents" data-index="'+index+'" aria-label="第 '+(index+1)+' 行预算单价" value="'+(item.unitPriceCents?item.unitPriceCents/100:'')+'" placeholder="待核价"></td><td><input data-pc-stage-field="url" data-index="'+index+'" aria-label="第 '+(index+1)+' 行购买链接" placeholder="商品链接" value="'+esc(item.url)+'"></td><td>'+action('stage-remove','×','data-index="'+index+'" aria-label="移除第 '+(index+1)+' 行"')+'</td></tr>').join('');
   }
   function stageTable() {
     updateReviewActions();
@@ -306,13 +460,15 @@ export function createWorkbench(kit) {
     document.querySelector('#pc-stage-table').hidden=!stage.items.length;
     document.querySelector('#pc-stage-selected').textContent='已选 '+stage.selected.size+' 项';
     document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';
+    updateStageScrewDom();
+    scheduleStageStockMatch();
   }
   function importPage() {
     restoreStage();
     if (!stage.teamId && kit.defaultTeamId) stage.teamId = kit.defaultTeamId();
     dispose();
     const stepBtn = !kit.canUseMachining || kit.canUseMachining() ? '<a class="btn" href="#machining">单件 STEP 3D 标注</a>' : '';
-    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1><p>支持机械整包 BOM.zip（自动配对同名 STEP + DWG）、立创/EDA 元器件 BOM 表（自动识别封装与立创编号）及 Excel 区域粘贴。</p></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>拖入 BOM.zip、立创元器件表格或一批 STEP / DWG</b><p>支持 .xlsx / CSV；同目录同名 STEP + DWG 自动配对，可一次选择整个文件夹。</p><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2><span class="muted">可直接编辑单元格</span></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-empty" class="empty"><h2>导入采购清单</h2><p>每批最多 1000 项，可混合提交机械、硬件、电控等不同类别。</p></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted">提交人为当前飞书账号，审批通过后自动进入入库管理。</p><p class="muted" id="pc-review-progress" role="status"></p><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">点击清单行号预览 STEP</div></div></section><p class="muted">导入只生成待提交清单；确认后才创建申请。</p></aside></div>';
+    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>导入 BOM 或 STEP / DWG</b><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-screw-summary" class="pc-screw-stage-banner" role="status" hidden></div><div id="pc-stage-stock-summary" class="pc-stock-stage-banner" role="status" hidden></div><div id="pc-stage-empty" class="empty"><h2>暂无待提交清单</h2></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted" id="pc-review-progress" role="status"></p><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">未选择物料</div></div></section></aside></div>';
     stageTable();
   }
   function merge(items) { if(stage.items.length+items.length>1000)throw new Error('每批最多 1000 项，请先提交当前批次。');stage.items.push(...items.map(item=>({...item,_key:kit.toKey()}))); }
@@ -327,9 +483,9 @@ export function createWorkbench(kit) {
       const unpairedCount=[...pairs.values()].filter(pair=>!stage.items.some(item=>!item.fileId&&!item.drawingFileId&&(item.name.toLowerCase()===pair.name.toLowerCase()||item._importNames?.includes(pair.name.toLowerCase())))).length;
       if(stage.items.length+unpairedCount>1000)throw new Error('每批最多 1000 项，请分批导入。');
       const queue=[...pairs.values()];let next=0,done=0;
-      const worker=async()=>{while(next<queue.length){const pair=queue[next++],saved={};for(const type of ['model','drawing'])if(pair[type]){progress.textContent='上传交付文件 '+(done+1)+' / '+queue.length+' · '+pair.name;const response=await fetchChecked('/api/procurement/files?name='+encodeURIComponent(pair[type].name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:pair[type]});saved[type]=(await response.json()).file.id;}const matches=stage.items.filter(item=>!item.fileId&&!item.drawingFileId&&(item.name.toLowerCase()===pair.name.toLowerCase()||item._importNames?.includes(pair.name.toLowerCase())));const item=matches.length===1?matches[0]:null;const added={kind:pair.process==='标准件'?'standard':'machining',category:knownCategory(pair.process)||'其他',name:pair.name,quantity:1,unit:'件',unitPriceCents:0,spec:'',url:'',material:'',process:pair.process,threads:[],fileId:saved.model||null,drawingFileId:saved.drawing||null,_stepName:pair.model?.name||'',_drawingName:pair.drawing?.name||''};if(item){if(item._declaredCategory!=='标准件' && added.fileId && (item._declaredCategory || added.category!=='标准件') && !item.url){item.kind='machining'; if(!item._declaredCategory)item.category=added.category; if(!item.process)item.process=pair.process;} Object.assign(item,{fileId:added.fileId,drawingFileId:added.drawingFileId,_stepName:added._stepName,_drawingName:added._drawingName});}else merge([added]);done++;if(done%6===0||done===queue.length)stageTable();}};
+      const worker=async()=>{while(next<queue.length){const pair=queue[next++],saved={};for(const type of ['model','drawing'])if(pair[type]){progress.textContent='上传交付文件 '+(done+1)+' / '+queue.length+' · '+pair.name;const response=await fetchChecked('/api/procurement/files?name='+encodeURIComponent(pair[type].name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:pair[type]});saved[type]=(await response.json()).file.id;}const matches=stage.items.filter(item=>!item.fileId&&!item.drawingFileId&&(item.name.toLowerCase()===pair.name.toLowerCase()||item._importNames?.includes(pair.name.toLowerCase())));const item=matches.length===1?matches[0]:null;const added={kind:pair.process==='标准件'?'standard':'machining',category:knownCategory(pair.process)||'其他',name:pair.name,quantity:1,unit:'件',unitPriceCents:0,spec:'',note:'',url:'',material:'',process:pair.process,threads:[],fileId:saved.model||null,drawingFileId:saved.drawing||null,_stepName:pair.model?.name||'',_drawingName:pair.drawing?.name||''};if(item){if(item._declaredCategory!=='标准件' && added.fileId && (item._declaredCategory || added.category!=='标准件') && !item.url){item.kind='machining'; if(!item._declaredCategory)item.category=added.category; if(!item.process)item.process=pair.process;} Object.assign(item,{fileId:added.fileId,drawingFileId:added.drawingFileId,_stepName:added._stepName,_drawingName:added._drawingName});}else merge([added]);done++;if(done%6===0||done===queue.length)stageTable();}};
       const results=await Promise.allSettled(Array.from({length:Math.min(3,queue.length)},worker));const failed=results.find(result=>result.status==='rejected');if(failed)throw failed.reason;
-      progress.textContent='已导入 '+stage.items.length+' 项，请逐件确认 STEP 的攻丝位置和数量。';notify(progress.textContent);
+      progress.textContent='已导入 '+stage.items.length+' 项';notify(progress.textContent);
       if(stage.warnings.some(message=>!message.includes('尚未配对')))notify(stage.warnings.filter(message=>!message.includes('尚未配对')).join('；'),true);
     }catch(error){if(progress)progress.textContent=error.message;notify(error.message,true);}finally{importBusy=false;const table=document.querySelector('#pc-stage-table');if(table)table.inert=false;stageTable();}
   }
@@ -347,11 +503,20 @@ export function createWorkbench(kit) {
       notify('标注进度已暂存，在本标签页重新打开批量申请即可继续。');
       return;
     }
-    const data=payload(form); if (button) button.disabled=true; form.inert=true;
+    const data=payload(form);
+    if (submit) {
+      const ctx = { teamId: data.teamId || stage.teamId || '', teamName: kit.meta?.()?.teams?.find(t => t.id === (data.teamId || stage.teamId))?.name || '' };
+      const sum = summarizeScrewGrades(stage.items, ctx);
+      if (sum.flagged.length && !window.confirm(formatScrewConfirmText(sum.flagged, '整批提交组长审批'))) return;
+    }
+    if (button) button.disabled=true; form.inert=true;
     try{
       const result=await api('/requests',{method:'POST',data});const id=result.request.id;stage=blank();storeStage();
-      if(submit){try{await api('/requests/'+id+'/actions',{method:'POST',data:{action:'submit'}});}catch(error){notify('整批草稿已保存，提交审核失败：'+error.message,true);kit.go('#request/'+id);return;}}
-      resetSelection();Object.assign(state,{date:today(),applicant:String(kit.meta().user.id),category:'',requestId:id,itemId:'',q:'',state:'',mine:false,from:'',to:''});notify(submit?'整批申请已提交组长审核。':'整批草稿已保存。');kit.go('#requests');
+      let finalState = result.request?.state || '';
+      if(submit){try{const acted=await api('/requests/'+id+'/actions',{method:'POST',data:{action:'submit'}});finalState=acted.request?.state||finalState;}catch(error){notify('整批草稿已保存，提交审核失败：'+error.message,true);kit.go('#request/'+id);return;}}
+      resetSelection();Object.assign(state,{date:today(),applicant:String(kit.meta().user.id),category:'',requestId:id,itemId:'',q:'',state:'',mine:false,from:'',to:''});
+      const doneText = !submit ? '整批草稿已保存。' : finalState === 'ordered' ? '整批申请已提交并自动完成全部审批。' : finalState === 'approved' ? '整批申请已提交并自动通过组长初审，等待采购负责人审批。' : '整批申请已提交组长审核。';
+      notify(doneText);kit.go('#requests');
     }finally{form.inert=false;if(button?.isConnected)button.disabled=false;}
   }
   async function handle(event) {
@@ -393,11 +558,13 @@ export function createWorkbench(kit) {
     if(command==='paste-toggle'){document.querySelector('#pc-paste').hidden=false;document.querySelector('#pc-paste-text').focus();return;}
     if(command==='parse-paste'){const parsed=await api('/imports?format=paste',{method:'POST',data:{text:document.querySelector('#pc-paste-text').value}});merge(parsed.items);stageTable();notify('已解析 '+parsed.items.length+' 行。');return;}
     if(command==='template'){exportBlob(new Blob(['\uFEFF名称,类别,厂商,规格,单件备注,封装,立创商城编号,数量,单位,单价,材料,购买链接\r\n机加工支架,CNC,铨洲智能制造,80×40×5,优先加工,,,2,件,0,6061铝合金,\r\n内六角螺钉,标准件,怡合达,M3×8,送到3号工位,,,20,颗,0.5,12.9级合金钢,https://example.com/product\r\n贴片电阻 10kΩ,电子元器件,立创商城,±1% 1/10W,主控板备用,0603,C25804,100,个,0.01,,\r\n硅胶线,线材,淘宝,16 AWG,红黑各半,,,5,米,2.50,,\r\n'],{type:'text/csv;charset=utf-8'}),'gitpolar-BOM-template.csv');return;}
+    if(command==='stage-apply-screw-129'){const sum=summarizeScrewGrades(stage.items,stageTeamContext());let updated=0;for(const {item,check} of sum.flagged){if(check.status==='warn_missing'&&fixScrewGradeTo129(item,check))updated++;}storeStage();stageTable();notify(updated?('已将 '+updated+' 项未标等级的螺丝设为 12.9级。'):'没有需要补标 12.9 级的螺丝。');return;}
+    if(command==='stage-select-stocked'){stage.selected=new Set(stage.items.map((it,idx)=>stageStockHits.get(String(it._key))?.hasStock?idx:-1).filter(idx=>idx>=0));stageTable();notify('已勾选 '+stage.selected.size+' 项已有库存的物料。');return;}
     if(command==='stage-remove'){stage.items.splice(Number(target.dataset.index),1);stage.selected.clear();stageTable();return;}
     if(command==='stage-remove-selected'){stage.items=stage.items.filter((_,index)=>!stage.selected.has(index));stage.selected.clear();stageTable();return;}
     if(command==='stage-apply-category'||command==='stage-apply-quantity'){if(!stage.selected.size)throw new Error('请先勾选要批量修改的行。');const category=document.querySelector('#pc-bulk-category').value,quantity=Number(document.querySelector('#pc-bulk-quantity').value);if(command==='stage-apply-quantity'&&(!Number.isInteger(quantity)||quantity<1))throw new Error('数量须为正整数。');for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else { item.category=category; item._declaredCategory=category; }}stageTable();return;}
     if(command==='stage-preview'){dispose();inspectorAbort=new AbortController();return inlinePreview(stage.items[Number(target.dataset.index)],document.querySelector('#pc-stage-preview'));}
-    if(command==='stage-to-cart'){if(pendingParts().length)throw Error('请先逐件确认攻丝位置。');const form=document.querySelector('#pc-batch-form'),value=payload(form),draft=kit.cart();if(draft.items.length+stage.items.length>1000)throw new Error('购物车最多 1000 项。');draft.items.push(...stage.items);if(!draft.title)draft.title=value.title;if(!draft.notes)draft.notes=value.notes;if(!draft.teamId)draft.teamId=value.teamId;stage=blank();storeStage();kit.remember();kit.go('#cart');return;}
+    if(command==='stage-to-cart'){if(pendingParts().length)throw Error('请先逐件确认攻丝位置。');const form=document.querySelector('#pc-batch-form'),value=payload(form),draft=kit.cart();if(draft.items.length+stage.items.length>1000)throw new Error('购物车最多 1000 项。');const nextNote=(value.notes||'').trim();let mergedNote=draft.notes||'';if(nextNote){const curNote=mergedNote.trim();if(!curNote)mergedNote=nextNote;else if(!curNote.split('\n').map(s=>s.trim()).includes(nextNote)){mergedNote=curNote+'\n'+nextNote;if(mergedNote.length>4000)throw new Error('合并后的整单申请说明超过 4000 字上限，请先精简后再并入购物车。');}}draft.items.push(...stage.items);if(!draft.title)draft.title=value.title;draft.notes=mergedNote;if(!draft.teamId)draft.teamId=value.teamId;stage=blank();storeStage();kit.remember();kit.go('#cart');return;}
     if(command==='inspect') {const item=state.cache.get(target.dataset.id);return inspect(item.requestId,item.id);}
     if(command==='preview-row') {
       const cached=state.cache.get(target.dataset.id);
@@ -407,6 +574,7 @@ export function createWorkbench(kit) {
       return kit.openPreview(full);
     }
     if(command==='inspect-request')return inspect(target.dataset.id,'');
+    if(command==='inspect-item'){const row=kit.request();if(row&&target.dataset.itemId){dispose();inspectorAbort=new AbortController();return renderInspector(row,target.dataset.itemId,{preserveShell:true});}return;}
     if(command==='open-item-detail'){const row=kit.request();const idx=row?.items?.findIndex(item=>item.id===state.itemId)??-1;if(row&&idx>=0)return kit.openItemDetail?.(idx,row);return;}
     if(command==='preview'){const row=kit.request();return kit.openPreview(row.items.find(item=>item.id===state.itemId));}
     if(command==='fit')return inlineViewer?.fit();
@@ -415,7 +583,7 @@ export function createWorkbench(kit) {
     else if(command==='mode-items'||command==='mode-requests'){state.mode=command==='mode-items'?'items':'requests';state.requestId='';state.itemId='';}
     else if(command==='next'){state.offset+=100;state.requestId='';state.itemId='';}
     else if(command==='prev'){state.offset=Math.max(0,state.offset-100);state.requestId='';state.itemId='';}
-    else if(command==='reset'){Object.assign(state,{q:'',state:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',requestId:'',itemId:''});resetSelection();}
+    else if(command==='reset'){Object.assign(state,{q:'',state:'',requestKind:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',requestId:'',itemId:''});resetSelection();}
     else if(command==='clear-selection'){state.selected.clear();return kit.render();}
     else if(command==='select-matching'){const p=parameters();p.set('limit','500');for(let offset=0;offset<data.total;offset+=500){p.set('offset',offset);const page=await api('/workbench?'+p);for(const item of page.items){state.selected.add(item.id);state.cache.set(item.id,item);}}return kit.render();}
     else if(command==='quote') { await kit.quoteUI.start([...state.selected],target); resetSelection();return; }
@@ -441,14 +609,21 @@ export function createWorkbench(kit) {
   document.addEventListener('click',event=>{if(event.target.closest('#pc-bulk-dialog'))handle(event).catch(error=>{if(error?.name!=='AbortError')notify(error.message,true);});});
   view.addEventListener('input',event=>{
     const el=event.target;
-    if(el.dataset.pcStageField){const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;if(field==='category')item._declaredCategory=el.value;item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;const hint=el.closest('tr')?.querySelector('.pc-cell-sub');if(hint){hint.textContent=stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'';hint.classList.toggle('pc-issue',Boolean(stageIssues(item)));}document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';}
-    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes'].includes(el.name))stage[el.name]=el.value;
+    if(el.dataset.pcStageField){const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;if(field==='category')item._declaredCategory=el.value;item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;const hint=el.closest('tr')?.querySelector('.pc-cell-sub');if(hint){hint.textContent=stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'';hint.classList.toggle('pc-issue',Boolean(stageIssues(item)));}document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';if(['name','spec','material','category','note'].includes(field))updateStageScrewDom();if(['name','spec','material','category'].includes(field))scheduleStageStockMatch();}
+    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes'].includes(el.name)){stage[el.name]=el.value;if(el.name==='teamId')updateStageScrewDom();}
   });
   view.addEventListener('change',event=>{const el=event.target;
+    if (el.form?.id === 'pc-filter' && (el.tagName === 'SELECT' || el.type === 'checkbox')) {
+      const input = Object.fromEntries(new FormData(el.form));
+      Object.assign(state, { q: (input.q || '').trim(), state: input.state || '', requestKind: input.requestKind || '', applicant: input.applicant || '', mine: Boolean(input.mine), from: input.from || '', to: input.to || '', requestId: '', itemId: '' });
+      if (state.from || state.to) state.date = '';
+      resetSelection(); rememberView(); kit.render();
+      return;
+    }
     if (el.dataset.pcStageField === 'process' || el.dataset.pcStageField === 'category') stageTable();
-    if (el.dataset.pcStageField || el.form?.id === 'pc-batch-form') storeStage();
+    if (el.dataset.pcStageField || el.form?.id === 'pc-batch-form') { storeStage(); if (el.name === 'teamId') updateStageScrewDom(); }
     if(el.id==='pc-import-files'||el.id==='pc-import-folder'){importFiles(el.files);el.value='';}if(el.id==='pc-stage-all'){stage.selected=new Set(el.checked?stage.items.map((_,i)=>i):[]);stageTable();}if(el.dataset.pcStageSelect!==undefined){const index=Number(el.dataset.pcStageSelect);if(el.checked)stage.selected.add(index);else stage.selected.delete(index);document.querySelector('#pc-stage-selected').textContent='已选 '+stage.selected.size+' 项';}if(el.dataset.pcSelect){if(el.checked)state.selected.add(el.dataset.pcSelect);else state.selected.delete(el.dataset.pcSelect);document.querySelector('#pc-selection').outerHTML=selectionBar();}if(el.hasAttribute('data-pc-select-all')){for(const item of data.items){if(el.checked)state.selected.add(item.id);else state.selected.delete(item.id);}for(const box of view.querySelectorAll('[data-pc-select]'))box.checked=el.checked;document.querySelector('#pc-selection').outerHTML=selectionBar();}});
-  view.addEventListener('submit',event=>{const form=event.target;if(form.id==='pc-filter'){event.preventDefault();const input=Object.fromEntries(new FormData(form));Object.assign(state,{q:input.q.trim(),state:input.state,applicant:input.applicant,mine:Boolean(input.mine),from:input.from,to:input.to,requestId:'',itemId:''});if(state.from||state.to)state.date='';resetSelection();rememberView();kit.render();}else if(form.id==='pc-batch-form'){event.preventDefault();const submitter=event.submitter,intent=submitter?.value;if(!submitter||submitter.hasAttribute('data-implicit-submit')||(intent!=='save'&&intent!=='submit'))return;submitBatch(form,intent==='submit',submitter).catch(error=>notify(error.message,true));}});
+  view.addEventListener('submit',event=>{const form=event.target;if(form.id==='pc-filter'){event.preventDefault();const input=Object.fromEntries(new FormData(form));Object.assign(state,{q:input.q.trim(),state:input.state,requestKind:input.requestKind||'',applicant:input.applicant,mine:Boolean(input.mine),from:input.from,to:input.to,requestId:'',itemId:''});if(state.from||state.to)state.date='';resetSelection();rememberView();kit.render();}else if(form.id==='pc-batch-form'){event.preventDefault();const submitter=event.submitter,intent=submitter?.value;if(!submitter||submitter.hasAttribute('data-implicit-submit')||(intent!=='save'&&intent!=='submit'))return;submitBatch(form,intent==='submit',submitter).catch(error=>notify(error.message,true));}});
   view.addEventListener('dragover',event=>{if(event.target.closest('#pc-drop')){event.preventDefault();document.querySelector('#pc-drop').classList.add('dragging');}});
   view.addEventListener('dragleave',event=>{if(event.target.closest('#pc-drop'))document.querySelector('#pc-drop').classList.remove('dragging');});
   view.addEventListener('drop',event=>{if(event.target.closest('#pc-drop')){event.preventDefault();document.querySelector('#pc-drop').classList.remove('dragging');importFiles(event.dataTransfer.files);}});

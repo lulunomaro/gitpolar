@@ -10,6 +10,7 @@
   --line: #dddde3;
   --hover: #e6e6eb;
   --accent: #315ed8;
+  --al-accent: var(--link, #315ed8);
   --tint: #e7edff;
   --selected: #3768f4;
   --shadow: 0 1px 3px #1c1d291a;
@@ -37,6 +38,7 @@
   --line: #3c3d44;
   --hover: #3d3e45;
   --accent: #94b2ff;
+  --al-accent: var(--link, #94b2ff);
   --tint: #324164;
   --selected: #80a5ff;
   --shadow: 0 1px 4px #0005;
@@ -198,6 +200,7 @@ button {
 }
 .library-name > .icon {
   width: 12px;
+  height: 12px;
   color: var(--muted);
 }
 .library-name img {
@@ -270,7 +273,7 @@ kbd {
   color: var(--text);
 }
 .tool[aria-pressed='true'] {
-  color: var(--accent);
+  color: var(--al-accent);
   background: var(--tint);
 }
 .primary,
@@ -378,7 +381,7 @@ kbd {
   font-weight: 650;
 }
 .nav-item[aria-current='page'] small {
-  color: var(--accent);
+  color: var(--al-accent);
 }
 .tree summary {
   display: flex;
@@ -395,7 +398,8 @@ kbd {
   display: none;
 }
 .tree summary > .icon:first-child {
-  width: 10px;
+  width: 12px;
+  height: 12px;
 }
 .tree[open] summary > .icon:first-child {
   transform: rotate(90deg);
@@ -407,6 +411,7 @@ kbd {
 }
 .tree .nav-item .icon {
   width: 14px;
+  height: 14px;
 }
 .repo-foot,
 .ins-head {
@@ -442,10 +447,13 @@ kbd {
   margin-right: auto;
 }
 .heading-icon {
-  color: var(--accent);
+  color: var(--al-accent);
   background: var(--tint);
   padding: 4px;
-  display: flex;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   border-radius: 6px;
 }
 .heading h1 {
@@ -460,7 +468,7 @@ kbd {
   white-space: nowrap;
 }
 .pill {
-  color: var(--accent);
+  color: var(--al-accent);
   background: var(--tint);
   font-variant-numeric: tabular-nums;
 }
@@ -513,8 +521,8 @@ kbd {
 .filter.picked,
 .filter[aria-pressed='true'] {
   background: var(--tint);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  color: var(--al-accent);
+  border-color: color-mix(in srgb, var(--al-accent) 35%, var(--line));
 }
 .popover {
   inset: auto;
@@ -575,12 +583,15 @@ kbd {
 }
 .frame {
   position: relative;
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex: 1;
   min-height: 0;
   width: 100%;
   overflow: hidden;
   background: var(--hover);
+  color: var(--muted);
 }
 .frame img {
   display: block;
@@ -768,7 +779,7 @@ kbd {
   color: var(--muted);
 }
 .stars button.on {
-  color: var(--accent);
+  color: var(--al-accent);
 }
 .stars .clear-stars {
   font-size: 11px;
@@ -902,7 +913,7 @@ dialog::backdrop {
   gap: 8px;
 }
 .dialog-title > .icon {
-  color: var(--accent);
+  color: var(--al-accent);
 }
 .dialog h2 {
   font-size: 16px;
@@ -943,7 +954,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 .drop .icon {
-  color: var(--accent);
+  color: var(--al-accent);
   width: 23px;
   height: 23px;
 }
@@ -987,7 +998,7 @@ dialog::backdrop {
   width: 100%;
   height: 6px;
   margin: 3px 0 7px;
-  accent-color: var(--accent);
+  accent-color: var(--al-accent);
 }
 #upload-progress[hidden] {
   display: none;
@@ -997,7 +1008,7 @@ dialog::backdrop {
   background: var(--hover);
 }
 .queue-row[data-state='ready'] small {
-  color: var(--accent);
+  color: var(--al-accent);
 }
 .queue-row[data-state='failed'] small {
   max-width: 50%;
@@ -1048,7 +1059,7 @@ dialog::backdrop {
   color: var(--muted);
 }
 .feedback {
-  color: var(--accent);
+  color: var(--al-accent);
   font-size: 12px;
 }
 .feedback.error {
@@ -1105,7 +1116,7 @@ dialog::backdrop {
   border-radius: 100px;
   padding: 2px 8px;
   background: var(--tint);
-  color: var(--accent);
+  color: var(--al-accent);
   white-space: nowrap;
   font-size: 11px;
 }
@@ -1395,7 +1406,7 @@ dialog::backdrop {
   line-height: 1.4;
 }
 .pr-row > .icon {
-  color: var(--accent);
+  color: var(--al-accent);
 }
 .album-tile {
   position: relative;
@@ -1483,7 +1494,7 @@ dialog::backdrop {
 }
 .star-tabs a[aria-current='page'] {
   background: var(--tint);
-  color: var(--accent);
+  color: var(--al-accent);
   font-weight: 600;
 }
 .lightbox .asset-star {
@@ -1506,5 +1517,52 @@ dialog::backdrop {
   }
   #activity-star .star-label {
     display: none;
+  }
+}
+
+:root[data-theme='dark'] .overlay {
+  background: #181a20d9;
+  color: #f0f6fc;
+}
+:root[data-theme='dark'] .chip {
+  border-color: #2f5e42;
+  background: #162b1f;
+  color: #8be0a9;
+}
+:root[data-theme='dark'] .feedback.error {
+  color: var(--danger, #ff7b72);
+}
+:root[data-theme='dark'] .pr-state.merged {
+  background: #261b3a;
+  color: #d2a8ff;
+}
+:root[data-theme='dark'] .asset-star[aria-pressed='true'] > .icon {
+  color: #e3b341;
+  fill: #e3b341;
+}
+.dialog,
+.lightbox {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tool,
+  .primary,
+  .secondary,
+  .filter,
+  .nav-item,
+  .tree summary,
+  .repo-foot,
+  .card,
+  .pr-row,
+  .asset-star,
+  .star-corner,
+  .star-tabs a,
+  .ai-modes button,
+  .ai-person-card strong {
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease;
+  }
+  .tree summary > .icon:first-child {
+    transition: transform 160ms cubic-bezier(.2, .8, .2, 1);
   }
 }

@@ -14,7 +14,7 @@ chown "$service_user:$service_group" /mnt/hdd1/gitpolar /mnt/hdd1/gitpolar/works
 chmod 0750 /mnt/hdd1/gitpolar /mnt/hdd1/gitpolar/workspaces 2>/dev/null || true
 cp --preserve=mode,ownership,timestamps --backup=numbered /etc/fstab /etc/fstab.gitpolar-storage.bak
 # 所有顺序读写目录均存放在机械硬盘 /mnt/hdd1/gitpolar；SSD /var/lib/gitpolar 仅保留 SQLite 随机库、临时 Git 索引与飞书鉴权状态。
-sequential_dirs=(repositories lfs procurement album-previews office-preview firmware avatars)
+sequential_dirs=(repositories lfs procurement album-previews office-preview firmware avatars exams homework dev-issues collab-docs)
 for category in "${sequential_dirs[@]}"; do
   source="/mnt/hdd1/gitpolar/$category"
   target="/var/lib/gitpolar/$category"

@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git git-lfs libreoffice-impress libreoffice-writer poppler-utils fonts-noto-cjk ca-certificates python3 python3-pil python3-yaml bubblewrap util-linux bash \
+    && apt-get install -y --no-install-recommends git git-lfs libreoffice-impress libreoffice-writer poppler-utils fonts-noto-cjk ca-certificates python3 python3-pil python3-yaml gcc libc6-dev bubblewrap util-linux bash \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --chown=node:node package.json package-lock.json ./
@@ -16,6 +16,12 @@ COPY --chown=node:node firmware ./firmware
 COPY --chown=node:node serial ./serial
 COPY --chown=node:node links ./links
 COPY --chown=node:node issues ./issues
+COPY --chown=node:node tasks ./tasks
+COPY --chown=node:node exams ./exams
+COPY --chown=node:node homework ./homework
+COPY --chown=node:node dev-issues ./dev-issues
+COPY --chown=node:node collab-docs ./collab-docs
+COPY --chown=node:node notifications ./notifications
 COPY --chown=node:node ui ./ui
 COPY --chown=node:node scripts ./scripts
 COPY --chown=node:node templates ./templates

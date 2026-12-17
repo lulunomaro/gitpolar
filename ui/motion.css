@@ -1,23 +1,182 @@
 /* Motion for the GitHub preset, including the album and business workspaces. */
 @media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+
   :root[data-preset='github'] {
     --gp-settle: cubic-bezier(.2,.82,.26,1.18);
     --gp-arrive: cubic-bezier(.18,.76,.22,1);
+    --gp-vt-ease: cubic-bezier(.22, 1, .36, 1);
     --gp-glint: rgb(105 159 219 / .24);
   }
   :root[data-preset='github'][data-theme='dark'] { --gp-glint: rgb(201 228 255 / .24); }
 
+  /* Cross-document top-level page transitions: fixed header, morphing tab bar, subtle directional content. */
+  :root[data-preset='github']::view-transition {
+    background: var(--bg);
+  }
+  :root[data-preset='github']:not([data-vt-no-header]) body:not([data-ui-page='login']):not(.exam-focus-mode) :is(.site-header, .gp-global) {
+    view-transition-name: gp-header;
+  }
+  :root[data-preset='github']:not([data-vt-no-header]) body:not([data-ui-page='login']):not(.exam-focus-mode) .gp-workspace-tabs a[aria-current='page'] > .gp-tab-indicator:not([data-vt-offscreen]) {
+    view-transition-name: gp-tab-indicator;
+  }
+  :root[data-preset='github'] body:not([data-ui-page='login']):not(.exam-focus-mode) .gp-preset-switch {
+    view-transition-name: gp-preset-switch;
+  }
+
+  :root[data-preset='github']::view-transition-group(root) {
+    z-index: 1;
+    animation: none;
+  }
+  :root[data-preset='github']::view-transition-image-pair(root) {
+    isolation: auto;
+  }
+  :root[data-preset='github']::view-transition-old(root),
+  :root[data-preset='github']::view-transition-new(root) {
+    mix-blend-mode: normal;
+  }
+  :root[data-preset='github']::view-transition-old(root) {
+    animation: gp-vt-fade-out 135ms ease-out both;
+  }
+  :root[data-preset='github']::view-transition-new(root) {
+    animation: gp-vt-fade-in 190ms var(--gp-vt-ease) both;
+  }
+  :root[data-preset='github'][data-vt-dir='forward']::view-transition-old(root) {
+    animation: gp-vt-out-left 145ms cubic-bezier(.4, 0, 1, 1) both;
+  }
+  :root[data-preset='github'][data-vt-dir='forward']::view-transition-new(root) {
+    animation: gp-vt-in-right 215ms var(--gp-vt-ease) both;
+  }
+  :root[data-preset='github'][data-vt-dir='back']::view-transition-old(root) {
+    animation: gp-vt-out-right 145ms cubic-bezier(.4, 0, 1, 1) both;
+  }
+  :root[data-preset='github'][data-vt-dir='back']::view-transition-new(root) {
+    animation: gp-vt-in-left 215ms var(--gp-vt-ease) both;
+  }
+
+  :root[data-preset='github']::view-transition-group(gp-header) {
+    z-index: 20;
+    animation-duration: 215ms;
+    animation-timing-function: var(--gp-vt-ease);
+    overflow: clip;
+  }
+  :root[data-preset='github']::view-transition-image-pair(gp-header) {
+    isolation: auto;
+  }
+  :root[data-preset='github']::view-transition-old(gp-header) {
+    animation: gp-vt-fade-out 110ms ease-out both;
+    mix-blend-mode: normal;
+    height: auto;
+  }
+  :root[data-preset='github']::view-transition-new(gp-header) {
+    animation: none;
+    mix-blend-mode: normal;
+    height: auto;
+  }
+
+  :root[data-preset='github']::view-transition-group(gp-tab-indicator) {
+    z-index: 30;
+    animation-duration: 235ms;
+    animation-timing-function: var(--gp-vt-ease);
+  }
+  :root[data-preset='github']::view-transition-image-pair(gp-tab-indicator) {
+    isolation: auto;
+  }
+  :root[data-preset='github']::view-transition-old(gp-tab-indicator) {
+    animation: none;
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+  }
+  :root[data-preset='github']::view-transition-new(gp-tab-indicator) {
+    animation: none;
+    width: 100%;
+    height: 100%;
+    mix-blend-mode: normal;
+  }
+  :root[data-preset='github']::view-transition-new(gp-tab-indicator):only-child {
+    animation: gp-vt-indicator-in 180ms var(--gp-vt-ease) both;
+  }
+  :root[data-preset='github']::view-transition-old(gp-tab-indicator):only-child {
+    opacity: 1;
+    animation: gp-vt-indicator-out 130ms ease-out both;
+  }
+
+  :root[data-preset='github']::view-transition-group(gp-preset-switch) {
+    z-index: 25;
+    animation-duration: 160ms;
+    animation-timing-function: ease-out;
+  }
+  :root[data-preset='github']::view-transition-image-pair(gp-preset-switch) {
+    isolation: auto;
+  }
+  :root[data-preset='github']::view-transition-old(gp-preset-switch) {
+    animation: gp-vt-fade-out 110ms ease-out both;
+    mix-blend-mode: normal;
+  }
+  :root[data-preset='github']::view-transition-new(gp-preset-switch) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root[data-preset='github']::view-transition-new(gp-preset-switch):only-child {
+    animation: gp-vt-fade-in 160ms ease-out both;
+  }
+
+  @keyframes gp-vt-fade-out {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+  @keyframes gp-vt-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes gp-vt-out-left {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(-10px); }
+  }
+  @keyframes gp-vt-in-right {
+    from { opacity: 0; transform: translateX(16px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes gp-vt-out-right {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(10px); }
+  }
+  @keyframes gp-vt-in-left {
+    from { opacity: 0; transform: translateX(-16px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes gp-vt-indicator-in {
+    from { opacity: 0; transform: scaleX(.35); }
+    to { opacity: 1; transform: scaleX(1); }
+  }
+  @keyframes gp-vt-indicator-out {
+    from { opacity: 1; transform: scaleX(1); }
+    to { opacity: 0; transform: scaleX(.35); }
+  }
+
+  :root[data-preset='github'][data-gp-fallback-enter] body {
+    overflow-x: clip;
+  }
+
   :root[data-preset='github'] [data-gp-press] {
     scale: 1;
     translate: 0 0;
-    transition: translate 205ms var(--gp-settle), scale 220ms var(--gp-settle);
+    transition: translate 205ms var(--gp-settle), scale 220ms var(--gp-settle),
+      background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  :root[data-preset='github'] :is(.gh-home-tabs, .co-tabs, .branch-picker-tabs, .compare-nav-tabs, .nt-mode-tabs, .exam-nav-tabs, .hw-nav-tabs, .di-nav-tabs, .fw-tabs, .tool-tabs) :is(a, button)[data-gp-press] {
+    transition: translate 205ms var(--gp-settle), scale 220ms var(--gp-settle),
+      background-color 140ms ease, color 140ms ease;
   }
   /* Both attributes are set only for statically positioned hosts. */
   :root[data-preset='github'] :is([data-gp-relative], [data-gp-track]) { position: relative !important; }
   :root[data-preset='github'] [data-gp-press='held'] {
     scale: var(--gp-scale-x) var(--gp-scale-y);
     translate: var(--gp-drag-x, 0px) var(--gp-drag-y, 0px);
-    transition-duration: 65ms, 85ms;
+    transition-duration: 65ms, 85ms, 100ms, 100ms, 100ms;
     transition-timing-function: ease-out;
   }
   :root[data-preset='github'] .gp-press-light {
@@ -27,7 +186,6 @@
     pointer-events: none;
     border-radius: inherit;
     overflow: hidden;
-    contain: paint;
     opacity: 0;
   }
   :root[data-preset='github'] .gp-press-light::before {
@@ -44,7 +202,7 @@
   }
   @keyframes gp-release-glow { from { opacity: .8; } to { opacity: 0; } }
   :root[data-preset='github'] [data-gp-press='held'] > .gp-press-light { opacity: 1; }
-  :root[data-preset='github'] :is(.primary, #login) > .gp-press-light { --gp-glint: rgb(255 255 255 / .28); }
+  :root[data-preset='github'] :is(.primary, #login, .fw-primary, .exam-btn-primary, .hw-btn-primary, .di-btn.primary, .nt-btn-primary, .task-btn-primary, #cert-download-btn) > .gp-press-light { --gp-glint: rgb(255 255 255 / .28); }
 
   :root[data-preset='github'] .gp-travel-line {
     position: absolute;
@@ -58,7 +216,8 @@
     border-radius: 3px;
   }
   :root[data-preset='github'] [data-gp-line='after']::after,
-  :root[data-preset='github'] [data-gp-line='before']::before { visibility: hidden; }
+  :root[data-preset='github'] [data-gp-line='before']::before,
+  :root[data-preset='github'] [data-gp-line='indicator'] > .gp-tab-indicator { visibility: hidden; }
   :root[data-preset='github'] [data-gp-line='border'] { border-bottom-color: transparent !important; }
 
   @supports selector(:has(*)) {
@@ -82,37 +241,35 @@
     :root[data-preset='github'] #ai-modes button { background: transparent; }
   }
 
-  /* Let the browser own disclosure, hit testing and focus. Only its presentation changes. */
+  /* Let the browser own disclosure, hit testing and focus. Keep scale/translate off form dialogs so Edge native pickers/IME stay aligned. */
   @supports (transition-behavior: allow-discrete) {
-    :root[data-preset='github'] :is(dialog, [popover]) {
-      --gp-closed-offset: 0 6px;
-      --gp-closed-scale: .986;
-      transition: opacity 135ms ease-out, translate 205ms var(--gp-arrive), scale 205ms var(--gp-arrive),
+    :root[data-preset='github'] :is(#navigation, .gp-drawer, #dialog.is-account-menu) {
+      --gp-closed-offset: -32px 0;
+      transition: opacity 135ms ease-out, translate 205ms var(--gp-arrive),
         display 205ms allow-discrete, overlay 205ms allow-discrete;
     }
-    :root[data-preset='github'] :is(#navigation, .gp-drawer) { --gp-closed-offset: -32px 0; --gp-closed-scale: 1; }
-    :root[data-preset='github'] :is(#dialog.is-account-menu, .gp-account-drawer) { --gp-closed-offset: 32px 0; --gp-closed-scale: 1; }
-    :root[data-preset='github'] :is(dialog:not([open]), [popover]:not(:popover-open)) {
+    :root[data-preset='github'] :is(#dialog.is-account-menu, .gp-account-drawer) { --gp-closed-offset: 32px 0; }
+    :root[data-preset='github'] :is(#navigation, .gp-drawer, #dialog.is-account-menu):not([open]) {
       opacity: 0;
       translate: var(--gp-closed-offset);
-      scale: var(--gp-closed-scale);
       pointer-events: none;
     }
-    :root[data-preset='github'] dialog::backdrop {
+    :root[data-preset='github'] :is(#navigation, .gp-drawer, #dialog.is-account-menu)::backdrop {
       transition: opacity 150ms ease, display 150ms allow-discrete, overlay 150ms allow-discrete;
     }
-    :root[data-preset='github'] dialog:not([open])::backdrop { opacity: 0; pointer-events: none; }
+    :root[data-preset='github'] :is(#navigation, .gp-drawer, #dialog.is-account-menu):not([open])::backdrop { opacity: 0; pointer-events: none; }
     @starting-style {
-      :root[data-preset='github'] :is(dialog[open], :popover-open) {
+      :root[data-preset='github'] :is(#navigation[open], .gp-drawer[open], #dialog.is-account-menu[open]) {
         opacity: 0;
         translate: var(--gp-closed-offset);
-        scale: var(--gp-closed-scale);
       }
-      :root[data-preset='github'] dialog[open]::backdrop { opacity: 0; }
+      :root[data-preset='github'] :is(#navigation[open], .gp-drawer[open], #dialog.is-account-menu[open])::backdrop { opacity: 0; }
     }
   }
   :root[data-preset='github'] :is(.gp-menu, .gh-list-filter)[open] > nav,
   :root[data-preset='github'] .branch-picker[open] .branch-picker-panel,
+  :root[data-preset='github'] .code-dropdown[open] > .code-dropdown-panel,
+  :root[data-preset='github'] :is(#leader-options, #chief-options, .leader-options, .nt-mention-pop):not([hidden]),
   :root[data-preset='github'] #viewer[open] #stage > img {
     animation: gp-surface-in 165ms var(--gp-arrive);
   }

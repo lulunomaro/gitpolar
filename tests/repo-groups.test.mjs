@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -181,6 +181,8 @@ test('repository group field, group catalog order, and strict creation/update pe
     const cross = await call('admin', '/api/repos', 'POST', { name: 'admin-ctrl-repo', group: '电控组' }, 201);
     assert.equal(cross.group, '电控组');
     assert.equal('group_name' in cross, false);
+    const adminDefault = await call('admin', '/api/repos', 'POST', { name: 'admin-own-default' }, 201);
+    assert.equal(adminDefault.group, '机械组');
     const shared = await call('admin', '/api/repos', 'POST', { name: 'admin-shared-repo', group: '' }, 201);
     assert.equal(shared.group, '');
     await call('admin', '/api/repos', 'POST', { name: 'admin-bad-group', group: '火星组' }, 400);
@@ -217,4 +219,73 @@ test('repository group field, group catalog order, and strict creation/update pe
     const adminFork = await call('admin', '/api/repos/mech-lead-repo/forks', 'POST', { name: 'admin-fork-of-mech' }, 201);
     assert.equal(adminFork.group, '机械组');
   });
+});
+
+test('one-time backfill assigns legacy ungrouped repos to creator group without overwriting later admin edits', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gitpolar-repo-backfill-'));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5 }));
+  const dbPath = join(directory, 'gitpolar.sqlite');
+  const stamp = new Date().toISOString();
+  const seed = new DatabaseSync(dbPath);
+  seed.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT, github_id INTEGER UNIQUE, display_name TEXT NOT NULL DEFAULT '', role TEXT NOT NULL CHECK(role IN ('admin','writer','reader')), created_at TEXT NOT NULL);
+    CREATE TABLE personal_workspaces (user_id INTEGER PRIMARY KEY REFERENCES users(id), open_id TEXT NOT NULL UNIQUE, tenant_key TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE feishu_identities (open_id TEXT PRIMARY KEY, tenant_key TEXT NOT NULL, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id), created_at TEXT NOT NULL);
+    CREATE TABLE feishu_directory_members (tenant_key TEXT NOT NULL, union_id TEXT NOT NULL, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id), departments TEXT NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0,1)), listed INTEGER NOT NULL DEFAULT 1 CHECK(listed IN (0,1)), PRIMARY KEY(tenant_key,union_id));
+    CREATE TABLE repos (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL, creator_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ready', kind TEXT NOT NULL DEFAULT 'files', group_name TEXT NOT NULL DEFAULT '');
+  `);
+  seed.prepare("INSERT INTO users(id,username,display_name,role,created_at) VALUES(1,'polar-admin','Polar Admin','admin',?)").run(stamp);
+  seed.prepare("INSERT INTO users(id,username,display_name,role,created_at) VALUES(2,'wzh','王梓皓','writer',?)").run(stamp);
+  seed.prepare("INSERT INTO users(id,username,display_name,role,created_at) VALUES(3,'cwm','陈炜明','writer',?)").run(stamp);
+  seed.prepare("INSERT INTO users(id,username,display_name,role,created_at) VALUES(4,'dual','双组成员','writer',?)").run(stamp);
+  seed.prepare("INSERT INTO feishu_directory_members VALUES('t1','u2',2,'机械组',0,1)").run();
+  seed.prepare("INSERT INTO feishu_directory_members VALUES('t1','u3',3,'算法组',0,1)").run();
+  seed.prepare("INSERT INTO feishu_directory_members VALUES('t1','u4',4,'机械组、硬件组',0,1)").run();
+  seed.prepare("INSERT INTO repos VALUES('r1','mech-legacy','',2,?,'ready','files','')").run(stamp);
+  seed.prepare("INSERT INTO repos VALUES('r2','algo-legacy','',3,?,'ready','album','')").run(stamp);
+  seed.prepare("INSERT INTO repos VALUES('r3','admin-legacy','',1,?,'ready','files','')").run(stamp);
+  seed.prepare("INSERT INTO repos VALUES('r4','dual-legacy','',4,?,'ready','files','')").run(stamp);
+  seed.prepare("INSERT INTO repos VALUES('r5','already-set','',2,?,'ready','files','电控组')").run(stamp);
+  seed.close();
+  for (const name of ['mech-legacy', 'algo-legacy', 'admin-legacy', 'dual-legacy', 'already-set']) {
+    await mkdir(join(directory, 'repositories', 'polar-lab', name + '.git', 'hooks'), { recursive: true });
+  }
+
+  const runServerOnce = async () => {
+    const child = fork(new URL('./procurement-fixture.mjs', import.meta.url), [], {
+      silent: true,
+      env: { ...process.env, DATA_DIR: directory, WORKSPACE_NAME: 'polar-lab', FEISHU_PERSONAL_WORKSPACES: 'false', FEISHU_WAREHOUSE_AUTO_SYNC: 'false', IMMICH_BASE_URL: '' },
+    });
+    let logs = '';
+    child.stderr.on('data', c => { logs = (logs + c).slice(-4096); });
+    child.stdout.resume();
+    await Promise.race([
+      once(child, 'message'),
+      once(child, 'exit').then(() => { throw new Error(logs); }),
+    ]);
+    const done = once(child, 'exit');
+    child.send('stop');
+    await done;
+  };
+
+  await runServerOnce();
+  let check = new DatabaseSync(dbPath);
+  const byName = () => Object.fromEntries(check.prepare('SELECT name, group_name FROM repos').all().map(r => [r.name, r.group_name]));
+  assert.deepEqual(byName(), {
+    'mech-legacy': '机械组',
+    'algo-legacy': '算法组',
+    'admin-legacy': '',
+    'dual-legacy': '',
+    'already-set': '电控组',
+  });
+  // Simulate admin explicitly moving algo-legacy back to ungrouped ('')
+  check.prepare("UPDATE repos SET group_name='' WHERE name='algo-legacy'").run();
+  check.close();
+
+  // Restarting must NOT re-overwrite the admin's explicit ungrouped choice
+  await runServerOnce();
+  check = new DatabaseSync(dbPath, { readOnly: true });
+  assert.equal(check.prepare("SELECT group_name FROM repos WHERE name='algo-legacy'").get().group_name, '');
+  assert.equal(check.prepare("SELECT group_name FROM repos WHERE name='mech-legacy'").get().group_name, '机械组');
+  check.close();
 });

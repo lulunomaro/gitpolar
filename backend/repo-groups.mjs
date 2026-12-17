@@ -29,16 +29,46 @@ export function userGroups(userId) {
   if (!Number.isSafeInteger(userId) || userId < 1) return [];
   const groups = new Set();
   let hasDirectoryRecord = false;
+  let directoryRemoved = false;
+  let directoryDeptNames = [];
   if (hasTable('feishu_directory_members')) {
-    const row = db.prepare('SELECT departments FROM feishu_directory_members WHERE user_id=? AND listed=1').get(userId);
+    const row = db.prepare('SELECT departments, listed FROM feishu_directory_members WHERE user_id=?').get(userId);
     if (row) {
       hasDirectoryRecord = true;
-      for (const name of parseDepartmentList(row.departments)) groups.add(name);
+      if (row.listed === 0) {
+        directoryRemoved = true;
+      } else {
+        directoryDeptNames = parseDepartmentList(row.departments);
+      }
     }
   }
-  // Only fall back to procurement team member/lead assignments when the user has no active Feishu directory record.
+  if (directoryRemoved) return [];
+
+  const excludedNames = new Set();
+  if (hasTable('org_team_exclusions') && hasTable('pc_teams')) {
+    for (const row of db.prepare("SELECT t.name FROM org_team_exclusions e JOIN pc_teams t ON t.id=e.team_id WHERE e.user_id=? AND t.name<>''").all(userId)) {
+      if (row.name?.trim()) excludedNames.add(row.name.trim());
+    }
+  }
+  for (const name of directoryDeptNames) {
+    if (!excludedNames.has(name)) groups.add(name);
+  }
+
+  // 管理后台显式指定的组长与组员始终生效（优先于通讯录空部门或跨组调整）。
+  if (hasTable('org_team_leaders') && hasTable('pc_teams')) {
+    for (const row of db.prepare("SELECT t.name FROM org_team_leaders l JOIN pc_teams t ON t.id=l.team_id WHERE l.user_id=? AND t.name<>''").all(userId)) {
+      if (row.name?.trim()) groups.add(row.name.trim());
+    }
+  }
+  if (hasTable('org_team_members') && hasTable('pc_teams')) {
+    for (const row of db.prepare("SELECT t.name FROM org_team_members m JOIN pc_teams t ON t.id=m.team_id WHERE m.user_id=? AND t.name<>''").all(userId)) {
+      if (row.name?.trim()) groups.add(row.name.trim());
+    }
+  }
+
+  // Only fall back to procurement team member/lead assignments when org tables are absent and user has no active Feishu directory record.
   // Cross-team duties such as storekeeper or buyer never confer repository group ownership.
-  if (!hasDirectoryRecord && hasTable('pc_assignments') && hasTable('pc_teams')) {
+  if (!hasTable('org_team_leaders') && !hasDirectoryRecord && hasTable('pc_assignments') && hasTable('pc_teams')) {
     for (const row of db.prepare("SELECT t.name FROM pc_assignments a JOIN pc_teams t ON t.id=a.team_id WHERE a.user_id=? AND a.role IN ('member','lead') AND t.name<>''").all(userId)) {
       if (row.name?.trim()) groups.add(row.name.trim());
     }
@@ -76,6 +106,11 @@ export function hasDirectoryGroups() {
       if (parseDepartmentList(row.departments).length) return true;
     }
   }
+  if (hasTable('org_team_leaders') && hasTable('pc_teams')) {
+    const hasOrg = db.prepare("SELECT 1 FROM org_team_leaders l JOIN pc_teams t ON t.id=l.team_id WHERE t.name<>'' LIMIT 1").get()
+      || (hasTable('org_team_members') && db.prepare("SELECT 1 FROM org_team_members m JOIN pc_teams t ON t.id=m.team_id WHERE t.name<>'' LIMIT 1").get());
+    if (hasOrg) return true;
+  }
   if (hasTable('pc_assignments') && hasTable('pc_teams')) {
     const assigned = db.prepare("SELECT 1 FROM pc_assignments a JOIN pc_teams t ON t.id=a.team_id WHERE a.role IN ('member','lead') AND t.name<>'' LIMIT 1").get();
     if (assigned) return true;
@@ -90,11 +125,14 @@ export function resolveCreateRepoGroup(user, rawGroup) {
   const hasExplicit = rawGroup !== undefined && rawGroup !== null;
   const requested = hasExplicit ? rawGroup.trim() : '';
   const known = selectableRepoGroups();
+  const own = userGroups(user?.id);
   if (isRepoGroupAdmin(user)) {
+    if (!hasExplicit) {
+      return own.length === 1 ? own[0] : '';
+    }
     if (requested && !known.includes(requested)) fail(400, '所选所属组不存在。');
     return requested;
   }
-  const own = userGroups(user?.id);
   if (own.length > 0) {
     if (!hasExplicit) {
       if (own.length === 1) return own[0];
@@ -144,3 +182,40 @@ export function resolveUpdateRepoGroup(user, repo, rawGroup) {
   }
   return nextGroup;
 }
+
+const BACKFILL_MIGRATION_KEY = 'repos_group_backfill_v1';
+
+// One-time migration: assign legacy ungrouped repositories to their creator's single group
+// without overwriting explicit admin adjustments on future restarts.
+export function backfillRepositoryGroups() {
+  db.exec(`CREATE TABLE IF NOT EXISTS site_migrations (
+    key TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL
+  )`);
+  if (db.prepare('SELECT 1 FROM site_migrations WHERE key=?').get(BACKFILL_MIGRATION_KEY)) return 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (db.prepare('SELECT 1 FROM site_migrations WHERE key=?').get(BACKFILL_MIGRATION_KEY)) {
+      db.exec('COMMIT');
+      return 0;
+    }
+    let updated = 0;
+    const rows = db.prepare("SELECT id, creator_id FROM repos WHERE group_name=''").all();
+    const update = db.prepare("UPDATE repos SET group_name=? WHERE id=? AND group_name=''");
+    for (const row of rows) {
+      const groups = userGroups(row.creator_id);
+      if (groups.length === 1) {
+        update.run(groups[0], row.id);
+        updated++;
+      }
+    }
+    db.prepare('INSERT INTO site_migrations(key, applied_at) VALUES(?, ?)').run(BACKFILL_MIGRATION_KEY, new Date().toISOString());
+    db.exec('COMMIT');
+    return updated;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+backfillRepositoryGroups();
