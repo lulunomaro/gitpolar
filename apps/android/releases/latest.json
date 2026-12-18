@@ -3,14 +3,14 @@
   "versionName": "1.0.0",
   "apkFile": "gitpolar-android-v1.0.0.apk",
   "apkPath": "/api/app/android/download",
-  "sha256": "6449b4a4e32358e007f596e3f4d46caf3d1b55d20894928381a6c62991101112",
-  "sizeBytes": 5224613,
+  "sha256": "384686ae327a302f45df7393f6cbfbec2133cdba957defe203cd9de3134157cd",
+  "sizeBytes": 5224645,
   "releaseNotes": [
     "液态玻璃工作台与弹簧交互",
     "双源自动更新与 SHA-256 校验",
     "相机拍照和工程文件上传适配"
   ],
-  "publishedAt": "2026-12-18T13:49:35.5736090Z",
+  "publishedAt": "2026-12-18T14:40:10.2450440Z",
   "minSupportedVersionCode": 1,
   "mandatory": false
 }
