@@ -133,7 +133,7 @@ class MainActivity : AppCompatActivity() {
             progressLine.translationY = bars.top.toFloat()
             insets
         }
-        showLaunchCurtain(); webView.loadUrl(prefs.getString("url", defaultUrl) ?: defaultUrl); addCapsule(); scheduleUpdateCheck()
+        showLaunchCurtain(); webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl()); addCapsule(); scheduleUpdateCheck()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() { if (panel != null) closePanel() else if (webView.canGoBack()) webView.goBack() else { showHint("再按一次退出 Gitpolar"); if (lastBack + 2000 > System.currentTimeMillis()) finish() else lastBack = System.currentTimeMillis() } } })
     }
 
@@ -141,6 +141,8 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Float) = (value * resources.displayMetrics.density).toInt()
     private fun route(uri: Uri): Boolean { if (uri.scheme in listOf("feishu", "lark", "intent")) { runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }; if (UrlRouter.shouldStayInApp(uri, Uri.parse(currentUrl()).host.orEmpty())) return false; runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }
     private fun currentUrl() = webView.url ?: defaultUrl
+    private fun homeUrl() = baseUrl() + "/login/?returnTo=%2F%23%2Fworkbench"
+    private fun switchBaseUrl() { val next = if (baseUrl().startsWith("https://")) "http://10.24.4.208:4317" else "https://work.polarbearplan.cn"; prefs.edit().putString("baseUrl", next).putString("url", next + "/login/?returnTo=%2F%23%2Fworkbench").apply(); webView.loadUrl(homeUrl()) }
 
     private fun launchFileChooser(withCamera: Boolean, image: Boolean) {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (image) "image/*" else "*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -176,9 +178,11 @@ class MainActivity : AppCompatActivity() {
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(20f), dp(20f), dp(20f)); GlassSurface.apply(this, 26f) }
         content.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(ImageView(context).apply { setImageResource(R.drawable.ic_gitpolar); layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f)) }); addView(TextView(context).apply { text = "Gitpolar\nv${BuildConfig.VERSION_NAME}"; textSize = 18f; applyGlassText(palette); setPadding(dp(12f), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }); addView(TextView(context).apply { text = "×"; textSize = 28f; gravity = Gravity.CENTER; applyGlassText(palette); GlassSurface.apply(this, 999f); setOnClickListener { closePanel() }; layoutParams = LinearLayout.LayoutParams(dp(48f), dp(48f)) }) })
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14f), 0, dp(8f)) }
-        listOf("工作台首页" to { webView.loadUrl(defaultUrl) }, "AI 拍照入库" to { webView.loadUrl(baseUrl() + "/warehouse/") }, "采购工作台" to { webView.loadUrl(baseUrl() + "/procurement/") }, "刷新页面" to { webView.reload() }).chunked(2).forEach { rowItems -> grid.addView(LinearLayout(this).apply { for ((label, action) in rowItems) addView(TextView(context).apply { text = label; gravity = Gravity.CENTER; applyGlassText(palette); GlassSurface.apply(this, 18f); MacMotion.press(this); setOnClickListener { action(); closePanel() }; layoutParams = LinearLayout.LayoutParams(0, dp(62f), 1f).apply { setMargins(dp(4f), dp(4f), dp(4f), dp(4f)) } }) }) }
+        listOf("工作台首页" to { webView.loadUrl(homeUrl()) }, "AI 拍照入库" to { webView.loadUrl(baseUrl() + "/warehouse/") }, "采购工作台" to { webView.loadUrl(baseUrl() + "/procurement/") }, "刷新页面" to { webView.reload() }).chunked(2).forEach { rowItems -> grid.addView(LinearLayout(this).apply { for ((label, action) in rowItems) addView(TextView(context).apply { text = label; gravity = Gravity.CENTER; applyGlassText(palette); GlassSurface.apply(this, 18f); MacMotion.press(this); setOnClickListener { action(); closePanel() }; layoutParams = LinearLayout.LayoutParams(0, dp(62f), 1f).apply { setMargins(dp(4f), dp(4f), dp(4f), dp(4f)) } }) }) }
         content.addView(grid)
-        content.addView(TextView(this).apply { text = "后退   ·   前进   ·   ${if (baseUrl().startsWith("https")) "外网" else "内网"}   ·   清理缓存"; gravity = Gravity.CENTER; applyGlassText(palette, true); setPadding(0, dp(8f), 0, dp(8f)); setOnClickListener { webView.clearCache(true); webView.goBack() } })
+        content.addView(LinearLayout(this).apply {
+            listOf("后退" to { webView.goBack() }, "前进" to { webView.goForward() }, (if (baseUrl().startsWith("https")) "切内网" else "切外网") to { switchBaseUrl() }, "清理缓存" to { webView.clearCache(true) }).forEach { (label, action) -> addView(TextView(context).apply { text = label; gravity = Gravity.CENTER; textSize = 12f; applyGlassText(palette, true); GlassSurface.apply(this, 999f); MacMotion.press(this); setOnClickListener { action(); closePanel() }; layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { setMargins(dp(3f), dp(3f), dp(3f), dp(3f)) } }) }
+        })
         content.addView(TextView(this).apply { text = "检查应用更新"; gravity = Gravity.CENTER; textSize = 16f; setTextColor(Color.WHITE); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(58, 104, 242), Color.rgb(138, 86, 239))).apply { cornerRadius = dp(999f).toFloat() }; setPadding(0, dp(14f), 0, dp(14f)); setOnClickListener { closePanel(); checkForUpdate(true) } })
         val params = FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .86).toInt(), -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(14f) }
         panel = content; root.addView(content, params); content.tag = scrim; MacMotion.springShowPanel(content)
