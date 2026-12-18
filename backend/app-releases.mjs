@@ -32,11 +32,16 @@ async function readManifest() {
 
 function publicBase(req) {
   const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const protocol = forwarded === 'https' ? 'https' : (req.headers.host?.startsWith('localhost') || req.headers.host?.startsWith('127.') ? 'http' : 'https');
-  return `${protocol}://${req.headers.host || 'work.polarbearplan.cn'}`;
+  const host = String(req.headers.host || 'work.polarbearplan.cn').trim();
+  const hostname = host.replace(/^\[|\]$/g, '').split(':')[0].toLowerCase();
+  const privateIp = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostname);
+  const localHost = hostname === 'localhost' || host.endsWith(':4317');
+  const sslip = hostname.endsWith('.sslip.io');
+  const protocol = forwarded === 'https' ? 'https' : forwarded === 'http' ? 'http' : (privateIp || localHost || sslip ? 'http' : 'https');
+  return `${protocol}://${host}`;
 }
 
-export async function handleAppReleaseRequest(req, res, path) {
+export async function handleAppReleaseRequest(req, res, path, runtimeBuild = '') {
   if (!methodAllowed(req)) {
     res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     return true;
@@ -45,7 +50,7 @@ export async function handleAppReleaseRequest(req, res, path) {
     const { manifest } = await readManifest();
     sendJson(req, res, {
       ...manifest,
-      webBuild: process.env.GITPOLAR_WEB_BUILD || 'runtime',
+      webBuild: runtimeBuild || process.env.GITPOLAR_WEB_BUILD || 'runtime',
       apkUrl: `${publicBase(req)}/api/app/android/download`,
     });
     return true;
@@ -102,4 +107,4 @@ async function streamApk(req, res, filename) {
   return true;
 }
 
-export { releaseRoot, readManifest };
+export { releaseRoot, readManifest, publicBase };

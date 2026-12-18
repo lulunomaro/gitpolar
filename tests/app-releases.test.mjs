@@ -6,6 +6,7 @@ import { cp, mkdtemp, readFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { publicBase } from '../backend/app-releases.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -30,4 +31,13 @@ test('Android release API, range downloads, latest hot-read, and app page', { ti
   const page = await fetch(`${server.origin}/app/`); assert.equal(page.status, 200); assert.match(page.headers.get('content-security-policy'), /script-src 'self'/); assert.match(await page.text(), /下载 Android App/);
   const manifestPath = join(server.directory, 'apps/android/releases/latest.json'); const updated = JSON.parse(await readFile(manifestPath, 'utf8')); updated.versionName = '1.0.1'; updated.versionCode = 2; await import('node:fs/promises').then(({writeFile}) => writeFile(manifestPath, JSON.stringify(updated)));
   const hot = await (await fetch(`${server.origin}/api/app/android/latest`)).json(); assert.equal(hot.versionCode, 2); assert.equal(hot.versionName, '1.0.1');
+  assert.match(hot.webBuild, /^[a-f0-9]{16}$/);
+});
+
+test('Android release API chooses request protocol and exposes a real web build', { timeout: 30_000 }, async t => {
+  const server = await launch(); t.after(server.stop);
+  assert.equal(publicBase({ headers: { host: '10.24.4.208:4317' } }), 'http://10.24.4.208:4317');
+  assert.equal(publicBase({ headers: { host: 'work.polarbearplan.cn', 'x-forwarded-proto': 'https' } }), 'https://work.polarbearplan.cn');
+  const manifest = await (await fetch(`${server.origin}/api/app/android/latest`)).json();
+  assert.match(manifest.webBuild, /^[a-f0-9]{16}$/);
 });

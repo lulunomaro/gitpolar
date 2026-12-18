@@ -235,7 +235,7 @@ async function handle(req,res) {
     updateAvailable:await runtimeFingerprint()!==runtimeBuild
   });
   if(path.startsWith('/api/app/android/')) {
-    const handled=await handleAppReleaseRequest(req,res,path);
+    const handled=await handleAppReleaseRequest(req,res,path,runtimeBuild);
     if(handled)return;
   }
   if(path.startsWith('/api/'))return api(req,res,path,url.searchParams,changed,events);
