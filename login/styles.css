@@ -124,3 +124,5 @@ body { margin: 0; }
     animation: login-reveal 180ms cubic-bezier(.22, 1, .36, 1) both;
   }
 }
+
+.app-download-link{display:block;margin:18px auto 0;color:inherit;text-align:center;font-size:.84rem;opacity:.76;text-decoration:none}.app-download-link:hover{text-decoration:underline}

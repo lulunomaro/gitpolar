@@ -25,6 +25,7 @@ const {startProcurementNotifications}=await import('./backend/procurement-notify
 const {startHomeworkNotifications}=await import('./backend/homework-notify.mjs');
 const {closeNotificationStreams,notifyRepoChange}=await import('./backend/notifications.mjs');
 const {shutdownFeishuCli}=await import('./backend/feishu-cli.mjs');
+const {handleAppReleaseRequest}=await import('./backend/app-releases.mjs');
 const runtimeStartedAt = new Date().toISOString();
 const applicationVersion = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8')).version;
 async function runtimeFingerprint() {
@@ -70,6 +71,8 @@ const assets=new Map([
   ['/login/app.js',['login/app.js','text/javascript; charset=utf-8']],['/login/styles.css',['login/styles.css','text/css; charset=utf-8']],
   ['/login/feishu-mark.png',['login/feishu-mark.png','image/png']],
   ['/login/feishu-illustration.webp',['login/feishu-illustration.webp','image/webp']],
+  ...['/app','/app/','/app/index.html'].map(path=>[path,['app/index.html','text/html; charset=utf-8']]),
+  ['/app/styles.css',['app/styles.css','text/css; charset=utf-8']],['/app/app.js',['app/app.js','text/javascript; charset=utf-8']],
   ['/procurement',['procurement/index.html','text/html; charset=utf-8']],['/procurement/',['procurement/index.html','text/html; charset=utf-8']],
   ['/procurement/index.html',['procurement/index.html','text/html; charset=utf-8']],['/procurement/app.js',['procurement/app.js','text/javascript; charset=utf-8']],
   ['/procurement/categories.js',['backend/procurement-categories.mjs','text/javascript; charset=utf-8']],
@@ -225,11 +228,16 @@ async function handle(req,res) {
   if(['/procurement','/procurement/','/procurement/index.html'].includes(path))res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   if(['/albums','/albums/','/warehouse','/warehouse/','/warehouse/index.html'].includes(path))res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   if(['/notifications','/notifications/','/notifications/index.html'].includes(path))res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  if(['/app','/app/','/app/index.html'].includes(path))res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   if(path==='/cad-worker.js')res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'self'");
   if(path==='/api/runtime'&&req.method==='GET')return json(res,{
     service:'gitpolar',version:applicationVersion,build:runtimeBuild,startedAt:runtimeStartedAt,
     updateAvailable:await runtimeFingerprint()!==runtimeBuild
   });
+  if(path.startsWith('/api/app/android/')) {
+    const handled=await handleAppReleaseRequest(req,res,path);
+    if(handled)return;
+  }
   if(path.startsWith('/api/'))return api(req,res,path,url.searchParams,changed,events);
   if(path==='/auth/logout'&&req.method==='POST')return api(req,res,'/api/logout',url.searchParams,changed,events);
   if(path==='/auth/feishu'&&req.method==='GET')return beginFeishu(req,res,url.searchParams);

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Gitpolar Android App 下载与更新中心">
+  <title>Gitpolar · Android App</title>
+  <link rel="icon" href="/assets/gitpolar-logo.png" type="image/png">
+  <link rel="stylesheet" href="/app/styles.css">
+  <script type="module" src="/app/app.js"></script>
+</head>
+<body>
+  <main class="page-shell">
+    <div class="aurora aurora-one" aria-hidden="true"></div>
+    <div class="aurora aurora-two" aria-hidden="true"></div>
+    <header class="topbar glass">
+      <a class="brand" href="/" aria-label="返回 Gitpolar">
+        <img src="/assets/gitpolar-logo.png" width="38" height="38" alt="">
+        <span>Gitpolar</span>
+      </a>
+      <span class="availability"><i></i> 更新服务在线</span>
+    </header>
+    <section class="hero glass" aria-labelledby="title">
+      <div class="hero-copy">
+        <p class="eyebrow">GITPOLAR FOR ANDROID</p>
+        <h1 id="title">把工作台装进一颗<br><span>流动的玻璃胶囊</span></h1>
+        <p class="lede">沉浸式 WebView、弹簧动效与原生自动更新。登录一次，工作台和 AI 入库随时在手边。</p>
+        <div class="hero-actions">
+          <a id="download" class="button primary" href="/api/app/android/download">下载 Android App</a>
+          <button id="copy-sha" class="button secondary" type="button">复制 SHA-256</button>
+        </div>
+        <p id="status" class="status" role="status">正在读取最新发布信息…</p>
+      </div>
+      <div class="device-stage" aria-hidden="true">
+        <div class="device-shadow"></div>
+        <div class="device glass">
+          <div class="device-island"></div>
+          <div class="device-screen">
+            <img src="/assets/gitpolar-logo.png" alt="">
+            <strong>Gitpolar</strong>
+            <span>工作台已就绪</span>
+            <div class="screen-pill"><i></i> 液态玻璃模式</div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="release-grid" aria-label="发布信息">
+      <article class="glass info-card"><span>当前版本</span><strong id="version">—</strong><small id="published">—</small></article>
+      <article class="glass info-card"><span>安装包大小</span><strong id="size">—</strong><small>签名正式版</small></article>
+      <article class="glass info-card"><span>完整性校验</span><strong id="hash-state">等待检查</strong><small id="sha-short">SHA-256</small></article>
+    </section>
+    <section class="glass notes-card" aria-labelledby="notes-title">
+      <div class="section-heading"><div><p class="eyebrow">RELEASE NOTES</p><h2 id="notes-title">这次更新带来了什么</h2></div><span id="mandatory" class="badge" hidden>必须更新</span></div>
+      <div id="notes" class="notes">正在加载更新日志…</div>
+    </section>
+    <footer><span>Gitpolar · work.polarbearplan.cn</span><a href="/login/">返回登录</a></footer>
+  </main>
+</body>
+</html>

@@ -16,7 +16,8 @@
     "build:exams": "node scripts/build-exams.mjs",
     "package:nas": "node scripts/package-nas.mjs",
     "build:solidworks": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File solidworks-addin/Build.ps1",
-    "package:solidworks": "node scripts/package-solidworks.mjs"
+    "package:solidworks": "node scripts/package-solidworks.mjs",
+    "test:app-release": "node --test --test-concurrency=1 tests/app-releases.test.mjs"
   },
   "dependencies": {
     "docx": "9.16.2",
