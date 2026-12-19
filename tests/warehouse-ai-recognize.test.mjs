@@ -134,7 +134,8 @@ test('real JPEG cleanup, CAD reference matching, injection filtering and read-on
   const [{body,headersValid}] = f.requests;
   assert.ok(headersValid);
   assert.equal(body.temperature,.1);
-  assert.equal(body.max_tokens,3072);
+  assert.equal(body.max_tokens,8192);
+  assert.equal(body.reasoning_effort,'max');
   assert.equal('tools' in body || 'functions' in body,false);
   const photos = images(body);
   assert.equal(photos.length,2);

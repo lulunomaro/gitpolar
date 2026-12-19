@@ -227,6 +227,7 @@ function scheduleAiPoll() {
 }
 async function refreshAiJobs() {
   if (!records) return;
+  const previousSubmitted = aiJobs.reduce((sum,job) => sum + (job.submittedCount || 0), 0);
   try {
     const response = await fetch('/api/warehouse/ai-jobs',{cache:'no-store'});
     if (!response.ok) throw new Error(await responseError(response));
@@ -234,6 +235,8 @@ async function refreshAiJobs() {
     aiJobs = data.jobs || [];
     records.aiQueueCounts = data.counts;
     records.aiRecognize.queueCounts = data.counts;
+    const nextSubmitted = aiJobs.reduce((sum,job) => sum + (job.submittedCount || 0), 0);
+    if (nextSubmitted > previousSubmitted) await load();
     updateAiEntry(); renderAiQueue(); scheduleAiPoll();
   } catch (error) { aiError(error.message); }
 }
@@ -251,7 +254,9 @@ async function imageToJpeg(chosen) {
 async function uploadAiPhoto(chosen) {
   try {
     const jpeg = await imageToJpeg(chosen); if (!jpeg) throw new Error('无法读取图片，请重拍或选择有效照片。');
-    const params = new URLSearchParams({mode:aiMode,teamId:$('#team-filter').value,filename:chosen.name || ''});
+    const autoReceive = $('#ai-auto-receive')?.checked !== false ? '1' : '0';
+    const defaultLoc = ($('#ai-default-location')?.value || aiLastLocation || '').trim();
+    const params = new URLSearchParams({mode:aiMode,teamId:$('#team-filter').value,filename:chosen.name || '',autoReceive,location:defaultLoc});
     const response = await fetch('/api/warehouse/ai-jobs?'+params,{method:'POST',body:jpeg});
     if (!response.ok) throw new Error(await responseError(response));
     const data = await response.json();
@@ -281,27 +286,28 @@ function renderAiDetail() {
   const previousLocation = $('#ai-location')?.value || aiLastLocation;
   const result = job.result || {}; const ids = aiPendingIds();
   if (job.state === 'queued' || job.state === 'processing') {
-    $('#ai-detail').innerHTML = `<img class="ai-large-preview" src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><p class="ai-state-text">${job.state === 'queued' ? `正在后台队列排队（第 ${job.queuePosition || '前'} 位）` : `正在使用 ${escape(records.aiRecognize.modelLabel)} 识别中…`}<br>你可以继续拍照或先核对其他已完成照片。</p><button type="button" data-ai-remove="${escape(job.id)}">取消/移除这张</button>`;
+    $('#ai-detail').innerHTML = `<div class="ai-preview-wrap"><img class="ai-large-preview" data-ai-zoom src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><span class="ai-preview-hint">点击放大</span></div><p class="ai-state-text">${job.state === 'queued' ? `正在后台队列排队（第 ${job.queuePosition || '前'} 位）` : `正在使用 ${escape(records.aiRecognize.modelLabel)} 深度识别中…`}<br>你可以继续拍照或先核对其他已完成照片。</p><button type="button" data-ai-remove="${escape(job.id)}">取消/移除这张</button>`;
     aiRenderedDetailKey = aiDetailKey(job);
     return;
   }
   const filtered = (result.matches || []).filter(item => ids.has(item.itemId));
   if (job.state === 'failed') {
-    $('#ai-detail').innerHTML = `<img class="ai-large-preview" src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><p class="ai-error-text">${escape(job.error || '识别失败')}</p><button type="button" data-ai-retry="${escape(job.id)}">重试识别</button><div class="ai-selection-head"><strong>手动补选入库</strong></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('')}</div><label class="field">搜索待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'}>手动入库（已选 ${aiSelected.size} 项）</button>`;
+    $('#ai-detail').innerHTML = `<div class="ai-preview-wrap"><img class="ai-large-preview" data-ai-zoom src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><span class="ai-preview-hint">点击放大</span></div><p class="ai-error-text">${escape(job.error || '识别失败')}</p><button type="button" data-ai-retry="${escape(job.id)}">重试识别</button><div class="ai-selection-head"><strong>手动补选入库</strong></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('')}</div><label class="field">搜索待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'}>手动入库（已选 ${aiSelected.size} 项）</button>`;
     $('#ai-search').value = previousSearch;
     $('#ai-location').value = previousLocation;
     renderAiManual();
     aiRenderedDetailKey = aiDetailKey(job);
     return;
   }
-  if (job.state === 'submitted') { $('#ai-detail').innerHTML = `<p>已入库 ${job.submittedCount || 0} 项，库位 ${escape(job.location || '未填写')}。</p><button type="button" data-ai-remove="${escape(job.id)}">清理这张</button>`; aiRenderedDetailKey = aiDetailKey(job); return; }
+  if (job.state === 'submitted') { $('#ai-detail').innerHTML = `<p>${escape(job.autoNote || `已入库 ${job.submittedCount || 0} 项`)}，库位 ${escape(job.location || '未填写')}。</p><button type="button" data-ai-remove="${escape(job.id)}">清理这张</button>`; aiRenderedDetailKey = aiDetailKey(job); return; }
   if (job.state === 'ready' && !aiAutoSelectedJobIds.has(job.id)) {
     aiSelected = new Set((result.matches || []).filter(item => item.autoSelect && ids.has(item.itemId)).map(item => item.itemId));
     aiAutoSelectedJobIds.add(job.id);
   }
   aiSelected = new Set([...aiSelected].filter(id => ids.has(id)));
   const extracted = result.extracted || {};
-  $('#ai-detail').innerHTML = `<div class="ai-overview"><img class="ai-large-preview" src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><div><span class="ai-scene">${escape(result.sceneLabel || '待确认场景')}</span><p>${escape(result.summary || '')}</p><div class="ai-chips">${[...(extracted.trackingNumbers || []),...(extracted.specs || []),...(extracted.keywords || [])].slice(0,18).map(value => `<span>${escape(value)}</span>`).join('')}</div><p class="ai-cad-note">${result.referenceCount ? escape(result.usedCadCollage ? `已比对 ${result.cadRefCount} 件待入库零件 3D 图` : `已比对 ${result.referenceCount} 张采购参考图`) : ''}</p></div></div><div class="ai-selection-head"><strong>匹配待入库清单</strong><div><button type="button" id="ai-select-high">全选高置信度</button><button type="button" id="ai-clear">清空选择</button><button type="button" data-ai-retry="${escape(job.id)}">按当前模式重识</button></div></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('') || '<p class="muted">暂未找到可靠匹配，请手动搜索补选。</p>'}</div><label class="field">手动搜索补选其他待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'} ${aiBusy ? 'disabled' : ''}>确认一键入库（已选 ${aiSelected.size} 项）</button>`;
+  const autoNoteHtml = job.autoNote ? `<p class="ai-state-text">${escape(job.autoNote)}</p>` : '';
+  $('#ai-detail').innerHTML = `${autoNoteHtml}<div class="ai-overview"><div class="ai-preview-wrap"><img class="ai-large-preview" data-ai-zoom src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><span class="ai-preview-hint">点击放大</span></div><div><span class="ai-scene">${escape(result.sceneLabel || '待确认场景')}</span><p>${escape(result.summary || '')}</p><div class="ai-chips">${[...(extracted.trackingNumbers || []),...(extracted.specs || []),...(extracted.keywords || [])].slice(0,18).map(value => `<span>${escape(value)}</span>`).join('')}</div><p class="ai-cad-note">${result.referenceCount ? escape(result.usedCadCollage ? `已比对 ${result.cadRefCount} 件待入库零件 3D 图` : `已比对 ${result.referenceCount} 张采购参考图`) : ''}</p></div></div><div class="ai-selection-head"><strong>匹配待入库清单</strong><div><button type="button" id="ai-select-high">全选高置信度</button><button type="button" id="ai-clear">清空选择</button><button type="button" data-ai-retry="${escape(job.id)}">按当前模式重识</button></div></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('') || '<p class="muted">暂未找到可靠匹配，请手动搜索补选。</p>'}</div><label class="field">手动搜索补选其他待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'} ${aiBusy ? 'disabled' : ''}>确认一键入库（已选 ${aiSelected.size} 项）</button>`;
   $('#ai-search').value = previousSearch;
   $('#ai-location').value = previousLocation;
   renderAiManual();
@@ -318,10 +324,14 @@ function renderAiManual() {
 }
 function renderAiQueue() {
   const counts = records?.aiQueueCounts || {total:aiJobs.length}; $('#ai-queue-summary').textContent = aiCountText(counts);
-  const ready = aiJobs.filter(job => job.state === 'ready'); $('#ai-next').hidden = !ready.length; $('#ai-next').textContent = `下一张待确认（${ready.length}）`;
+  const ready = aiJobs.filter(job => job.state === 'ready');
+  const autoReadyCount = ready.reduce((sum,job) => sum + ((job.result?.matches || []).filter(item => item.autoSelect).length), 0);
+  const autoAllBtn = $('#ai-auto-receive-all');
+  if (autoAllBtn) { autoAllBtn.hidden = !autoReadyCount; autoAllBtn.textContent = `一键入库高置信度（${autoReadyCount}项）`; }
+  $('#ai-next').hidden = !ready.length; $('#ai-next').textContent = `下一张待确认（${ready.length}）`;
   const positions = {}; let position = 0; for (const job of aiJobs.filter(row => row.state === 'queued')) positions[job.id] = ++position;
   const thumbs = $('#ai-thumbs'); const scrollLeft = thumbs.scrollLeft;
-  thumbs.innerHTML = aiJobs.map((job,index) => { job.queuePosition = positions[job.id]; const label = job.state === 'queued' ? `排队 #${positions[job.id] || ''}` : job.state === 'processing' ? '识别中…' : job.state === 'ready' ? `待确认 · ${(job.result?.matches || []).length}项` : job.state === 'failed' ? '失败' : '已入库'; const image = job.state === 'submitted' ? '<span class="ai-thumb-submitted">已入库</span>' : `<img src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="">`; return `<button type="button" class="ai-thumb-card state-${escape(job.state)} ${job.id === aiSelectedJobId ? 'selected' : ''}" data-ai-job="${escape(job.id)}">${image}<span>#${index+1} ${escape(job.filename || '照片')}</span><b>${label}</b><i data-ai-remove="${escape(job.id)}">×</i></button>`; }).join('');
+  thumbs.innerHTML = aiJobs.map((job,index) => { job.queuePosition = positions[job.id]; const label = job.state === 'queued' ? `排队 #${positions[job.id] || ''}` : job.state === 'processing' ? '识别中…' : job.state === 'ready' ? `待确认 · ${(job.result?.matches || []).length}项` : job.state === 'failed' ? '失败' : (job.autoReceivedCount ? `自动入库 · ${job.autoReceivedCount}项` : '已入库'); const image = job.state === 'submitted' ? '<span class="ai-thumb-submitted">已入库</span>' : `<img src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="">`; return `<button type="button" class="ai-thumb-card state-${escape(job.state)} ${job.id === aiSelectedJobId ? 'selected' : ''}" data-ai-job="${escape(job.id)}">${image}<span>#${index+1} ${escape(job.filename || '照片')}</span><b>${label}</b><i data-ai-remove="${escape(job.id)}">×</i></button>`; }).join('');
   thumbs.scrollLeft = scrollLeft;
   const job = aiCurrentJob();
   if (aiRenderedDetailKey !== aiDetailKey(job)) renderAiDetail();
@@ -482,6 +492,18 @@ document.querySelectorAll('[data-ai-mode]').forEach(button => button.onclick = (
 $('#ai-drop').ondragover = event => { event.preventDefault(); $('#ai-drop').classList.add('dragging'); }; $('#ai-drop').ondragleave = () => $('#ai-drop').classList.remove('dragging'); $('#ai-drop').ondrop = event => { event.preventDefault(); $('#ai-drop').classList.remove('dragging'); prepareAiPhotos([...event.dataTransfer.files]); };
 document.addEventListener('paste',event => { if (!aiDialog.open) return; const images = [...(event.clipboardData?.items || [])].filter(item => item.type.startsWith('image/')).map(item => item.getAsFile()); if (images.length) prepareAiPhotos(images); });
 $('#ai-thumbs').onclick = event => { const card = event.target.closest('[data-ai-job]'); if (card) { aiSelectedJobId = card.dataset.aiJob; aiSelected.clear(); renderAiQueue(); } };
+$('#ai-auto-receive-all')?.addEventListener('click', async () => {
+  const btn = $('#ai-auto-receive-all'); if (btn) btn.disabled = true;
+  try {
+    const response = await fetch('/api/warehouse/ai-jobs/auto-receive-ready',{method:'POST'});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `自动入库失败（${response.status}）`);
+    feedback(`已自动入库 ${data.receivedTotal || 0} 项（完成 ${data.submittedJobs || 0} 张照片）。`);
+    aiSelected.clear(); aiRenderedDetailKey = ''; await load(); await refreshAiJobs();
+  } catch (error) { aiError(error.message); }
+  finally { if (btn) btn.disabled = false; }
+});
+$('#ai-default-location')?.addEventListener('input', event => { aiLastLocation = event.target.value; });
 $('#ai-next').onclick = () => {
   const current = aiJobs.findIndex(job => job.id === aiSelectedJobId);
   for (let step = 1; step <= aiJobs.length; step++) {
@@ -489,7 +511,7 @@ $('#ai-next').onclick = () => {
     if (next?.state === 'ready') { aiSelectedJobId = next.id; aiSelected.clear(); renderAiQueue(); break; }
   }
 };
-aiDialog.addEventListener('click',async event => { const retry = event.target.closest('[data-ai-retry]'); if (retry) { try { await retryAiJob(retry.dataset.aiRetry); } catch (error) { aiError(error.message); } return; } if (event.target.closest('#ai-select-high')) { const job = aiCurrentJob(); aiSelected = new Set((job?.result?.matches || []).filter(item => item.autoSelect && aiPendingIds().has(item.itemId)).map(item => item.itemId)); renderAiDetail(); return; } if (event.target.closest('#ai-clear')) { aiSelected.clear(); renderAiDetail(); return; } if (event.target.closest('#ai-submit-job')) { try { await submitAiJob(); } catch (error) { aiError(error.message + ' 请刷新并核对已入库项。'); } } });
+aiDialog.addEventListener('click',async event => { const retry = event.target.closest('[data-ai-retry]'); if (retry) { try { await retryAiJob(retry.dataset.aiRetry); } catch (error) { aiError(error.message); } return; } if (event.target.closest('#ai-select-high')) { const job = aiCurrentJob(); const ids = aiPendingIds(); aiSelected = new Set((job?.result?.matches || []).filter(item => (item.autoSelect || Number(item.confidence) >= 0.8) && ids.has(item.itemId)).map(item => item.itemId)); aiError(aiSelected.size ? '' : '当前照片没有置信度 ≥ 80% 的待入库匹配项。'); renderAiDetail(); return; } if (event.target.closest('#ai-clear')) { aiSelected.clear(); renderAiDetail(); return; } if (event.target.closest('#ai-submit-job')) { try { await submitAiJob(); } catch (error) { aiError(error.message + ' 请刷新并核对已入库项。'); } } });
 aiDialog.addEventListener('change',event => { const input = event.target.closest('[data-ai-item]'); if (!input) return; if (input.checked) aiSelected.add(input.dataset.aiItem); else aiSelected.delete(input.dataset.aiItem); renderAiDetail(); });
 aiDialog.addEventListener('click',async event => {
   const remove = event.target.closest('[data-ai-remove]');
@@ -503,6 +525,25 @@ aiDialog.addEventListener('click',async event => {
   aiJobs = aiJobs.filter(job => job.id !== id);
   if (aiSelectedJobId === id) aiSelectedJobId = aiJobs[0]?.id || '';
   aiSelected.clear(); aiRenderedDetailKey = ''; renderAiQueue();
+});
+const lightbox = $('#ai-lightbox');
+const lightboxImg = $('#ai-lightbox-img');
+const lightboxStage = lightbox?.querySelector('.ai-lightbox-stage');
+function openLightbox(src, alt = '高清预览') {
+  if (!lightbox || !src) return;
+  lightboxImg.src = src; lightboxImg.alt = alt;
+  lightboxStage?.classList.remove('zoomed');
+  if (!lightbox.open) lightbox.showModal();
+}
+$('#ai-lightbox-close')?.addEventListener('click', () => lightbox?.close());
+$('#ai-lightbox-zoom')?.addEventListener('click', () => lightboxStage?.classList.toggle('zoomed'));
+lightboxImg?.addEventListener('click', () => lightboxStage?.classList.toggle('zoomed'));
+lightbox?.addEventListener('click', event => { if (event.target === lightbox || event.target === lightboxStage) lightbox.close(); });
+aiDialog.addEventListener('click', event => {
+  const zoomImg = event.target.closest('img[data-ai-zoom], img.ai-thumb');
+  if (!zoomImg) return;
+  event.preventDefault(); event.stopPropagation();
+  openLightbox(zoomImg.currentSrc || zoomImg.src, zoomImg.alt || '高清预览');
 });
 aiDialog.addEventListener('input',event => { if (event.target.id === 'ai-search') renderAiManual(); if (event.target.id === 'ai-location') aiLastLocation = event.target.value; });
 aiDialog.addEventListener('close',() => { clearTimeout(aiPollTimer); aiPollTimer = null; });

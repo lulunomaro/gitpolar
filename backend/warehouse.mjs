@@ -16,7 +16,7 @@ import { procurementMembership } from './procurement-roster.mjs';
 import { attachLogisticsToWarehousePending } from './procurement-logistics.mjs';
 import { cleanAiPhoto, recognizeWarehousePhoto, warehouseAiInfo } from './warehouse-ai.mjs';
 import {
-  configureWarehouseAiJobs, deleteWarehouseAiJob, enqueueWarehouseAiJob, listWarehouseAiJobs,
+  autoReceiveReadyJobs, configureWarehouseAiJobs, deleteWarehouseAiJob, enqueueWarehouseAiJob, listWarehouseAiJobs,
   photoForWarehouseAiJob, retryWarehouseAiJob, submitWarehouseAiJob,
 } from './warehouse-ai-jobs.mjs';
 
@@ -154,7 +154,7 @@ async function readPhoto(req) {
   }
 }
 
-function receiveItem(user, itemId, location, id) {
+function receiveItem(user, itemId, location, id, eventPrefix = '') {
   // 先写照片文件，库存、照片索引和凭证再用同一个数据库事务提交。
   const item = pendingItem(itemId);
   const at = now();
@@ -168,7 +168,7 @@ function receiveItem(user, itemId, location, id) {
     WHERE pc_inventory.quantity<=9007199254740991-excluded.quantity`)
     .run(randomUUID(),item.kind,item.name,item.spec,item.unit,location,item.quantity,at,item.category);
   if (!balance.changes) fail(409,'入库后将超过该物料的库存数量上限。');
-  logEvent(item.requestId,'stockItem',user,`${item.name} · ${item.quantity} ${item.unit}`,false,at);
+  logEvent(item.requestId,'stockItem',user,`${eventPrefix}${item.name} · ${item.quantity} ${item.unit}`,false,at);
   const remaining = db.prepare(`SELECT 1 ${pendingFrom} AND r.id=? LIMIT 1`).get(item.requestId);
   if (!remaining) {
     db.prepare("UPDATE pc_requests SET state='stocked',updated_at=? WHERE id=?").run(at,item.requestId);
@@ -190,7 +190,7 @@ async function servePendingThumb(res, itemId) {
   } finally { await handle.close(); }
 }
 
-async function storeReceipt(req,user,itemId,location,photo) {
+async function storeReceipt(req,user,itemId,location,photo,trustedActor = null,eventPrefix = '') {
   const id = randomUUID();
   const path = join(photoDirectory, id + '.jpg');
   await mkdir(photoDirectory, {recursive:true});
@@ -202,9 +202,9 @@ async function storeReceipt(req,user,itemId,location,photo) {
       await file.sync();
     } finally { await file.close(); }
     result = transaction(() => {
-      const actor = account(req);
+      const actor = trustedActor || account(req);
       if (actor.id !== user.id) fail(403,'登录账号已变更，请重新入库。');
-      return receiveItem(actor,itemId,location,id);
+      return receiveItem(actor,itemId,location,id,eventPrefix);
     });
   } catch (error) {
     await rm(path, {force:true});
@@ -213,13 +213,13 @@ async function storeReceipt(req,user,itemId,location,photo) {
   return result;
 }
 
-async function batchReceive(user, req, itemIds, location, suppliedPhoto = null) {
+async function batchReceive(user, req, itemIds, location, suppliedPhoto = null, trustedActor = null, eventPrefix = '') {
   const photo = suppliedPhoto || await readPhoto(req);
   const received = [], skipped = [];
   for (const itemId of [...new Set(itemIds)]) {
     try {
       pendingItem(itemId);
-      received.push(await storeReceipt(req,user,itemId,location,photo));
+      received.push(await storeReceipt(req,user,itemId,location,photo,trustedActor,eventPrefix));
     } catch (error) {
       if (![404,409].includes(error.status)) throw error;
       skipped.push({itemId,reason:error.message});
@@ -231,6 +231,12 @@ async function batchReceive(user, req, itemIds, location, suppliedPhoto = null) 
 configureWarehouseAiJobs({
   getPending: async (userId, teamId) => pendingLines(getUser(userId), teamId || '').pending,
   batchReceive,
+  autoReceiveJob: async (userId, itemIds, location, jpeg) => {
+    const actor = getUser(userId);
+    if (!actor) fail(403,'登录账号已失效。');
+    const membership = await procurementMembership(actor);
+    return batchReceive(actor, null, itemIds, location, jpeg, { ...actor, membership }, 'AI 自动入库 · ');
+  },
 });
 
 export async function receivingApi(req,res,path,params) {
@@ -253,6 +259,12 @@ export async function receivingApi(req,res,path,params) {
     if (result.status) { if (!req.complete) req.resume(); return json(res,{error:result.error, ...(result.code ? {code:result.code} : {})},result.status); }
     return json(res,result);
   }
+  if (path === '/api/warehouse/ai-jobs/auto-receive-ready' && req.method === 'POST') {
+    const signed = account(req);
+    req.procurementIdentity = {id: signed.id, membership: await procurementMembership(signed)};
+    const actor = account(req);
+    return json(res, await autoReceiveReadyJobs(actor.id));
+  }
   const aiJob = /^\/api\/warehouse\/ai-jobs(?:\/([\w-]+))?(?:\/(photo|retry|submit))?$/.exec(path);
   if (aiJob) {
     const user = account(req,{recordUsage:false});
@@ -267,9 +279,12 @@ export async function receivingApi(req,res,path,params) {
         if (error.code === 'ENOENT' || String(error.stderr).includes("No module named 'PIL'")) fail(503,'照片处理服务暂不可用，请稍后重试。');
         fail(422,'无法读取照片，请选择有效的 JPEG、PNG 或 WebP 图片。');
       }
+      const location = (params.get('location') || '').trim();
+      if (location.length > 160 || location.includes('\0')) fail(400,'库位最多 160 字。');
       const result = await enqueueWarehouseAiJob({
         userId:user.id, teamId:(params.get('teamId') || '').trim(), mode:params.get('mode') || 'auto',
         filename:params.get('filename') || '', jpeg,
+        autoReceive:params.get('autoReceive') !== '0', location,
       });
       return json(res,result,202);
     }

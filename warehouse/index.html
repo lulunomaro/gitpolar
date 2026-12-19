@@ -62,15 +62,23 @@
     <div class="dialog-head"><h2 id="ai-entry-title">AI 拍照快速识别入库</h2><button type="button" id="ai-close" aria-label="关闭"><span data-icon="x"></span></button></div>
     <div class="dialog-body ai-body">
       <div class="ai-modes" role="group" aria-label="识别场景"><button type="button" data-ai-mode="auto" aria-pressed="true">自动识别（碳板 + 快递盒）</button><button type="button" data-ai-mode="carbon" aria-pressed="false">桌面多块碳板（CAD外形比对）</button><button type="button" data-ai-mode="express" aria-pressed="false">快递盒 / 标准件面单</button></div>
-      <p class="muted" id="ai-hint">拍照上传后自动进入后台队列识别，关闭窗口或刷新页面都不会中断，可放心连续拍多张。</p>
+      <p class="muted" id="ai-hint">拍照上传后自动进入后台识别；开启自动入库时，高置信度无歧义的物料识别完会自动进入「已入库」，有歧义/数量不符的会留在「待确认」等你复核。</p>
+      <div class="ai-auto-bar">
+        <label><input type="checkbox" id="ai-auto-receive" checked> 高置信度项识别完自动直接入库</label>
+        <input id="ai-default-location" maxlength="160" placeholder="默认库位（选填，拍前可先填）">
+      </div>
       <div id="ai-drop" class="ai-drop"><strong>拖入照片或粘贴截图</strong><span>支持手机拍照、选择照片、Ctrl+V 粘贴</span></div>
       <div class="photo-actions"><button type="button" id="ai-take">手机拍照</button><button type="button" id="ai-select">选择多张照片</button><input type="file" id="ai-camera-file" accept="image/*" capture="environment" hidden><input type="file" id="ai-upload-file" accept="image/*" multiple hidden></div>
       <div id="ai-progress" class="ai-progress" role="status" hidden></div>
       <p id="ai-error" role="alert" hidden></p>
-      <div class="ai-queue-head"><strong id="ai-queue-summary">共 0 张</strong><button type="button" id="ai-next" hidden>下一张待确认</button></div>
+      <div class="ai-queue-head"><strong id="ai-queue-summary">共 0 张</strong><div><button type="button" id="ai-auto-receive-all" class="primary" hidden>一键入库高置信度</button><button type="button" id="ai-next" hidden>下一张待确认</button></div></div>
       <div id="ai-thumbs" class="ai-thumbs" aria-label="后台识别照片队列"></div>
       <section id="ai-detail" class="ai-detail" aria-live="polite"><p class="muted">上传照片后，识别结果会按顺序出现在这里。</p></section>
     </div>
+  </dialog>
+  <dialog id="ai-lightbox" class="ai-lightbox" aria-label="查看大图">
+    <div class="ai-lightbox-bar"><button type="button" id="ai-lightbox-zoom">放大 / 还原</button><button type="button" id="ai-lightbox-close" aria-label="关闭">关闭</button></div>
+    <div class="ai-lightbox-stage"><img id="ai-lightbox-img" alt="高清预览"></div>
   </dialog>
 </body>
 </html>

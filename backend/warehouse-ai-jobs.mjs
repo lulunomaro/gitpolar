@@ -18,7 +18,7 @@ const submittingIds = new Set();
 let stopped = false;
 let timer = null;
 let running = 0;
-let context = { getPending: async () => [], batchReceive: null };
+let context = { getPending: async () => [], batchReceive: null, autoReceiveJob: null };
 
 function envNumber(name, fallback, min, max) {
   const value = Number(process.env[name]);
@@ -45,11 +45,16 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS warehouse_ai_jobs_user ON warehouse_ai_jobs(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS warehouse_ai_jobs_queue ON warehouse_ai_jobs(state, retry_at, created_at);
 `);
+const jobColumns = new Set(db.prepare('PRAGMA table_info(warehouse_ai_jobs)').all().map(column => column.name));
+if (!jobColumns.has('auto_receive')) db.exec('ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_receive INTEGER NOT NULL DEFAULT 1');
+if (!jobColumns.has('auto_received_count')) db.exec('ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_received_count INTEGER NOT NULL DEFAULT 0');
+if (!jobColumns.has('auto_note')) db.exec("ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_note TEXT NOT NULL DEFAULT ''");
 
 const publicJob = row => ({
   id:row.id, userId:row.user_id, teamId:row.team_id, mode:row.mode, filename:row.filename,
   state:row.state, attempts:row.attempts, retryAt:row.retry_at, error:row.error,
   submittedCount:row.submitted_count, location:row.location, createdAt:row.created_at, updatedAt:row.updated_at,
+  autoReceive:Boolean(row.auto_receive), autoReceivedCount:row.auto_received_count || 0, autoNote:row.auto_note || '',
   ...(row.result_json ? {result:parseResult(row.result_json)} : {}),
 });
 function parseResult(value) { try { return JSON.parse(value); } catch { return null; } }
@@ -136,6 +141,45 @@ function requeueOrFail(job,error) {
   }
 }
 
+async function tryAutoReceive(job, result, jpeg) {
+  if (!context.autoReceiveJob) return;
+  if (submittingIds.has(job.id)) return;
+  const matches = Array.isArray(result?.matches) ? result.matches : [];
+  const autoIds = [...new Set(matches.filter(item => item?.autoSelect && idPattern.test(item.itemId || '')).map(item => item.itemId))];
+  if (!autoIds.length) {
+    const note = matches.length ? '存在置信度不足或需核对数量/订单/厚度的项，请人工确认' : '未匹配到待入库物料，请手动补选或重拍';
+    db.prepare("UPDATE warehouse_ai_jobs SET auto_note=?,updated_at=? WHERE id=? AND state='ready'").run(note,Date.now(),job.id);
+    return;
+  }
+  submittingIds.add(job.id);
+  try {
+    const batch = await context.autoReceiveJob(job.user_id, autoIds, job.location || '', jpeg);
+    const receivedIds = new Set((batch.received || []).map(item => item.itemId));
+    const receivedCount = receivedIds.size;
+    if (!receivedCount) {
+      const note = '高置信度项均已入库或状态变化，请刷新核对';
+      db.prepare("UPDATE warehouse_ai_jobs SET auto_note=?,updated_at=? WHERE id=? AND state='ready'").run(note,Date.now(),job.id);
+      return;
+    }
+    const remaining = matches.filter(item => !receivedIds.has(item.itemId));
+    if (!remaining.length) {
+      const note = `AI 已自动入库 ${receivedCount} 项`;
+      db.prepare("UPDATE warehouse_ai_jobs SET state='submitted',submitted_count=submitted_count+?,auto_received_count=auto_received_count+?,auto_note=?,updated_at=? WHERE id=? AND state='ready'")
+        .run(receivedCount,receivedCount,note,Date.now(),job.id);
+      await rm(join(photoDirectory,job.id+'.jpg'),{force:true});
+    } else {
+      const note = `AI 已自动入库 ${receivedCount} 项，剩余 ${remaining.length} 项需人工确认`;
+      db.prepare("UPDATE warehouse_ai_jobs SET submitted_count=submitted_count+?,auto_received_count=auto_received_count+?,auto_note=?,updated_at=? WHERE id=? AND state='ready'")
+        .run(receivedCount,receivedCount,note,Date.now(),job.id);
+    }
+  } catch (error) {
+    const note = `自动入库未完成：${String(error?.message || '请手动确认').slice(0,120)}`;
+    db.prepare("UPDATE warehouse_ai_jobs SET auto_note=?,updated_at=? WHERE id=? AND state='ready'").run(note,Date.now(),job.id);
+  } finally {
+    submittingIds.delete(job.id);
+  }
+}
+
 async function processJob(job) {
   const controller = new AbortController();
   inFlight.set(job.id,controller);
@@ -144,8 +188,9 @@ async function processJob(job) {
     const pending = await context.getPending(job.user_id,job.team_id);
     const result = await runWarehouseAiRecognition({jpeg,pending,mode:job.mode,signal:controller.signal});
     if (!isProcessing(job.id)) return;
-    db.prepare("UPDATE warehouse_ai_jobs SET state='ready',error='',retry_at=0,result_json=?,updated_at=? WHERE id=? AND state='processing'")
+    db.prepare("UPDATE warehouse_ai_jobs SET state='ready',error='',retry_at=0,auto_note='',result_json=?,updated_at=? WHERE id=? AND state='processing'")
       .run(JSON.stringify(result),Date.now(),job.id);
+    if (job.auto_receive) await tryAutoReceive(job, result, jpeg);
   } catch (error) {
     requeueOrFail(job,error);
   } finally {
@@ -183,7 +228,7 @@ export function stopWarehouseAiJobs() {
   inFlight.clear();
 }
 
-export async function enqueueWarehouseAiJob({userId,teamId='',mode='auto',filename='',jpeg}) {
+export async function enqueueWarehouseAiJob({userId,teamId='',mode='auto',filename='',jpeg,autoReceive=true,location=''}) {
   const info = warehouseAiInfo();
   if (!info.enabled) fail(503,'仓库 AI 尚未配置。');
   const unfinished = db.prepare("SELECT COUNT(*) AS n FROM warehouse_ai_jobs WHERE user_id=? AND state IN ('queued','processing')").get(userId).n;
@@ -193,14 +238,33 @@ export async function enqueueWarehouseAiJob({userId,teamId='',mode='auto',filena
   await mkdir(photoDirectory,{recursive:true});
   await writeFile(join(photoDirectory,id+'.jpg'),jpeg,{flag:'wx',mode:0o600});
   try {
-    db.prepare(`INSERT INTO warehouse_ai_jobs(id,user_id,team_id,mode,filename,state,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?)`).run(id,userId,String(teamId).slice(0,120),['auto','carbon','express'].includes(mode) ? mode : 'auto',String(filename).replace(/[\0\r\n]/g,' ').slice(0,180),'queued',at,at);
+    db.prepare(`INSERT INTO warehouse_ai_jobs(id,user_id,team_id,mode,filename,state,auto_receive,location,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id,userId,String(teamId).slice(0,120),['auto','carbon','express'].includes(mode) ? mode : 'auto',String(filename).replace(/[\0\r\n]/g,' ').slice(0,180),'queued',autoReceive ? 1 : 0,String(location || '').trim().replace(/\0/g,'').slice(0,160),at,at);
   } catch (error) {
     await rm(join(photoDirectory,id+'.jpg'),{force:true});
     throw error;
   }
   wakeWorker();
   return resultWithCounts(userId,{job:publicJob(db.prepare('SELECT * FROM warehouse_ai_jobs WHERE id=?').get(id))});
+}
+
+export async function autoReceiveReadyJobs(userId) {
+  const rows = db.prepare("SELECT * FROM warehouse_ai_jobs WHERE user_id=? AND state='ready' ORDER BY created_at,rowid").all(userId);
+  let receivedTotal = 0, submittedJobs = 0;
+  for (const row of rows) {
+    const result = parseResult(row.result_json);
+    if (!result?.matches?.some(item => item?.autoSelect)) continue;
+    let jpeg;
+    try { jpeg = await readFile(join(photoDirectory,row.id+'.jpg')); } catch { continue; }
+    const before = row.auto_received_count || 0;
+    await tryAutoReceive(row, result, jpeg);
+    const after = db.prepare('SELECT state,auto_received_count FROM warehouse_ai_jobs WHERE id=?').get(row.id);
+    if (after) {
+      receivedTotal += Math.max(0,(after.auto_received_count || 0) - before);
+      if (after.state === 'submitted') submittedJobs++;
+    }
+  }
+  return resultWithCounts(userId,{receivedTotal,submittedJobs});
 }
 
 export function listWarehouseAiJobs(userId) {

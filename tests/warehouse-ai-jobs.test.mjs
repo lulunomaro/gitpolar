@@ -49,3 +49,59 @@ test('rapid multi-photo enqueue returns 202 and drains persistently in the worke
   assert.equal(data.jobs.filter(job => ids.includes(job.id) && job.state === 'ready').length,10);
   assert.equal(data.counts.queued + data.counts.processing,0);
 });
+
+test('autoReceive=1 automatically commits unambiguous pack-multiplied matches to submitted', {skip:!pillow}, async t => {
+  const dir = await mkdtemp(join(tmpdir(),'gitpolar-warehouse-ai-auto-'));
+  const key = randomUUID();
+  let reqId = '';
+  let itemId = '';
+  const mock = createServer((req,res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const meta = JSON.parse(parsed.messages[1].content[0].text);
+      itemId = meta.catalog[0]?.itemId || itemId;
+      res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({
+        sceneType:'express_label',summary:'自动入库测试',extracted:{},
+        matches:[{itemId,confidence:0.95,observedCount:15,reason:'M10×50 共 15 个'}],
+      })}}]}));
+    });
+  });
+  mock.listen(0,'127.0.0.1'); await once(mock,'listening');
+  const child = fork(new URL('./warehouse-ai-fixture.mjs',import.meta.url),[],{execArgv:[],silent:true,windowsHide:true,env:{
+    ...process.env,DATA_DIR:dir,BULK_DATA_DIR:dir,WAREHOUSE_AI_API_KEY:key,OPENCODE_API_KEY:'',
+    WAREHOUSE_AI_BASE_URL:'http://127.0.0.1:'+mock.address().port,WAREHOUSE_AI_WORKER_CONCURRENCY:'2',
+  }});
+  child.stdout.resume(); child.stderr.resume();
+  const exited = once(child,'exit');
+  t.after(async () => { if (child.connected) child.send('stop'); await exited; mock.closeAllConnections(); mock.close(); await rm(dir,{recursive:true,force:true}); });
+  const origin = await Promise.race([once(child,'message').then(([url]) => url),exited.then(() => { throw new Error('fixture exited'); })]);
+  const setup = await fetch(origin+'/api/setup',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({username:'keeper',name:'库管',password:randomUUID()})});
+  assert.equal(setup.status,201);
+  const setupJson = await setup.json();
+  const userId = setupJson.user.id;
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const headers = {Origin:origin,Cookie:cookie};
+  itemId = 'bolt-pack';
+  const ready = once(child,'message');
+  child.send({seed:{userId,items:[{id:itemId,ordinal:1,kind:'standard',name:'内六角螺丝',spec:'M10*50[5个]',unit:'包',quantity:3,category:'紧固件'}]}});
+  assert.ok((await ready)[0].seeded);
+  const enq = await fetch(origin+'/api/warehouse/ai-jobs?mode=express&autoReceive=1&location=A-03',{method:'POST',headers:{...headers,'Content-Type':'image/png'},body:samplePhoto});
+  assert.equal(enq.status,202);
+  const jobId = (await enq.json()).job.id;
+  const deadline = Date.now()+20000;
+  let data;
+  do {
+    await new Promise(resolve => setTimeout(resolve,100));
+    data = await (await fetch(origin+'/api/warehouse/ai-jobs',{headers})).json();
+  } while (Date.now() < deadline && data.jobs.find(j => j.id === jobId)?.state !== 'submitted');
+  const job = data.jobs.find(j => j.id === jobId);
+  assert.equal(job.state,'submitted');
+  assert.equal(job.autoReceivedCount,1);
+  assert.equal(job.location,'A-03');
+  const wh = await (await fetch(origin+'/api/warehouse',{headers})).json();
+  assert.equal(wh.received.length,1);
+  assert.equal(wh.received[0].location,'A-03');
+  assert.equal(wh.pending.length,0);
+});

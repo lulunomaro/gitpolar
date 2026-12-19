@@ -105,7 +105,12 @@ async function callModel(photo, {pages, refs}, config, mode, pending, signal) {
     {type:'text', text:JSON.stringify({mode, catalog})},
     image(photo.toString('base64')), ...pages.map(image),
   ];
-  const timeout = AbortSignal.timeout(90000);
+  const timeout = AbortSignal.timeout(180000);
+  const maxTokens = envNumber('WAREHOUSE_AI_MAX_TOKENS',8192,1024,32768);
+  const reasoningEffort = String(process.env.WAREHOUSE_AI_REASONING_EFFORT || 'max').trim();
+  const bodyPayload = {model:config.model, temperature:0.1, max_tokens:maxTokens,
+    messages:[{role:'system',content:prompt},{role:'user',content}]};
+  if (reasoningEffort && reasoningEffort !== 'none') bodyPayload.reasoning_effort = reasoningEffort;
   const response = await fetch(config.baseUrl+'/chat/completions', {
     method:'POST', redirect:'error', signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
     headers:{
@@ -113,8 +118,7 @@ async function callModel(photo, {pages, refs}, config, mode, pending, signal) {
       'x-opencode-session':'ses_gitpolar_'+randomBytes(10).toString('hex'),
       'x-opencode-request':'req_'+randomBytes(10).toString('hex'),
     },
-    body:JSON.stringify({model:config.model, temperature:0.1, max_tokens:3072,
-      messages:[{role:'system',content:prompt},{role:'user',content}]}),
+    body:JSON.stringify(bodyPayload),
   });
   if (!response.ok) {
     const status = response.status;
@@ -211,7 +215,9 @@ function fuseMatches(raw, pending, refs, extracted, sceneType) {
     if (ref?.itemIds.length > 1) warnings.push('同款多单，请核对订单');
     if (footprints.get(footprint(row)) > 1) warnings.push('长宽相同，请核对厚度及订单');
     if (!plateScene && sorted.length === 1 && !match.observedCount) match.observedCount = extracted.estimatedCount;
-    if (match.observedCount && match.observedCount !== row.quantity) warnings.push('数量有差异，确认后按整项入库');
+    const packMatch = String(`${row.spec || ''} ${row.name || ''}`).match(/[\[(（【]\s*(\d{1,6})\s*(?:个|只|颗|件|粒|套|支|根|片|枚|条|组|pcs)\s*[\])）】]/i);
+    const expectedTotal = packMatch ? row.quantity * Number(packMatch[1]) : row.quantity;
+    if (match.observedCount && match.observedCount !== row.quantity && match.observedCount !== expectedTotal) warnings.push('数量有差异，确认后按整项入库');
     if (plateScene && !match.observedCount) warnings.push('请核对实物数量');
     return {...match, matchedRef:ref?.ref || '', autoSelect:match.confidence >= .8 && !warnings.length,
       reason:clean([...warnings,match.reason || '视觉匹配'].join(' · ')),
