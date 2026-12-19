@@ -2893,6 +2893,43 @@ body[data-ui-page='exams'].exam-focus-mode .gp-preset-switch {
   gap: 8px;
   margin-bottom: 16px;
 }
+.gh-app-controls {
+  border: 1px solid var(--line, #d1d9e0);
+  border-radius: 6px;
+  padding: 12px;
+  margin-bottom: 16px;
+  background: var(--muted-bg, #f6f8fa);
+  display: grid;
+  gap: 8px;
+}
+.gh-app-controls-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gh-app-controls-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.gh-app-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, #59636e);
+  line-height: 1.45;
+}
+.gh-app-controls-actions {
+  display: grid;
+  gap: 6px;
+}
+.gh-app-controls-actions .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
 .gh-aa-profile-btn {
   display: inline-flex;
   align-items: center;

@@ -3,11 +3,14 @@ package cn.polarbearplan.gitpolar
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -15,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.DownloadListener
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -60,8 +64,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressLine: View
     private lateinit var topGlass: View
     private lateinit var topDivider: View
-    private lateinit var dock: FrameLayout
-    private lateinit var dockThumb: View
+    private lateinit var dock: GlassDockView
+
     private lateinit var toastBanner: TextView
     private lateinit var palette: GlassPalette
     private var panel: View? = null
@@ -73,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var lastUpdateCheck = 0L
     private var loadedWebBuild: String? = null
     private var pendingInstallApkFile: File? = null
+    private var updateMandatory = false
     private var lastBack = 0L
     private var safeInsets = SafeInsets(0, 0, 0, 0)
     private var imeVisible = false
@@ -100,10 +105,93 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> launchFileChooser(granted, true) }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            showToastBanner("已开启系统通知权限")
+            GitpolarPushService.startIfAllowed(this)
+        }
+    }
+    private val unreadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            updateDockBadge(intent?.getIntExtra(GitpolarPushService.EXTRA_UNREAD_COUNT, 0) ?: 0)
+        }
+    }
+
+    inner class AndroidBridge {
+        private fun isAllowedOrigin(): Boolean {
+            val host = Uri.parse(currentUrl()).host.orEmpty()
+            val baseHost = Uri.parse(baseUrl()).host.orEmpty()
+            return host.isNotBlank() && (host.equals(baseHost, true) || host in setOf("work.polarbearplan.cn", "10.24.4.208", "gitpolar.10-24-4-208.sslip.io"))
+        }
+
+        @JavascriptInterface
+        fun getInfo(): String {
+            if (!isAllowedOrigin()) return "{}"
+            val manager = getSystemService(android.app.NotificationManager::class.java)
+            return JSONObject().apply {
+                put("versionName", UpdateChecker.installedVersionName(this@MainActivity))
+                put("versionCode", UpdateChecker.installedVersionCode(this@MainActivity))
+                put("baseUrl", baseUrl())
+                put("bgPushEnabled", PushPrefs.isBackgroundPushEnabled(this@MainActivity))
+                put("notificationsEnabled", manager?.areNotificationsEnabled() == true)
+                put("pushConnected", GitpolarPushService.streamConnected)
+                put("pushStatus", GitpolarPushService.getDiagnosticSummary(this@MainActivity))
+                put("unreadCount", PushPrefs.getUnreadCount(this@MainActivity))
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun checkUpdate() {
+            if (isAllowedOrigin()) runOnUiThread { checkForUpdate(true) }
+        }
+
+        @JavascriptInterface
+        fun setBgPushEnabled(enabled: Boolean) {
+            if (!isAllowedOrigin()) return
+            PushPrefs.setBackgroundPushEnabled(this@MainActivity, enabled)
+            if (enabled) {
+                ensureNotificationPermissionIfNeeded(true)
+                GitpolarPushService.startIfAllowed(this@MainActivity)
+            } else {
+                GitpolarPushService.stop(this@MainActivity)
+            }
+        }
+
+        @JavascriptInterface
+        fun sendTestNotification() {
+            if (!isAllowedOrigin()) return
+            ensureNotificationPermissionIfNeeded(true)
+            GitpolarPushService.scheduleTestNotification(this@MainActivity, 3_000L)
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings() {
+            if (isAllowedOrigin()) runOnUiThread { OemKeepAliveHelper.openNotificationSettings(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun openKeepAliveSettings() {
+            if (isAllowedOrigin()) runOnUiThread { OemKeepAliveHelper.openAutoStartOrAppDetails(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun onLogout() {
+            if (!isAllowedOrigin()) return
+            PushPrefs.clearSession(this@MainActivity)
+            GitpolarPushService.stop(this@MainActivity)
+            LauncherBadgeHelper.applyLauncherBadge(this@MainActivity, 0)
+            runOnUiThread { updateDockBadge(0) }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        PushPrefs.setBaseUrl(this, baseUrl())
+        GitpolarPushService.ensureChannels(this)
+        val unreadFilter = IntentFilter(GitpolarPushService.ACTION_UNREAD_COUNT_CHANGED)
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(unreadReceiver, unreadFilter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(unreadReceiver, unreadFilter)
         palette = GlassPalette.of(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
@@ -112,25 +200,29 @@ class MainActivity : AppCompatActivity() {
 
         root = FrameLayout(this).apply { background = AuroraBackgroundDrawable(this@MainActivity) }
         setContentView(root)
-        topGlass = View(this).apply { background = LiquidGlassDrawable(this@MainActivity, 0f) }
+        topGlass = View(this).apply { background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE) }
         root.addView(topGlass, FrameLayout.LayoutParams(-1, 0))
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                settings.forceDark = if (palette.isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
+            }
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.allowFileAccess = true
             settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.userAgentString += " GitpolarAndroid/${BuildConfig.VERSION_NAME}"
+            settings.userAgentString += " GitpolarAndroid/${UpdateChecker.installedVersionName(this@MainActivity)}"
+            addJavascriptInterface(AndroidBridge(), "GitpolarAndroid")
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = route(request.url)
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { hideOffline(); updateDockSelection(url); checkWebUpdate() }
-                override fun onPageFinished(view: WebView, url: String) { CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); checkWebUpdate(); hideOffline() }
+                override fun onPageFinished(view: WebView, url: String) { CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline() }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) { if (request.isForMainFrame) showOffline() }
             }
             webChromeClient = object : WebChromeClient() {
@@ -177,7 +269,13 @@ class MainActivity : AppCompatActivity() {
         }
         ViewCompat.requestApplyInsets(root)
         showLaunchCurtain()
-        if (intent?.data?.let(UrlRouter::parseAppAuthCallback) != null) handleAuthCallbackIntent(intent) else webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl())
+        val openUrlExtra = intent?.getStringExtra(EXTRA_OPEN_URL)
+        when {
+            intent?.data?.let(UrlRouter::parseAppAuthCallback) != null -> handleAuthCallbackIntent(intent)
+            !openUrlExtra.isNullOrBlank() -> webView.loadUrl(openUrlExtra)
+            else -> webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl())
+        }
+        updateDockBadge(PushPrefs.getUnreadCount(this))
         scheduleUpdateCheck()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -208,6 +306,9 @@ class MainActivity : AppCompatActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = !palette.isDark
         controller.isAppearanceLightNavigationBars = !palette.isDark
+        window.decorView.systemUiVisibility = if (palette.isDark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+        window.statusBarColor = if (palette.isDark) Color.rgb(28, 32, 40) else Color.rgb(255, 255, 255)
+        window.navigationBarColor = if (palette.isDark) Color.rgb(28, 32, 40) else Color.rgb(255, 255, 255)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -215,9 +316,12 @@ class MainActivity : AppCompatActivity() {
         palette = GlassPalette.of(this)
         applySystemBarAppearance()
         root.background = AuroraBackgroundDrawable(this)
-        topGlass.background = LiquidGlassDrawable(this, 0f)
+        topGlass.background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE)
         topDivider.setBackgroundColor(if (palette.isDark) Color.argb(110, 200, 220, 255) else Color.argb(140, 255, 255, 255))
         dock.background = LiquidGlassDrawable(this, 999f)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            webView.settings.forceDark = if (palette.isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
+        }
         applyGlassTextToTree(root)
     }
 
@@ -228,6 +332,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Float) = (value * resources.displayMetrics.density).toInt()
     private fun currentUrl() = webView.url ?: defaultUrl
+    internal fun currentBaseUrl() = baseUrl()
     private fun baseUrl() = prefs.getString("baseUrl", "https://work.polarbearplan.cn") ?: "https://work.polarbearplan.cn"
     private fun homeUrl() = baseUrl() + "/login/?returnTo=%2F%23%2Fworkbench"
     private fun destinationUrl(destination: DockDestination) = when (destination) {
@@ -260,6 +365,11 @@ class MainActivity : AppCompatActivity() {
     private fun clearPendingAuth() { prefs.edit().remove(pendingVerifierKey).remove(pendingOriginKey).remove(pendingExpiresKey).commit() }
     private fun authErrorMessage(error: String?) = when (error) { "not-allowed" -> "该飞书账号尚未获准加入工作区"; "identity-conflict" -> "该飞书身份已绑定其他账号"; "cancelled" -> "已取消飞书授权"; else -> "飞书登录未完成，请重试" }
     private fun handleAuthCallbackIntent(callbackIntent: Intent?) {
+        val openUrlExtra = callbackIntent?.getStringExtra(EXTRA_OPEN_URL)
+        if (!openUrlExtra.isNullOrBlank()) {
+            webView.loadUrl(openUrlExtra)
+            return
+        }
         val callback = callbackIntent?.data?.let(UrlRouter::parseAppAuthCallback) ?: return
         if (!callback.ticket.isNullOrBlank()) {
             val verifier = prefs.getString(pendingVerifierKey, null); val origin = prefs.getString(pendingOriginKey, null); val expires = prefs.getLong(pendingExpiresKey, 0L); clearPendingAuth()
@@ -282,42 +392,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addDock() {
-        dock = FrameLayout(this).apply { background = LiquidGlassDrawable(this@MainActivity, 999f); elevation = dp(14f).toFloat(); clipChildren = false }
-        root.addView(dock, FrameLayout.LayoutParams(-1, dp(62f), Gravity.BOTTOM))
-        dockThumb = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.argb(130, 130, 183, 255), Color.argb(118, 188, 135, 255))).apply { cornerRadius = dp(999f).toFloat() } }
-        dock.addView(dockThumb, FrameLayout.LayoutParams(0, dp(48f)).apply { topMargin = dp(7f) })
-        val destinations = listOf(DockDestination.WORKBENCH to R.drawable.ic_nav_home, DockDestination.PROCUREMENT to R.drawable.ic_nav_box, DockDestination.WAREHOUSE to R.drawable.ic_nav_camera, DockDestination.MORE to R.drawable.ic_nav_grid)
-        destinations.forEach { pair ->
-            val button = ImageView(this).apply {
-                setImageResource(pair.second); setColorFilter(palette.primaryText); isClickable = true
-                contentDescription = when (pair.first) { DockDestination.WORKBENCH -> "工作台"; DockDestination.PROCUREMENT -> "采购"; DockDestination.WAREHOUSE -> "AI 入库"; DockDestination.MORE -> "更多与控制中心" }
-                setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); if (pair.first == DockDestination.MORE) togglePanel() else { webView.loadUrl(destinationUrl(pair.first)); updateDockSelection(pair.first) } }
-                MacMotion.press(this)
-            }
-            dock.addView(button, FrameLayout.LayoutParams(0, -1)); button.post { resizeDockChildren() }
-        }
-        dock.post { resizeDockChildren() }
+        dock = GlassDockView(this, palette, { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) }, { togglePanel() })
+        root.addView(dock, FrameLayout.LayoutParams(-1, dp(62f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
             if (imeVisible) return@setOnScrollChangeListener
-            if (scrollY > oldScrollY + dp(4f)) dock.animate().scaleX(.94f).scaleY(.94f).alpha(.82f).setDuration(180).start()
-            else if (scrollY < oldScrollY || scrollY <= dp(4f)) dock.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).start()
+            if (scrollY > oldScrollY + dp(4f)) dock.animate().translationY(dp(5f).toFloat()).alpha(.88f).setDuration(180).start()
+            else if (scrollY < oldScrollY || scrollY <= dp(4f)) dock.animate().translationY(0f).alpha(1f).setDuration(220).start()
         }
     }
-    private fun resizeDockChildren() {
-        if (dock.width <= 0) return
-        val cell = dock.width / 4
-        dockThumb.layoutParams = (dockThumb.layoutParams as FrameLayout.LayoutParams).apply { width = cell }
-        for (index in 1 until dock.childCount) dock.getChildAt(index).layoutParams = (dock.getChildAt(index).layoutParams as FrameLayout.LayoutParams).apply { width = cell; leftMargin = (index - 1) * cell }
-        moveDockThumb(dockDestination, false)
-    }
+    private fun resizeDockChildren() { dock.select(dockDestination, false) }
     private fun updateDockSelection(url: String) { updateDockSelection(DockDestination.fromUrl(url)) }
-    private fun updateDockSelection(destination: DockDestination) { dockDestination = destination; moveDockThumb(destination, true) }
-    private fun moveDockThumb(destination: DockDestination, animated: Boolean) {
-        if (!::dockThumb.isInitialized || dock.width <= 0) return
-        val index = when (destination) { DockDestination.WORKBENCH -> 0; DockDestination.PROCUREMENT -> 1; DockDestination.WAREHOUSE -> 2; DockDestination.MORE -> 3 }
-        val target = (dock.width / 4f) * index
-        if (!animated) dockThumb.translationX = target else SpringAnimation(dockThumb, DynamicAnimation.TRANSLATION_X).apply { spring = SpringForce(target).apply { stiffness = 650f; dampingRatio = .76f } }.start()
-    }
+    private fun updateDockSelection(destination: DockDestination) { dockDestination = destination; if (::dock.isInitialized) dock.select(destination, true) }
+    private fun updateDockBadge(unread: Int) { if (::dock.isInitialized) dock.setUnreadCount(unread) }
 
     private fun addToastBanner() {
         toastBanner = TextView(this).apply { gravity = Gravity.CENTER; textSize = 13f; setPadding(dp(18f), dp(10f), dp(18f), dp(10f)); applyGlassText(palette); GlassSurface.apply(this, 999f); alpha = 0f; visibility = View.INVISIBLE }
@@ -332,60 +418,40 @@ class MainActivity : AppCompatActivity() {
     private fun openPanel() {
         if (panel != null) return
         GlassSurface.blur(webView, true)
+        dock.animate().alpha(0f).setDuration(160).withEndAction { dock.visibility = View.INVISIBLE }.start()
         val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { closePanel() } }
-        root.addView(scrim, 0, FrameLayout.LayoutParams(-1, -1))
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18f), dp(18f), dp(18f), dp(18f)); GlassSurface.apply(this, 28f) }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(ImageView(this).apply { setImageResource(R.drawable.ic_gitpolar); layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f)) })
-        header.addView(TextView(this).apply { text = "Gitpolar\nv${BuildConfig.VERSION_NAME}"; textSize = 17f; applyGlassText(palette); setPadding(dp(12f), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-        header.addView(TextView(this).apply { text = if (baseUrl().startsWith("https://")) "● 外网在线" else "● 内网在线"; textSize = 12f; setTextColor(if (baseUrl().startsWith("https://")) Color.rgb(45, 184, 126) else Color.rgb(64, 133, 235)); gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(dp(72f), dp(36f)) })
-        header.addView(iconButton(R.drawable.ic_nav_close, "关闭") { closePanel() }.apply { layoutParams = LinearLayout.LayoutParams(dp(44f), dp(44f)) })
-        content.addView(header)
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(12f), 0, dp(8f)) }
-        val tiles = listOf(
-            Triple(R.drawable.ic_nav_home, "工作台首页", "进入主工作台") to { webView.loadUrl(destinationUrl(DockDestination.WORKBENCH)) },
-            Triple(R.drawable.ic_nav_camera, "AI 拍照入库", "打开智能入库") to { webView.loadUrl(destinationUrl(DockDestination.WAREHOUSE)) },
-            Triple(R.drawable.ic_nav_box, "采购工作台", "查看采购流程") to { webView.loadUrl(destinationUrl(DockDestination.PROCUREMENT)) },
-            Triple(R.drawable.ic_nav_docs, "协作文档", "打开文档空间") to { webView.loadUrl(baseUrl() + "/collab-docs/") }
-        )
-        tiles.chunked(2).forEach { rowItems -> val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rowItems.forEach { item -> row.addView(quickTile(item.first.first, item.first.second, item.first.third, item.second), LinearLayout.LayoutParams(0, dp(86f), 1f).apply { setMargins(dp(4f), dp(4f), dp(4f), dp(4f)) }) }; grid.addView(row) }
-        content.addView(grid)
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(Triple(R.drawable.ic_nav_back, "后退") { webView.goBack() }, Triple(R.drawable.ic_nav_forward, "前进") { webView.goForward() }, Triple(R.drawable.ic_nav_globe, "切换出口") { switchBaseUrl() }, Triple(R.drawable.ic_nav_trash, "清理缓存") { webView.clearCache(true); showToastBanner("缓存已清理") }).forEach { item -> actions.addView(iconTextPill(item.first, item.second) { item.third(); closePanel() }, LinearLayout.LayoutParams(0, dp(48f), 1f).apply { setMargins(dp(3f), 0, dp(3f), 0) }) }
-        content.addView(actions)
-        val segment = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(4f), dp(12f), dp(4f), dp(10f)); GlassSurface.apply(this, 999f) }
-        val publicButton = TextView(this).apply { text = "外网  work.polarbearplan.cn"; gravity = Gravity.CENTER; textSize = 11f; applyGlassText(palette) }
-        val lanButton = TextView(this).apply { text = "内网  10.24.4.208"; gravity = Gravity.CENTER; textSize = 11f; applyGlassText(palette) }
-        segment.addView(publicButton, LinearLayout.LayoutParams(0, dp(38f), 1f)); segment.addView(lanButton, LinearLayout.LayoutParams(0, dp(38f), 1f))
-        publicButton.setOnClickListener { if (!baseUrl().startsWith("https://")) switchBaseUrl(); closePanel() }; lanButton.setOnClickListener { if (baseUrl().startsWith("https://")) switchBaseUrl(); closePanel() }; content.addView(segment)
-        val updateButton = TextView(this).apply { text = "检查应用更新"; gravity = Gravity.CENTER; textSize = 15f; setTextColor(Color.WHITE); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(58, 104, 242), Color.rgb(138, 86, 239))).apply { cornerRadius = dp(999f).toFloat() }; setPadding(0, dp(14f), 0, dp(14f)); setOnClickListener { closePanel(); checkForUpdate(true) }; MacMotion.press(this) }
-        content.addView(updateButton)
-        content.tag = scrim
-        content.setOnTouchListener(object : View.OnTouchListener {
-            var downY = 0f
-            var startTranslation = 0f
-            override fun onTouch(view: View, event: MotionEvent): Boolean = when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downY = event.rawY; startTranslation = view.translationY; true }
-                MotionEvent.ACTION_MOVE -> { view.translationY = (startTranslation + event.rawY - downY).coerceAtLeast(0f) * .72f; true }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (view.translationY > dp(82f)) closePanel() else SpringAnimation(view, DynamicAnimation.TRANSLATION_Y).apply { spring = SpringForce(0f).apply { stiffness = 650f; dampingRatio = .78f } }.start(); true }
-                else -> true
-            }
-        })
-        panel = content
-        root.addView(content, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .92f).toInt(), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(16f) })
-        MacMotion.springShowPanel(content)
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        val sheet = ControlCenterSheet(
+            this, palette, { closePanel() },
+            { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) },
+            { if (webView.canGoBack()) webView.goBack() },
+            { if (webView.canGoForward()) webView.goForward() },
+            { webView.reload() },
+            { webView.clearCache(true); showToastBanner("缓存已清理") },
+            { switchBaseUrl() },
+            { webView.loadUrl(baseUrl() + "/#/profile") },
+            {
+                val next = !PushPrefs.isBackgroundPushEnabled(this)
+                PushPrefs.setBackgroundPushEnabled(this, next)
+                if (next) {
+                    ensureNotificationPermissionIfNeeded(true)
+                    GitpolarPushService.startIfAllowed(this)
+                } else {
+                    GitpolarPushService.stop(this)
+                }
+                showToastBanner(if (next) "已开启后台实时通知" else "已关闭后台实时通知")
+                closePanel()
+            },
+            { closePanel(); OemKeepAliveHelper.openNotificationSettings(this) },
+            { checkForUpdate(true) }
+        ).view
+        sheet.tag = scrim
+        panel = sheet
+        val width = min(dp(420f), (root.width - dp(28f)).coerceAtLeast(dp(280f)))
+        root.addView(sheet, FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(12f) })
+        MacMotion.springShowPanel(sheet)
     }
-
-    private fun quickTile(icon: Int, title: String, subtitle: String, action: () -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10f), dp(8f), dp(8f), dp(8f)); GlassSurface.apply(this, 18f)
-        addView(ImageView(context).apply { setImageResource(icon); setColorFilter(palette.primaryText); layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f)) })
-        addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8f), 0, 0, 0); addView(TextView(context).apply { text = title; textSize = 12f; applyGlassText(palette) }); addView(TextView(context).apply { text = subtitle; textSize = 10f; applyGlassText(palette, true) }) }, LinearLayout.LayoutParams(0, -2, 1f))
-        setOnClickListener { action(); closePanel() }; MacMotion.press(this)
-    }
-    private fun iconButton(icon: Int, description: String, action: () -> Unit) = ImageView(this).apply { setImageResource(icon); setColorFilter(palette.primaryText); contentDescription = description; scaleType = ImageView.ScaleType.CENTER; GlassSurface.apply(this, 999f); setOnClickListener { action() }; MacMotion.press(this) }
-    private fun iconTextPill(icon: Int, label: String, action: () -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; GlassSurface.apply(this, 999f); addView(ImageView(context).apply { setImageResource(icon); setColorFilter(palette.primaryText); layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f)) }); addView(TextView(context).apply { text = label; textSize = 9f; applyGlassText(palette, true) }); setOnClickListener { action() }; MacMotion.press(this) }
-    private fun closePanel() { val current = panel ?: return; val scrim = current.tag as? View; MacMotion.springHidePanel(current) { root.removeView(current); scrim?.let(root::removeView); panel = null; GlassSurface.blur(webView, false) } }
-
+    private fun closePanel() { val current = panel ?: return; val scrim = current.tag as? View; MacMotion.springHidePanel(current) { root.removeView(current); scrim?.let(root::removeView); panel = null; GlassSurface.blur(webView, false); dock.visibility = View.VISIBLE; dock.animate().alpha(1f).setDuration(180).start() } }
     private fun showLaunchCurtain() {
         val curtain = FrameLayout(this).apply { setBackgroundColor(if (palette.isDark) Color.argb(160, 9, 15, 29) else Color.argb(150, 235, 244, 255)) }
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(34f), dp(28f), dp(34f), dp(28f)); GlassSurface.apply(this, 30f); addView(ImageView(context).apply { setImageResource(R.drawable.ic_gitpolar); layoutParams = LinearLayout.LayoutParams(dp(58f), dp(58f)) }); addView(TextView(context).apply { text = "Gitpolar"; gravity = Gravity.CENTER; textSize = 25f; applyGlassText(palette); setPadding(0, dp(10f), 0, 0) }) }
@@ -393,44 +459,120 @@ class MainActivity : AppCompatActivity() {
         card.postDelayed({ card.animate().scaleX(1.05f).scaleY(1.05f).alpha(0f).setDuration(420).withEndAction { root.removeView(curtain) }.start(); curtain.animate().alpha(0f).setDuration(420).start() }, 650)
     }
     private fun scheduleUpdateCheck() { scope.launch { delay(1500); checkForUpdate(false) } }
-    private fun injectGlassCssIfAllowed(url: String) { if (Uri.parse(url).host.orEmpty() != Uri.parse(baseUrl()).host) return; webView.evaluateJavascript("(function(){var b=document.body;if(!b)return;b.style.setProperty('padding-bottom','88px','important');b.style.setProperty('scroll-behavior','smooth');b.style.setProperty('overscroll-behavior-y','contain');})();", null) }
+    private fun injectGlassCssIfAllowed(url: String) {
+        if (Uri.parse(url).host.orEmpty() != Uri.parse(baseUrl()).host) return
+        val theme = if (palette.isDark) "dark" else "light"
+        webView.evaluateJavascript("(function(){var h=document.documentElement;if(!h)return;h.dataset.theme='$theme';try{localStorage.setItem('theme','$theme')}catch(e){}var b=document.body;if(!b)return;b.style.setProperty('padding-bottom','88px','important');b.style.setProperty('scroll-behavior','smooth');b.style.setProperty('overscroll-behavior-y','contain');})();", null)
+    }
+
+    private fun syncAuthAndPushState(url: String) {
+        val host = Uri.parse(url).host.orEmpty()
+        val baseHost = Uri.parse(baseUrl()).host.orEmpty()
+        if (!host.equals(baseHost, true)) return
+        val cookie = CookieManager.getInstance().getCookie(baseUrl()).orEmpty()
+        if (cookie.isBlank()) {
+            PushPrefs.clearSession(this)
+            GitpolarPushService.stop(this)
+            updateDockBadge(0)
+            return
+        }
+        PushPrefs.setBaseUrl(this, baseUrl())
+        PushPrefs.setCookieHeader(this, cookie)
+        scope.launch(Dispatchers.IO) {
+            val conn = runCatching {
+                (URL(baseUrl().trimEnd('/') + "/api/notifications/summary").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    setRequestProperty("Cookie", cookie)
+                }
+            }.getOrNull() ?: return@launch
+            try {
+                when (val code = conn.responseCode) {
+                    401, 403 -> {
+                        PushPrefs.clearSession(this@MainActivity)
+                        GitpolarPushService.stop(this@MainActivity)
+                        withContext(Dispatchers.Main) { updateDockBadge(0) }
+                    }
+                    in 200..299 -> {
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val total = runCatching { JSONObject(body).optInt("totalUnread", 0) }.getOrDefault(0)
+                        PushPrefs.setLoggedIn(this@MainActivity, true)
+                        PushPrefs.setUnreadCount(this@MainActivity, total)
+                        withContext(Dispatchers.Main) {
+                            updateDockBadge(total)
+                            ensureNotificationPermissionIfNeeded(false)
+                            if (PushPrefs.isBackgroundPushEnabled(this@MainActivity)) GitpolarPushService.startIfAllowed(this@MainActivity)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun ensureNotificationPermissionIfNeeded(forcePrompt: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (!forcePrompt && PushPrefs.hasAskedNotificationPermission(this)) return
+        PushPrefs.markNotificationPermissionAsked(this)
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     private fun checkWebUpdate() { scope.launch(Dispatchers.IO) { val connection = runCatching { (URL(baseUrl().trimEnd('/') + "/api/runtime").openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 5000 } }.getOrNull() ?: return@launch; val remote = try { JSONObject(connection.inputStream.bufferedReader().use { it.readText() }) } catch (_: Exception) { null } finally { connection.disconnect() }; remote ?: return@launch; val build = remote.optString("build"); val changed = loadedWebBuild != null && build.isNotBlank() && build != loadedWebBuild || remote.optBoolean("updateAvailable"); if (loadedWebBuild == null) loadedWebBuild = build; if (changed) withContext(Dispatchers.Main) { showWebUpdateBanner() } } }
     private fun showWebUpdateBanner() { if (updateBanner != null) return; val banner = TextView(this).apply { text = "工作台已上线新版本 · 点此刷新"; gravity = Gravity.CENTER; textSize = 13f; applyGlassText(palette); GlassSurface.apply(this, 999f); setPadding(dp(18f), dp(10f), dp(18f), dp(10f)); setOnClickListener { webView.clearCache(true); loadedWebBuild = null; webView.reload(); hideWebUpdateBanner() } }; updateBanner = banner; root.addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = safeInsets.top + dp(62f) }) }
     private fun hideWebUpdateBanner() { updateBanner?.let { root.removeView(it); updateBanner = null } }
     private fun checkForUpdate(force: Boolean) { lastUpdateCheck = System.currentTimeMillis(); scope.launch { val release = runCatching { UpdateChecker.latest(this@MainActivity, BuildConfig.VERSION_CODE, baseUrl()) }.getOrNull(); if (release != null) showUpdate(release) else if (force) showToastBanner("当前已是最新版本") } }
 
+
     private fun showUpdate(release: ReleaseInfo) {
         if (updateDialog != null) return
+        updateMandatory = release.mandatory
         GlassSurface.blur(webView, true)
-        val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { closeUpdateDialog() } }; root.addView(scrim, 0, FrameLayout.LayoutParams(-1, -1))
+        val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { if (!updateMandatory) closeUpdateDialog() } }; root.addView(scrim, 0, FrameLayout.LayoutParams(-1, -1))
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24f), dp(24f), dp(24f), dp(24f)); GlassSurface.apply(this, 28f) }
         box.addView(TextView(this).apply { text = "应用更新"; textSize = 12f; applyGlassText(palette, true) })
         box.addView(TextView(this).apply { text = "v${BuildConfig.VERSION_NAME}  →  v${release.versionName}"; textSize = 20f; applyGlassText(palette); setPadding(0, dp(4f), 0, 0) })
         box.addView(TextView(this).apply { text = "${formatFileSize(release.sizeBytes)}\n${release.releaseNotes}"; textSize = 14f; applyGlassText(palette, true); setPadding(0, dp(12f), 0, dp(12f)) })
         val progressTrack = FrameLayout(this).apply { background = GradientDrawable().apply { setColor(if (palette.isDark) Color.argb(95, 255, 255, 255) else Color.argb(150, 210, 224, 246)); cornerRadius = dp(999f).toFloat() }; visibility = View.GONE }
-        val progressFill = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(67, 126, 255), Color.rgb(187, 104, 255))).apply { cornerRadius = dp(999f).toFloat() } }; progressTrack.addView(progressFill, FrameLayout.LayoutParams(0, dp(8f))); box.addView(progressTrack, LinearLayout.LayoutParams(-1, dp(8f)))
+        val progressFill = View(this).apply { background = GradientDrawable().apply { setColor(palette.accent); cornerRadius = dp(999f).toFloat() } }; progressTrack.addView(progressFill, FrameLayout.LayoutParams(0, dp(8f))); box.addView(progressTrack, LinearLayout.LayoutParams(-1, dp(8f)))
         val status = TextView(this).apply { applyGlassText(palette, true); setPadding(0, dp(8f), 0, dp(8f)) }; box.addView(status)
         val updateButton = TextView(this).apply {
-            text = "立即更新"; gravity = Gravity.CENTER; textSize = 16f; setTextColor(Color.WHITE); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(58, 104, 242), Color.rgb(138, 86, 239))).apply { cornerRadius = dp(999f).toFloat() }; setPadding(0, dp(14f), 0, dp(14f)); MacMotion.press(this)
+            text = "立即更新"; gravity = Gravity.CENTER; textSize = 16f; setTypeface(typeface, android.graphics.Typeface.BOLD); setTextColor(Color.WHITE); background = GradientDrawable().apply { setColor(palette.accent); cornerRadius = dp(999f).toFloat() }; setPadding(0, dp(14f), 0, dp(14f)); MacMotion.press(this)
             setOnClickListener { progressTrack.visibility = View.VISIBLE; scope.launch { runCatching { UpdateManager.downloadAndInstall(this@MainActivity, release) { downloaded, total -> runOnUiThread { val fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f; progressFill.layoutParams = (progressFill.layoutParams as FrameLayout.LayoutParams).apply { width = (progressTrack.width * fraction).toInt().coerceAtLeast(if (fraction > 0) dp(8f) else 0) }; progressFill.requestLayout(); status.text = "下载 ${String.format(Locale.US, "%.1f MB", downloaded / 1024f / 1024f)}" } } }.onSuccess { status.text = "✓ SHA-256 校验通过"; if (!UpdateManager.canInstall(this@MainActivity)) pendingInstallApkFile = it }.onFailure { status.text = it.message ?: "更新失败" } } }
         }
         box.addView(updateButton); if (!release.mandatory) box.addView(TextView(this).apply { text = "稍后再说"; gravity = Gravity.CENTER; applyGlassText(palette, true); setPadding(0, dp(14f), 0, 0); setOnClickListener { closeUpdateDialog() } })
-        updateDialog = box; box.tag = scrim; root.addView(box, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .86f).toInt(), -2, Gravity.CENTER)); MacMotion.springShowPanel(box)
+        updateDialog = box; box.tag = scrim; root.addView(box, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .86f).toInt(), -2, Gravity.CENTER));
+        MacMotion.springShowPanel(box)
     }
-    private fun closeUpdateDialog() { updateDialog?.let { view -> val scrim = view.tag as? View; MacMotion.springHidePanel(view) { root.removeView(view); scrim?.let(root::removeView); updateDialog = null; GlassSurface.blur(webView, false) } } }
+    private fun closeUpdateDialog() {
+        if (updateMandatory) return
+        updateDialog?.let { view ->
+            val scrim = view.tag as? View
+            MacMotion.springHidePanel(view) { root.removeView(view); scrim?.let(root::removeView); updateDialog = null; updateMandatory = false; GlassSurface.blur(webView, false) }
+        }
+    }
 
     private fun showOffline() {
         if (offlineCard != null) return
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24f), dp(20f), dp(24f), dp(20f)); GlassSurface.apply(this, 26f) }
         card.addView(TextView(this).apply { text = "暂时无法连接工作台"; textSize = 18f; applyGlassText(palette) })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14f), 0, 0) }
-        val reload = TextView(this).apply { text = "重新加载"; gravity = Gravity.CENTER; applyGlassText(palette); GlassSurface.apply(this, 999f); setOnClickListener { webView.reload(); hideOffline() }; MacMotion.press(this) }
-        val switch = TextView(this).apply { text = "切换出口"; gravity = Gravity.CENTER; applyGlassText(palette); GlassSurface.apply(this, 999f); setOnClickListener { switchBaseUrl(); hideOffline() }; MacMotion.press(this) }
+        val reload = TextView(this).apply { text = "重新加载"; gravity = Gravity.CENTER; textSize = 13f; setTextColor(Color.WHITE); background = GradientDrawable().apply { setColor(palette.accent); cornerRadius = dp(999f).toFloat() }; setOnClickListener { webView.reload(); hideOffline() }; MacMotion.press(this) }
+        val switch = TextView(this).apply { text = "切换出口"; gravity = Gravity.CENTER; textSize = 13f; applyGlassText(palette); background = GlassChrome.pill(this@MainActivity, palette); setOnClickListener { switchBaseUrl(); hideOffline() }; MacMotion.press(this) }
         actions.addView(reload, LinearLayout.LayoutParams(0, dp(46f), 1f).apply { setMargins(0, 0, dp(5f), 0) }); actions.addView(switch, LinearLayout.LayoutParams(0, dp(46f), 1f).apply { setMargins(dp(5f), 0, 0, 0) }); card.addView(actions)
         offlineCard = card; root.addView(card, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .82f).toInt(), -2, Gravity.CENTER)); MacMotion.springShowPanel(card)
     }
     private fun hideOffline() { offlineCard?.let { root.removeView(it); offlineCard = null } }
-    override fun onPause() { CookieManager.getInstance().flush(); super.onPause() }
-    override fun onResume() { super.onResume(); pendingInstallApkFile?.let { if (UpdateManager.canInstall(this)) { UpdateManager.install(this, it); pendingInstallApkFile = null } }; checkWebUpdate(); if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false) }
-    override fun onDestroy() { scope.cancel(); webView.destroy(); super.onDestroy() }
+    override fun onPause() { PushPrefs.isAppInForeground = false; CookieManager.getInstance().flush(); super.onPause() }
+    override fun onResume() { super.onResume(); PushPrefs.isAppInForeground = true; GitpolarPushService.clearUnreadNotifications(this); updateDockBadge(PushPrefs.getUnreadCount(this)); UpdateManager.resumePendingInstallIfPermitted(this); checkWebUpdate(); if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false) }
+    override fun onDestroy() { runCatching { unregisterReceiver(unreadReceiver) }; scope.cancel(); webView.destroy(); super.onDestroy() }
+
+    companion object {
+        const val EXTRA_OPEN_URL = "gitpolar_open_url"
+    }
 }
+
+

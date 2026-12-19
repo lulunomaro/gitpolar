@@ -21,7 +21,7 @@ const items = [
   {id:'chip',ordinal:5,name:'电阻',spec:'贴片',meta:{lcscCode:'C123456'}},
 ];
 
-async function fixture(t, rows, enabled = true) {
+async function fixture(t, rows, enabled = true, extraEnv = {}) {
   const dir = await mkdtemp(join(tmpdir(),'gitpolar-warehouse-ai-'));
   const key = enabled ? randomUUID() : '';
   const state = {response:{}, requests:[]};
@@ -45,6 +45,7 @@ async function fixture(t, rows, enabled = true) {
     execArgv:[],silent:true,windowsHide:true,env:{
       ...process.env, DATA_DIR:dir, BULK_DATA_DIR:dir, WAREHOUSE_AI_API_KEY:key, OPENCODE_API_KEY:'',
       WAREHOUSE_AI_BASE_URL:'http://127.0.0.1:'+mock.address().port,
+      ...extraEnv,
     },
   });
   child.stderr.resume();
@@ -91,7 +92,7 @@ desk.save(sys.stdout.buffer,"JPEG",exif=b"Exif\\x00\\x00private-metadata")
     assert.equal(res.status,status);
     return res.json();
   }
-  return Object.assign(state,{db,get,post,origin,root});
+  return Object.assign(state,{db,get,post,origin,root,headers});
 }
 
 const images = body => body.messages[1].content.filter(x => x.type === 'image_url')
@@ -215,17 +216,23 @@ test('recognition disabled without API key',async t => {
   assert.equal(f.requests.length,0);
 });
 
-test('one active recognition per user and 20 requests per five minutes',async t => {
+test('four active recognition slots and 120 requests per five minutes',async t => {
   const f = await fixture(t,items);
   const started = new Promise(resolve => { f.started = resolve; });
   let release;
   f.delay = new Promise(resolve => { release = resolve; });
   const path = '/ai-recognize?mode=express';
-  const first = f.post(path);
+  const first = Promise.all(Array.from({length:4},() => f.post(path)));
   await Promise.race([first,started]);
-  try { await f.post(path,429); } finally { release(); }
+  while (f.requests.length < 4) await new Promise(resolve => setTimeout(resolve,10));
+  try {
+    const fifth = await fetch(f.origin+'/api/warehouse'+path,{method:'POST',headers:f.headers,body:Buffer.from('busy')});
+    assert.equal(fifth.status,429);
+    assert.equal((await fifth.json()).code,'too_many_active');
+  } finally { release(); }
   await first;
-  for (let i = 1; i < 20; i++) await f.post(path);
-  await f.post(path,429);
-  assert.equal(f.requests.length,20);
+  for (let i = 4; i < 120; i++) await f.post(path);
+  const limited = await f.post(path,429);
+  assert.equal(limited.code,'rate_limited');
+  assert.equal(f.requests.length,120);
 });

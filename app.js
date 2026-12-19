@@ -238,7 +238,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
   function liveAccount() {
     if (session?.user && window.GitpolarGithub?.isGithub()) {
       const user=session.user;
-      openDialog(user.name || user.username, `<div class="account-menu gh-account-menu"><p>当前登录账号 <strong>${escape(user.name || user.username)}</strong></p><a href="#/profile">${icon('person')}我的个人资料</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<a href="#/profile/repositories">${icon('repo')}我的仓库</a><a href="#/profile/stars">${icon('star')}我的收藏</a><a href="#/files">${icon('file')}我的文件</a><hr><a href="#/settings/appearance">${icon('gear')}外观</a><a href="#/settings/profile">${icon('person')}设置</a><button data-action="access-tokens">${icon('lock')}个人访问令牌</button>${canOpenAdmin()?`<a href="/admin/">${icon('gear')}管理后台</a>`:''}<hr><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
+      openDialog(user.name || user.username, `<div class="account-menu gh-account-menu"><p>当前登录账号 <strong>${escape(user.name || user.username)}</strong></p><a href="#/profile">${icon('person')}我的个人资料</a><a href="/app/">${icon('download')}下载 Android App</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<a href="#/profile/repositories">${icon('repo')}我的仓库</a><a href="#/profile/stars">${icon('star')}我的收藏</a><a href="#/files">${icon('file')}我的文件</a><hr><a href="#/settings/appearance">${icon('gear')}外观</a><a href="#/settings/profile">${icon('person')}设置</a><button data-action="access-tokens">${icon('lock')}个人访问令牌</button>${canOpenAdmin()?`<a href="/admin/">${icon('gear')}管理后台</a>`:''}<hr><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
       dialog.querySelector('#dialog-title').innerHTML=`<span class="gh-account-identity">${avatar(user.username,'large')}<span><strong>${escape(user.name || user.username)}</strong><small>@${escape(user.username)}</small></span></span>`;
       document.querySelector('.account-trigger').setAttribute('aria-expanded','true');
       return;
@@ -246,10 +246,10 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
 
     if(!session?.user) return localLogin();
     if (session.user.personalOnly) {
-      openDialog(session.user.name || session.user.username, `<div class="account-menu"><button data-action="logout">${icon('sign-out')}退出登录</button></div>`, 'is-account-menu');
+      openDialog(session.user.name || session.user.username, `<div class="account-menu"><a href="/app/">${icon('download')}下载 Android App</a><button data-action="logout">${icon('sign-out')}退出登录</button></div>`, 'is-account-menu');
       return;
     }
-    openDialog(session.user.name || session.user.username,`<div class="account-menu"><a href="#/settings/appearance">${icon('gear')}界面预设</a><a href="#/profile">${icon('person')}个人主页</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<p>当前登录账号 <strong>${escape(session.user.name || session.user.username)}</strong><br><small>${escape(labelFor(session.user.role))} · ${escape(session.namespace)}</small></p>${session.feishuLoginUrl&&session.authProvider!=='feishu'?`<button data-action="feishu-link">${icon('link')}${session.feishuLinked?'飞书账号已绑定':'绑定飞书账号'}</button>`:''}<button data-action="access-tokens">${icon('key' in OCTICONS ? 'key' : 'lock')}Git 访问令牌</button>${canOpenAdmin()?`<button data-action="admin">${icon('gear')}管理后台</button>`:''}<button data-action="theme">${icon(theme==='light'?'moon':'sun')}外观：${theme==='light'?'浅色':'深色'}</button><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
+    openDialog(session.user.name || session.user.username,`<div class="account-menu"><a href="#/settings/appearance">${icon('gear')}界面预设</a><a href="#/profile">${icon('person')}个人主页</a><a href="/app/">${icon('download')}下载 Android App</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<p>当前登录账号 <strong>${escape(session.user.name || session.user.username)}</strong><br><small>${escape(labelFor(session.user.role))} · ${escape(session.namespace)}</small></p>${session.feishuLoginUrl&&session.authProvider!=='feishu'?`<button data-action="feishu-link">${icon('link')}${session.feishuLinked?'飞书账号已绑定':'绑定飞书账号'}</button>`:''}<button data-action="access-tokens">${icon('key' in OCTICONS ? 'key' : 'lock')}Git 访问令牌</button>${canOpenAdmin()?`<button data-action="admin">${icon('gear')}管理后台</button>`:''}<button data-action="theme">${icon(theme==='light'?'moon':'sun')}外观：${theme==='light'?'浅色':'深色'}</button><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
   }
   async function tokenMenu() {
     try {
@@ -1254,7 +1254,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
       : '<p class="dialog-note">本地服务未启动</p>');
   }
   async function logout() {
-    try { const response = await fetch('./auth/logout', { method: 'POST' }); if (!response.ok) throw new Error(); clearCachedSession?.(); location.reload(); }
+    try { const response = await fetch('./auth/logout', { method: 'POST' }); if (!response.ok) throw new Error(); window.GitpolarAndroid?.onLogout?.(); clearCachedSession?.(); location.reload(); }
     catch { notify('退出登录失败，请重试。'); }
   }
   async function copyText(text) {

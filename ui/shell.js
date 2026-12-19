@@ -124,7 +124,7 @@ if (page !== 'root' && page !== 'login') {
   shell.className = 'gp-global';
   const repo = new URLSearchParams(location.search).get('repo');
   const currentHref = '/' + page + '/';
-  const label = workspaceLinks.find(([href]) => href === currentHref)?.[2] || '工作台';
+  const label = page === 'app' ? 'Android App' : (workspaceLinks.find(([href]) => href === currentHref)?.[2] || '工作台');
   const initialUser = session?.user?.username || 'polar-lab';
   shell.innerHTML = `<div class="gp-top"><button class="gp-icon-button" type="button" data-shell-open="navigation" aria-label="打开导航菜单" aria-expanded="false" aria-controls="gp-navigation">${icon('three-bars')}</button><a class="gp-brand" href="/#/" aria-label="gitpolar 首页"><img src="/assets/gitpolar-logo.png" width="32" height="32" alt=""><span>gitpolar</span></a><span class="gp-context">${repo ? esc(repo) : label}</span><form class="gp-search" action="/" method="get"><label>${icon('search')}<input name="q" placeholder="按 / 搜索" aria-label="搜索工作区"></label></form><a class="gp-icon-button gp-team-shortcut" href="/tasks/" title="任务" aria-label="任务">${icon('tasklist')}</a><a class="gp-icon-button gp-team-shortcut" href="/issues/" title="Issue" aria-label="Issue">${icon('issue-opened')}</a><a class="gp-icon-button gp-team-shortcut" href="/#/pulls" title="合并请求" aria-label="合并请求">${icon('git-pull-request')}</a><a class="gp-icon-button gp-team-shortcut" href="/notifications/" title="通知" aria-label="通知">${icon('inbox')}<span class="notification-dot" hidden></span></a><button class="gp-account" type="button" data-shell-open="account" aria-label="打开用户菜单" aria-expanded="false" aria-controls="gp-account">${avatar(initialUser)}</button></div><nav class="gp-tabs gp-workspace-tabs" aria-label="工作区导航" hidden></nav>`;
   document.body.prepend(shell);
@@ -168,6 +168,7 @@ if (page !== 'root' && page !== 'login') {
     }
     const accountMarkup = `<header><span class="gp-account-identity">${avatar(user?.username || 'polar-lab')}<span><strong>${esc(user?.name || user?.username || 'gitpolar')}</strong><small>${user ? '@' + esc(user.username) : '飞书登录'}</small></span></span>${close}</header><nav>${[
       ['/#/profile','person','我的个人资料'],
+      ['/app/','download','下载 Android App'],
       ...(session?.capabilities?.autoApproval ? [['/#/profile/auto-approval','shield-check','自动审批']] : []),
       ['/#/profile/repositories','repo','我的仓库'],
       ['/#/profile/stars','star','我的收藏'],
@@ -205,6 +206,7 @@ if (page !== 'root' && page !== 'login') {
     try {
       const response = await fetch('/auth/logout', {method:'POST',credentials:'same-origin'});
       if (!response.ok) throw Error('无法退出，请重试。');
+      window.GitpolarAndroid?.onLogout?.();
       clearCachedSession();
       location.assign('/login/');
     } catch (error) { account.querySelector('[role=status]').textContent = error.message; button.disabled = false; }

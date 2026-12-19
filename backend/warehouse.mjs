@@ -9,12 +9,16 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { procurementRoot } from './config.mjs';
 import { fail, json } from './auth.mjs';
-import { db, now } from './store.mjs';
+import { db, getUser, now } from './store.mjs';
 import { isProjectManagerDuty } from './org-duties.mjs';
 import { account, canManageWarehouse, isCainiaoManager, isChief, isCncManager, logEvent, myRoles, procurementNavigation, transaction } from './procurement.mjs';
 import { procurementMembership } from './procurement-roster.mjs';
 import { attachLogisticsToWarehousePending } from './procurement-logistics.mjs';
-import { recognizeWarehousePhoto, warehouseAiInfo } from './warehouse-ai.mjs';
+import { cleanAiPhoto, recognizeWarehousePhoto, warehouseAiInfo } from './warehouse-ai.mjs';
+import {
+  configureWarehouseAiJobs, deleteWarehouseAiJob, enqueueWarehouseAiJob, listWarehouseAiJobs,
+  photoForWarehouseAiJob, retryWarehouseAiJob, submitWarehouseAiJob,
+} from './warehouse-ai-jobs.mjs';
 
 const photoDirectory = join(procurementRoot, 'receipt-photos');
 const thumbDirectory = join(procurementRoot, 'thumbs');
@@ -80,6 +84,7 @@ function pendingLines(user, teamId = '') {
 
 function warehouseLists(user) {
   const {pending, leadTeamIds, leadSet} = pendingLines(user);
+  const queueCounts = listWarehouseAiJobs(user.id).counts;
   const isStorekeeper = Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND role='storekeeper' LIMIT 1").get(user.id));
   const isCncUser = isCncManager(user);
   const globalViewer = isProjectManagerDuty(user) || isChief(user) || isCainiaoManager(user);
@@ -107,7 +112,8 @@ function warehouseLists(user) {
   return {
     pending, received, teams, leadTeamIds,
     canSeeInventory:!user.personalOnly || canManageWarehouse(user),
-    aiRecognize: warehouseAiInfo(),
+    aiRecognize: {...warehouseAiInfo(), queueCounts},
+    aiQueueCounts: queueCounts,
     procurement:procurementNavigation(user)
   };
 }
@@ -207,8 +213,8 @@ async function storeReceipt(req,user,itemId,location,photo) {
   return result;
 }
 
-async function batchReceive(user, req, itemIds, location) {
-  const photo = await readPhoto(req);
+async function batchReceive(user, req, itemIds, location, suppliedPhoto = null) {
+  const photo = suppliedPhoto || await readPhoto(req);
   const received = [], skipped = [];
   for (const itemId of [...new Set(itemIds)]) {
     try {
@@ -221,6 +227,11 @@ async function batchReceive(user, req, itemIds, location) {
   }
   return {received,skipped};
 }
+
+configureWarehouseAiJobs({
+  getPending: async (userId, teamId) => pendingLines(getUser(userId), teamId || '').pending,
+  batchReceive,
+});
 
 export async function receivingApi(req,res,path,params) {
   // 只读路径不触发飞书车组同步或令牌使用时间更新。
@@ -239,8 +250,48 @@ export async function receivingApi(req,res,path,params) {
       pending:() => pendingLines(user, (params.get('teamId') || '').trim()).pending,
     });
     if (res.destroyed) return;
-    if (result.status) return json(res,{error:result.error},result.status);
+    if (result.status) { if (!req.complete) req.resume(); return json(res,{error:result.error, ...(result.code ? {code:result.code} : {})},result.status); }
     return json(res,result);
+  }
+  const aiJob = /^\/api\/warehouse\/ai-jobs(?:\/([\w-]+))?(?:\/(photo|retry|submit))?$/.exec(path);
+  if (aiJob) {
+    const user = account(req,{recordUsage:false});
+    const id = aiJob[1];
+    const action = aiJob[2] || '';
+    if (!id && req.method === 'POST') {
+      if (!warehouseAiInfo().enabled) fail(503,'仓库 AI 尚未配置。');
+      const bytes = await readPhotoBytes(req);
+      let jpeg;
+      try { jpeg = await cleanAiPhoto(bytes); }
+      catch (error) {
+        if (error.code === 'ENOENT' || String(error.stderr).includes("No module named 'PIL'")) fail(503,'照片处理服务暂不可用，请稍后重试。');
+        fail(422,'无法读取照片，请选择有效的 JPEG、PNG 或 WebP 图片。');
+      }
+      const result = await enqueueWarehouseAiJob({
+        userId:user.id, teamId:(params.get('teamId') || '').trim(), mode:params.get('mode') || 'auto',
+        filename:params.get('filename') || '', jpeg,
+      });
+      return json(res,result,202);
+    }
+    if (!id && req.method === 'GET') return json(res,listWarehouseAiJobs(user.id));
+    if (!id) fail(404,'找不到后台识别接口。');
+    if (action === 'photo' && req.method === 'GET') {
+      const bytes = await photoForWarehouseAiJob(user.id,id);
+      res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':bytes.length,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+      return res.end(bytes);
+    }
+    if (action === 'retry' && req.method === 'POST') return json(res,{job:retryWarehouseAiJob(user.id,id,params.get('mode'))});
+    if (action === 'submit' && req.method === 'POST') {
+      const signed = account(req);
+      req.procurementIdentity = {id: signed.id, membership: await procurementMembership(signed)};
+      const actor = account(req);
+      const rawIds = (params.get('itemIds') || '').split(',').map(value => value.trim()).filter(Boolean);
+      const location = (params.get('location') || '').trim();
+      if (location.length > 160 || location.includes('\0')) fail(400,'库位最多 160 字。');
+      return json(res,await submitWarehouseAiJob(actor,id,rawIds,location,req,batchReceive),201);
+    }
+    if (!action && req.method === 'DELETE') return json(res,await deleteWarehouseAiJob(user.id,id));
+    fail(404,'找不到后台识别接口。');
   }
   const signed = account(req);
   req.procurementIdentity = {id: signed.id, membership: await procurementMembership(signed)};

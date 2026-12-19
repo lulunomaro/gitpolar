@@ -1,16 +1,17 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.2",
-  "apkFile": "gitpolar-android-v1.0.2.apk",
+  "versionCode": 5,
+  "versionName": "1.0.4",
+  "apkFile": "gitpolar-android-v1.0.4.apk",
   "apkPath": "/api/app/android/download",
-  "sha256": "652687d678f3b53d2ce3f2b9264b66061f25d9d9c1b6b22d084235f523f464b7",
-  "sizeBytes": 5310129,
+  "sha256": "9545b95eaaa1445fe471c2447c8543a64b4307302a16ff5fd70224a0e1eec2af",
+  "sizeBytes": 5357433,
   "releaseNotes": [
-    "修复顶部状态栏与挖孔屏重合难点击问题",
-    "升级 macOS 液态玻璃底部悬浮 Dock 与控制中心",
-    "修复遮罩与投影及触控光效，保留飞书 App 授权回跳登录"
+    "合并后台实时通知服务（SSE 长连接 + 周期补漏 + 开机自启 + 桌面角标 + 厂商保活引导）",
+    "升级线上更新：原子下载校验 X-Apk-SHA256 与清单摘要、拦截跨站重定向、强更不可跳过",
+    "优化 macOS 液态玻璃 Dock 与控制中心（新增个人资料、通知保活入口、浅深色主题同步）",
+    "恢复统一原签名密钥（与 v1.0.0–v1.0.2 一致），老版本可直接覆盖更新"
   ],
-  "publishedAt": "2026-12-19T10:31:57.8424829Z",
+  "publishedAt": "2026-12-19T12:45:22.2705756Z",
   "minSupportedVersionCode": 1,
   "mandatory": false
 }

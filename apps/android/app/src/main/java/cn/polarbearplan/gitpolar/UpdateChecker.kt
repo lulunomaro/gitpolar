@@ -9,15 +9,36 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class ReleaseInfo(val versionCode: Int, val versionName: String, val apkUrl: String, val sha256: String, val sizeBytes: Long, val releaseNotes: String, val mandatory: Boolean)
+data class ReleaseInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val apkUrl: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val releaseNotes: String,
+    val mandatory: Boolean,
+)
 
 object UpdateChecker {
     private const val publicBase = "https://work.polarbearplan.cn"
     private const val rawManifest = "https://raw.githubusercontent.com/lulunomaro/gitpolar/main/apps/android/releases/latest.json"
 
-    suspend fun latest(context: Context, currentCode: Int = BuildConfig.VERSION_CODE, baseUrl: String = publicBase): ReleaseInfo? = withContext(Dispatchers.IO) {
+    fun installedVersionCode(context: Context): Int = runCatching {
+        val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) pkg.longVersionCode.toInt() else @Suppress("DEPRECATION") pkg.versionCode
+    }.getOrDefault(BuildConfig.VERSION_CODE)
+
+    fun installedVersionName(context: Context): String = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: BuildConfig.VERSION_NAME
+    }.getOrDefault(BuildConfig.VERSION_NAME)
+
+    suspend fun latest(
+        context: Context,
+        currentCode: Int = installedVersionCode(context),
+        baseUrl: String = publicBase,
+    ): ReleaseInfo? = withContext(Dispatchers.IO) {
         val sources = listOf(baseUrl.trimEnd('/') + "/api/app/android/latest", rawManifest)
-        selectLatest(sources.mapNotNull { source -> runCatching { parse(URL(source).readText(), source) }.getOrNull() }, currentCode)
+        selectLatest(sources.mapNotNull { source -> runCatching { parse(readManifestText(source), source) }.getOrNull() }, currentCode)
     }
 
     fun selectLatest(releases: List<ReleaseInfo>, currentCode: Int): ReleaseInfo? = releases
@@ -44,25 +65,49 @@ object UpdateChecker {
         }
         val notes = json.optJSONArray("releaseNotes")?.toBulletNotes()
             ?.takeIf { it.isNotBlank() }
+            ?: field("notes").takeIf { it.isNotBlank() }
             ?: Regex("\\\"releaseNotes\\\"\\s*:\\s*\\[([^]]*)]").find(text)?.groupValues?.getOrNull(1)
                 ?.let { body -> Regex("\\\"([^\\\"]+)\\\"").findAll(body).map { it.groupValues[1] }.joinToString("\n") { "• $it" } }
             ?: field("releaseNotes")
-        return ReleaseInfo(json.getInt("versionCode"), field("versionName"), absolute, field("sha256"), json.optLong("sizeBytes"), notes, json.optBoolean("mandatory"))
+        return ReleaseInfo(
+            json.getInt("versionCode"),
+            field("versionName"),
+            absolute,
+            field("sha256").lowercase(),
+            json.optLong("sizeBytes"),
+            notes,
+            json.optBoolean("mandatory"),
+        )
+    }
+
+    fun isShaHeaderConsistent(manifestSha: String, headerSha: String?): Boolean {
+        val cleanHeader = headerSha?.trim()?.lowercase().orEmpty()
+        if (cleanHeader.isEmpty()) return true
+        val cleanManifest = manifestSha.trim().lowercase()
+        return cleanManifest.isEmpty() || cleanManifest == cleanHeader
     }
 
     private fun JSONArray.toBulletNotes(): String = buildString {
         for (index in 0 until length()) {
             val item = optString(index).trim()
-            if (item.isNotBlank()) { if (isNotEmpty()) append('\n'); append("• ").append(item) }
+            if (item.isNotBlank()) {
+                if (isNotEmpty()) append('\n')
+                append("• ").append(item)
+            }
         }
     }
 
-    private fun URL.readText(): String {
-        val connection = openConnection() as HttpURLConnection
-        connection.connectTimeout = 5_000; connection.readTimeout = 8_000; connection.requestMethod = "GET"
+    private fun readManifestText(urlString: String): String {
+        val connection = URL(urlString).openConnection() as HttpURLConnection
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 8_000
+        connection.requestMethod = "GET"
+        connection.instanceFollowRedirects = false
         return try {
             if (connection.responseCode !in 200..299) throw IllegalStateException("HTTP ${connection.responseCode}")
-            connection.inputStream.bufferedReader().use { it.readText() }
-        } finally { connection.disconnect() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
     }
 }

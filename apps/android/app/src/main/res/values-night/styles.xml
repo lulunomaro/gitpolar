@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Gitpolar" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#1C2028</item>
+        <item name="android:navigationBarColor">#1C2028</item>
+        <item name="android:windowBackground">@color/gitpolar_bg_dark</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

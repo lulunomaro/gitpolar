@@ -158,6 +158,25 @@
       following: 0,
     };
   }
+  function readAndroidBridgeInfo() {
+    const bridge = window.GitpolarAndroid;
+    if (!bridge || typeof bridge.getInfo !== 'function') return null;
+    try {
+      const parsed = JSON.parse(String(bridge.getInfo() || '{}'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  function profileAppControls(c) {
+    const info = readAndroidBridgeInfo();
+    if (!info) return '';
+    const version = c.escape(info.versionName || '—');
+    const pushStatus = c.escape(info.pushStatus || '未启用');
+    const bgEnabled = Boolean(info.bgPushEnabled);
+    const notifOk = Boolean(info.notificationsEnabled);
+    return `<section class="gh-app-controls" aria-label="Android 应用与通知"><div class="gh-app-controls-head"><strong>${c.icon('bell')}Android 应用</strong><span class="gh-aa-mini-pill ${info.pushConnected ? 'is-on' : 'is-pending'}">v${version}</span></div><p class="gh-app-status">${pushStatus}${notifOk ? '' : '（请在系统设置中开启通知权限）'}</p><div class="gh-app-controls-actions"><button type="button" class="button gh-full-width" data-gh-action="app-check-update">${c.icon('sync')}检查线上更新</button><button type="button" class="button gh-full-width" data-gh-action="app-toggle-push" aria-pressed="${bgEnabled}">${c.icon('bell')}${bgEnabled ? '关闭后台实时通知' : '开启后台实时通知'}</button><button type="button" class="button gh-full-width" data-gh-action="app-test-notify">${c.icon('inbox')}发送测试通知</button><button type="button" class="button gh-full-width" data-gh-action="app-open-notify-settings">${c.icon('gear')}通知权限与角标设置</button><button type="button" class="button gh-full-width" data-gh-action="app-open-keepalive">${c.icon('shield-check')}自启动与后台保活</button></div></section>`;
+  }
   function profilePage(c, username, tab = 'overview') {
     current = c;
     username = username || c.session?.user?.username || 'polar-lab';
@@ -222,7 +241,7 @@
             )
       }</section>`;
     }
-    return `<nav class="gh-profile-tabs" aria-label="个人资料导航"><div class="gh-profile-tabs-inner"><span class="gh-tab-spacer"></span>${tabs.map(([key, symbol, label, count]) => `<a href="${key === 'auto-approval' ? '#/profile/auto-approval' : profileHref(c, key === 'overview' ? '' : key, username) + (selectedYear ? '?year=' + encodeURIComponent(selectedYear) : '')}" ${key === tab ? 'aria-current="page"' : ''}>${c.icon(symbol)}${label}${count != null ? `<span class="count">${count}</span>` : ''}</a>`).join('')}</div></nav><div class="gh-profile-layout"><aside class="gh-profile-sidebar"><div class="gh-profile-avatar">${c.avatar(p.username)}</div><h1><strong>${c.escape(p.name)}</strong><span>${c.escape(p.username)}</span></h1>${p.nickname && p.nickname !== p.name ? `<p class="gh-bio">昵称：${c.escape(p.nickname)}</p>` : ''}${p.bio ? `<p class="gh-bio">${c.escape(p.bio)}</p>` : ''}${p.own ? `<div class="gh-profile-actions"><a href="#/settings/profile" class="button gh-full-width">编辑个人资料</a>${p.canManageAutoApproval ? `<a href="#/profile/auto-approval" class="button gh-full-width gh-aa-profile-btn">${c.icon('shield-check')}<span>管理自动审批</span>${p.autoApprovalSummary?.enabledCount ? `<span class="gh-aa-mini-pill is-on">已开 ${p.autoApprovalSummary.enabledCount}</span>` : p.autoApprovalSummary?.pendingCount ? `<span class="gh-aa-mini-pill is-pending">待审 ${p.autoApprovalSummary.pendingCount}</span>` : ''}</a>` : ''}</div>` : `<button class="button gh-full-width" data-gh-action="follow" data-username="${c.escape(username)}" aria-pressed="${Boolean(p.isFollowing)}">${p.isFollowing ? '取消关注' : '关注'}</button>`}<div class="gh-follow-counts">${c.icon('person')}<a href="${profileHref(c, 'followers', username)}"><strong>${p.followers}</strong> 位关注者</a> · <a href="${profileHref(c, 'following', username)}">关注了 <strong>${p.following}</strong> 人</a></div><ul class="gh-profile-meta">${p.company ? `<li>${c.icon('repo')}${c.escape(p.company)}</li>` : ''}${p.location ? `<li>${c.icon('globe')}${c.escape(p.location)}</li>` : ''}${p.website ? `<li>${c.icon('link')}<a href="${c.escape(p.website)}" rel="noreferrer" target="_blank">${c.escape(p.website.replace(/^https?:\/\//, ''))}</a></li>` : ''}<li>${c.icon('history')}加入于 ${new Date(p.createdAt).toLocaleDateString('zh-CN')}</li></ul><section class="gh-profile-organizations"><h2>组织</h2><a href="#/repos">${c.avatar(c.session?.namespace || 'polar-lab', 'large org')}<span>${c.escape(c.session?.namespace || 'polar-lab')}</span></a></section></aside><main class="gh-profile-main">${content}</main></div>`;
+    return `<nav class="gh-profile-tabs" aria-label="个人资料导航"><div class="gh-profile-tabs-inner"><span class="gh-tab-spacer"></span>${tabs.map(([key, symbol, label, count]) => `<a href="${key === 'auto-approval' ? '#/profile/auto-approval' : profileHref(c, key === 'overview' ? '' : key, username) + (selectedYear ? '?year=' + encodeURIComponent(selectedYear) : '')}" ${key === tab ? 'aria-current="page"' : ''}>${c.icon(symbol)}${label}${count != null ? `<span class="count">${count}</span>` : ''}</a>`).join('')}</div></nav><div class="gh-profile-layout"><aside class="gh-profile-sidebar"><div class="gh-profile-avatar">${c.avatar(p.username)}</div><h1><strong>${c.escape(p.name)}</strong><span>${c.escape(p.username)}</span></h1>${p.nickname && p.nickname !== p.name ? `<p class="gh-bio">昵称：${c.escape(p.nickname)}</p>` : ''}${p.bio ? `<p class="gh-bio">${c.escape(p.bio)}</p>` : ''}${p.own ? `<div class="gh-profile-actions"><a href="#/settings/profile" class="button gh-full-width">编辑个人资料</a>${p.canManageAutoApproval ? `<a href="#/profile/auto-approval" class="button gh-full-width gh-aa-profile-btn">${c.icon('shield-check')}<span>管理自动审批</span>${p.autoApprovalSummary?.enabledCount ? `<span class="gh-aa-mini-pill is-on">已开 ${p.autoApprovalSummary.enabledCount}</span>` : p.autoApprovalSummary?.pendingCount ? `<span class="gh-aa-mini-pill is-pending">待审 ${p.autoApprovalSummary.pendingCount}</span>` : ''}</a>` : ''}<a href="/app/" class="button gh-full-width gh-aa-profile-btn">${c.icon('download')}<span>下载 Android App</span></a></div>${profileAppControls(c)}` : `<button class="button gh-full-width" data-gh-action="follow" data-username="${c.escape(username)}" aria-pressed="${Boolean(p.isFollowing)}">${p.isFollowing ? '取消关注' : '关注'}</button>`}<div class="gh-follow-counts">${c.icon('person')}<a href="${profileHref(c, 'followers', username)}"><strong>${p.followers}</strong> 位关注者</a> · <a href="${profileHref(c, 'following', username)}">关注了 <strong>${p.following}</strong> 人</a></div><ul class="gh-profile-meta">${p.company ? `<li>${c.icon('repo')}${c.escape(p.company)}</li>` : ''}${p.location ? `<li>${c.icon('globe')}${c.escape(p.location)}</li>` : ''}${p.website ? `<li>${c.icon('link')}<a href="${c.escape(p.website)}" rel="noreferrer" target="_blank">${c.escape(p.website.replace(/^https?:\/\//, ''))}</a></li>` : ''}<li>${c.icon('history')}加入于 ${new Date(p.createdAt).toLocaleDateString('zh-CN')}</li></ul><section class="gh-profile-organizations"><h2>组织</h2><a href="#/repos">${c.avatar(c.session?.namespace || 'polar-lab', 'large org')}<span>${c.escape(c.session?.namespace || 'polar-lab')}</span></a></section></aside><main class="gh-profile-main">${content}</main></div>`;
   }
   function appearanceSettings(c) {
     const mode = A().current;
@@ -481,6 +500,20 @@
         autoApprovalCache.clear();
         profileCache.clear();
         c.rerender();
+      } else if (action === 'app-check-update') {
+        window.GitpolarAndroid?.checkUpdate?.();
+      } else if (action === 'app-toggle-push') {
+        const nextEnabled = b.getAttribute('aria-pressed') !== 'true';
+        window.GitpolarAndroid?.setBgPushEnabled?.(nextEnabled);
+        c.rerender();
+        c.notify(nextEnabled ? '已开启后台实时通知。' : '已关闭后台实时通知。');
+      } else if (action === 'app-test-notify') {
+        window.GitpolarAndroid?.sendTestNotification?.();
+        c.notify('将在 3 秒后发送测试通知，可先锁屏查看提醒效果。');
+      } else if (action === 'app-open-notify-settings') {
+        window.GitpolarAndroid?.openNotificationSettings?.();
+      } else if (action === 'app-open-keepalive') {
+        window.GitpolarAndroid?.openKeepAliveSettings?.();
       }
     } catch (err) {
       c.notify(err.message);

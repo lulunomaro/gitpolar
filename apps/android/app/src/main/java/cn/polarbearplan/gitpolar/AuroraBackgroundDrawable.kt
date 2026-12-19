@@ -17,13 +17,13 @@ class AuroraBackgroundDrawable(context: Context) : Drawable() {
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
-        val base = if (dark) Color.rgb(9, 15, 29) else Color.rgb(235, 244, 255)
-        paint.shader = LinearGradient(0f, 0f, w, h, if (dark) Color.rgb(16, 28, 55) else Color.rgb(248, 252, 255), base, Shader.TileMode.CLAMP)
+        val base = if (dark) Color.rgb(12, 14, 18) else Color.rgb(247, 248, 250)
+        paint.shader = LinearGradient(0f, 0f, w, h, if (dark) Color.rgb(25, 29, 36) else Color.rgb(255, 255, 255), base, Shader.TileMode.CLAMP)
         canvas.drawRect(bounds, paint)
-        val glow = if (dark) Color.argb(70, 98, 135, 255) else Color.argb(95, 111, 159, 255)
+        val glow = if (dark) Color.argb(34, 86, 114, 160) else Color.argb(34, 122, 160, 210)
         paint.shader = RadialGradient(w * .12f, h * .06f, w * .72f, glow, Color.TRANSPARENT, Shader.TileMode.CLAMP)
         canvas.drawRect(bounds, paint)
-        val violet = if (dark) Color.argb(45, 190, 125, 255) else Color.argb(60, 160, 120, 255)
+        val violet = if (dark) Color.argb(22, 115, 96, 140) else Color.argb(18, 125, 145, 190)
         paint.shader = RadialGradient(w * .92f, h * .78f, w * .62f, violet, Color.TRANSPARENT, Shader.TileMode.CLAMP)
         canvas.drawRect(bounds, paint)
         paint.shader = null

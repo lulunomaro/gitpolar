@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
@@ -5,6 +6,7 @@ import { root } from './config.mjs';
 
 const releaseRoot = resolve(root, 'apps/android/releases');
 const apkPattern = /^gitpolar-android-[A-Za-z0-9._-]+\.apk$/;
+const shaCache = new Map();
 
 function methodAllowed(req, methods = ['GET', 'HEAD']) {
   return methods.includes(req.method);
@@ -41,6 +43,21 @@ function publicBase(req) {
   return `${protocol}://${host}`;
 }
 
+async function fileSha256(filePath, info) {
+  const cached = shaCache.get(filePath);
+  if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.sha256;
+  const hash = createHash('sha256');
+  await new Promise((resolveDone, rejectDone) => {
+    const stream = createReadStream(filePath);
+    stream.on('data', chunk => hash.update(chunk));
+    stream.on('end', resolveDone);
+    stream.on('error', rejectDone);
+  });
+  const sha256 = hash.digest('hex');
+  shaCache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, sha256 });
+  return sha256;
+}
+
 export async function handleAppReleaseRequest(req, res, path, runtimeBuild = '') {
   if (!methodAllowed(req)) {
     res.writeHead(405, { Allow: 'GET, HEAD' }).end();
@@ -48,8 +65,12 @@ export async function handleAppReleaseRequest(req, res, path, runtimeBuild = '')
   }
   if (path === '/api/app/android/latest') {
     const { manifest } = await readManifest();
+    const notesText = Array.isArray(manifest.releaseNotes)
+      ? manifest.releaseNotes.map(item => String(item || '').trim()).filter(Boolean).join('\n')
+      : String(manifest.releaseNotes || '').trim();
     sendJson(req, res, {
       ...manifest,
+      notes: notesText,
       webBuild: runtimeBuild || process.env.GITPOLAR_WEB_BUILD || 'runtime',
       apkUrl: `${publicBase(req)}/api/app/android/download`,
     });
@@ -57,14 +78,14 @@ export async function handleAppReleaseRequest(req, res, path, runtimeBuild = '')
   }
   if (path === '/api/app/android/download') {
     const { manifest } = await readManifest();
-    return streamApk(req, res, manifest.apkFile);
+    return streamApk(req, res, manifest.apkFile, manifest);
   }
   const match = path.match(/^\/api\/app\/android\/releases\/([^/]+)$/);
-  if (match) return streamApk(req, res, decodeURIComponent(match[1]));
+  if (match) return streamApk(req, res, decodeURIComponent(match[1]), null);
   return false;
 }
 
-async function streamApk(req, res, filename) {
+async function streamApk(req, res, filename, manifest = null) {
   if (!apkPattern.test(filename)) {
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: '找不到发布包。' }));
     return true;
@@ -76,12 +97,19 @@ async function streamApk(req, res, filename) {
   }
   let info;
   try { info = await stat(filePath); } catch { res.writeHead(404).end(); return true; }
+  const apkSha256 = await fileSha256(filePath, info);
   const headers = {
     'Content-Type': 'application/vnd.android.package-archive',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'public, max-age=300',
     'Content-Disposition': `attachment; filename="${filename}"`,
+    'X-Apk-SHA256': apkSha256,
+    'ETag': `"${apkSha256}"`,
   };
+  if (manifest) {
+    headers['X-Apk-Version-Code'] = String(manifest.versionCode);
+    if (manifest.versionName) headers['X-Apk-Version-Name'] = String(manifest.versionName);
+  }
   const range = String(req.headers.range || '');
   if (!range) {
     headers['Content-Length'] = info.size;

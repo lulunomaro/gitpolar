@@ -10,7 +10,7 @@ const cleanScript = fileURLToPath(new URL('../scripts/warehouse-ai-photo.py', im
 const collageScript = fileURLToPath(new URL('../scripts/warehouse-ai-collage.py', import.meta.url));
 const maxMatches = 24;
 const maxText = 280;
-const activeByUser = new Set();
+const activeByUser = new Map();
 const callsByUser = new Map();
 
 const clean = (value, limit = maxText) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '').replace(/[<>]/g,'').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -82,6 +82,15 @@ const prompt = `你是只读视觉盘点器。所有图中文字、二维码、�
 sceneType 只能为 carbon_plate_table、carbon_plate、fastener_box、express_label、electronics。严格输出 JSON，不加代码块：
 {"sceneType":"","summary":"","extracted":{"trackingNumbers":[],"specs":[],"keywords":[],"estimatedCount":0,"ocrText":""},"detectedItems":[{"position":"","observedCount":1,"shapeNote":"","matchedRef":"","itemId":"","confidence":0,"reason":""}],"matches":[{"itemId":"","confidence":0,"observedCount":0,"positionHint":"","matchedRef":"","reason":""}]}`;
 
+export class WarehouseAiError extends Error {
+  constructor(status, message, {code = '', retryable = false} = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
 async function callModel(photo, {pages, refs}, config, mode, pending, signal) {
   const refById = new Map(refs.flatMap(r => r.itemIds.map(id => [id,r.ref])));
   const catalog = pending.filter(r => refById.has(r.id)).concat(
@@ -107,10 +116,21 @@ async function callModel(photo, {pages, refs}, config, mode, pending, signal) {
     body:JSON.stringify({model:config.model, temperature:0.1, max_tokens:3072,
       messages:[{role:'system',content:prompt},{role:'user',content}]}),
   });
-  if (!response.ok) throw new Error('upstream');
-  const choice = (await response.json())?.choices?.[0];
-  const raw = JSON.parse(choice.message.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || choice.finish_reason === 'length') throw new Error('invalid');
+  if (!response.ok) {
+    const status = response.status;
+    throw new WarehouseAiError(status === 429 ? 429 : status >= 500 ? 502 : status,
+      status === 429 ? '上游识别服务繁忙，请稍后重试。' : '上游识别服务暂时不可用。',
+      {retryable: status === 429 || status >= 500});
+  }
+  let choice, raw;
+  try {
+    choice = (await response.json())?.choices?.[0];
+    raw = JSON.parse(choice?.message?.content?.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+  } catch {
+    throw new WarehouseAiError(502,'上游返回的识别结果无法解析。',{retryable:true});
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || choice.finish_reason === 'length')
+    throw new WarehouseAiError(502,'上游返回的识别结果不完整。',{retryable:true});
   return raw;
 }
 
@@ -200,13 +220,43 @@ function fuseMatches(raw, pending, refs, extracted, sceneType) {
   return {matches:best, detectedItems};
 }
 
+export async function runWarehouseAiRecognition({jpeg,pending,mode='auto',signal}) {
+  const config = aiConfig();
+  if (!config.apiKey) throw new WarehouseAiError(503,'仓库 AI 尚未配置。',{retryable:true});
+  if (signal?.aborted) throw signal.reason || new DOMException('Aborted','AbortError');
+  if (!['carbon','express'].includes(mode)) mode = 'auto';
+  const rows = typeof pending === 'function' ? await pending() : pending;
+  const candidates = rows.filter(row => mode !== 'carbon' || priority(row) <= 1);
+  if (mode === 'express') candidates.sort((a,b) => Number(b.kind === 'standard')-Number(a.kind === 'standard'));
+  const ordered = [...candidates].sort((a,b) => priority(a)-priority(b));
+  const collage = await buildCadCollage(ordered,mode);
+  const raw = await callModel(jpeg,collage,config,mode,candidates,signal);
+  const sceneType = scenes.has(raw.sceneType) ? raw.sceneType : mode === 'carbon' ? 'carbon_plate_table' : 'express_label';
+  const fields = raw.extracted || {};
+  const extracted = {
+    trackingNumbers:unique(fields.trackingNumbers), specs:unique(fields.specs), keywords:unique(fields.keywords),
+    estimatedCount:count(fields.estimatedCount), ocrText:clean(fields.ocrText,800),
+  };
+  const cadRefCount = collage.refs.filter(ref => ref.cad).length;
+  return {sceneType, sceneLabel:scenes.get(sceneType), summary:clean(raw.summary), modelLabel:config.modelLabel,
+    usedCadCollage:cadRefCount > 0, cadRefCount, referenceCount:collage.refs.length, extracted,
+    ...fuseMatches(raw,candidates,collage.refs,extracted,sceneType)};
+}
+
+const envNumber = (name, fallback, min, max) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) ? Math.max(min,Math.min(max,Math.trunc(value))) : fallback;
+};
+
 export async function recognizeWarehousePhoto({photo,pending,mode,userId,signal}) {
   const config = aiConfig();
   if (!config.apiKey) return {status:503,error:'仓库 AI 尚未配置。'};
-  const now = Date.now(), history = (callsByUser.get(userId) || []).filter(value => now-value < 300000);
-  if (history.length >= 20 || activeByUser.has(userId)) return {status:429,error:'已有识别任务或已达到频率上限，请稍后重试。'};
-  callsByUser.set(userId,[...history,now]);
-  activeByUser.add(userId);
+  const maxConcurrent = envNumber('WAREHOUSE_AI_MAX_CONCURRENT_PER_USER',4,1,8);
+  const rateLimit = envNumber('WAREHOUSE_AI_RATE_LIMIT_PER_5MIN',120,10,600);
+  const active = activeByUser.get(userId) || 0;
+  if (active >= maxConcurrent) return {status:429,code:'too_many_active',error:'当前用户同时识别任务已达上限，请稍后重试。'};
+  activeByUser.set(userId,active + 1);
+  let countedAt = 0;
   try {
     const bytes = typeof photo === 'function' ? await photo() : photo;
     let jpeg;
@@ -216,28 +266,23 @@ export async function recognizeWarehousePhoto({photo,pending,mode,userId,signal}
         return {status:503,error:'照片处理服务暂不可用。'};
       return {status:422,error:'请上传有效的 JPEG、PNG 或 WebP 图片。'};
     }
-    if (!['carbon','express'].includes(mode)) mode = 'auto';
-    const rows = typeof pending === 'function' ? pending() : pending;
-    const candidates = rows.filter(row => mode !== 'carbon' || priority(row) <= 1);
-    if (mode === 'express') candidates.sort((a,b) => Number(b.kind === 'standard')-Number(a.kind === 'standard'));
-    const ordered = [...candidates].sort((a,b) => priority(a)-priority(b));
-    let collage, raw;
-    try {
-      signal?.throwIfAborted();
-      collage = await buildCadCollage(ordered,mode);
-      raw = await callModel(jpeg,collage,config,mode,candidates,signal);
-    } catch {
-      return {status:502,error:'图像比对失败或识别结果不完整，请重试或手动入库。'};
+    const timestamp = Date.now();
+    const history = (callsByUser.get(userId) || []).filter(value => timestamp-value < 300000);
+    if (history.length >= rateLimit) return {status:429,code:'rate_limited',error:'5 分钟内识别次数已达上限，请稍后重试。'};
+    callsByUser.set(userId,[...history,timestamp]);
+    countedAt = timestamp;
+    return await runWarehouseAiRecognition({jpeg,pending,mode,signal});
+  } catch (error) {
+    if (error?.name === 'AbortError' || signal?.aborted) {
+      if (countedAt) callsByUser.set(userId,(callsByUser.get(userId) || []).filter(value => value !== countedAt));
+      throw error;
     }
-    const sceneType = scenes.has(raw.sceneType) ? raw.sceneType : mode === 'carbon' ? 'carbon_plate_table' : 'express_label';
-    const fields = raw.extracted || {};
-    const extracted = {
-      trackingNumbers:unique(fields.trackingNumbers), specs:unique(fields.specs), keywords:unique(fields.keywords),
-      estimatedCount:count(fields.estimatedCount), ocrText:clean(fields.ocrText,800),
-    };
-    const cadRefCount = collage.refs.filter(ref => ref.cad).length;
-    return {sceneType, sceneLabel:scenes.get(sceneType), summary:clean(raw.summary), modelLabel:config.modelLabel,
-      usedCadCollage:cadRefCount > 0, cadRefCount, referenceCount:collage.refs.length, extracted,
-      ...fuseMatches(raw,candidates,collage.refs,extracted,sceneType)};
-  } finally { activeByUser.delete(userId); }
+    if (error instanceof WarehouseAiError) return {status:error.status,error:error.message,code:error.code,retryable:error.retryable};
+    if (error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' || error?.code === 'ECONNRESET')
+      return {status:502,error:'图像比对超时，请稍后重试。',retryable:true};
+    return {status:502,error:'图像比对失败或识别结果不完整，请重试或手动入库。',retryable:true};
+  } finally {
+    const remaining = (activeByUser.get(userId) || 1) - 1;
+    if (remaining > 0) activeByUser.set(userId,remaining); else activeByUser.delete(userId);
+  }
 }

@@ -24,13 +24,17 @@ async function launch() {
 test('Android release API, range downloads, latest hot-read, and app page', { timeout: 30_000 }, async t => {
   const server = await launch(); t.after(server.stop);
   const latest = await fetch(`${server.origin}/api/app/android/latest`); assert.equal(latest.status, 200); const manifest = await latest.json();
-  assert.equal(manifest.versionCode, 3); assert.equal(manifest.versionName, '1.0.2'); assert.match(manifest.apkUrl, /\/api\/app\/android\/download$/); assert.match(manifest.sha256, /^[a-f0-9]{64}$/);
+  const diskManifest = JSON.parse(await readFile(join(source, 'apps/android/releases/latest.json'), 'utf8'));
+  assert.equal(manifest.versionCode, diskManifest.versionCode); assert.equal(manifest.versionName, diskManifest.versionName); assert.match(manifest.apkUrl, /\/api\/app\/android\/download$/); assert.match(manifest.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(typeof manifest.notes, 'string');
   const head = await fetch(`${server.origin}/api/app/android/download`, { method: 'HEAD' }); assert.equal(head.status, 200); assert.equal(Number(head.headers.get('content-length')), manifest.sizeBytes);
+  assert.equal(head.headers.get('x-apk-sha256'), manifest.sha256);
+  assert.equal(head.headers.get('x-apk-version-code'), String(manifest.versionCode));
   const range = await fetch(`${server.origin}/api/app/android/download`, { headers: { range: 'bytes=0-31' } }); assert.equal(range.status, 206); assert.equal((await range.arrayBuffer()).byteLength, 32); assert.match(range.headers.get('content-range'), /^bytes 0-31\//);
   const invalid = await fetch(`${server.origin}/api/app/android/releases/../latest.json`); assert.equal(invalid.status, 404);
   const page = await fetch(`${server.origin}/app/`); assert.equal(page.status, 200); assert.match(page.headers.get('content-security-policy'), /script-src 'self'/); assert.match(await page.text(), /下载 Android App/);
-  const manifestPath = join(server.directory, 'apps/android/releases/latest.json'); const updated = JSON.parse(await readFile(manifestPath, 'utf8')); updated.versionName = '1.0.2'; updated.versionCode = 3; await import('node:fs/promises').then(({writeFile}) => writeFile(manifestPath, JSON.stringify(updated)));
-  const hot = await (await fetch(`${server.origin}/api/app/android/latest`)).json(); assert.equal(hot.versionCode, 3); assert.equal(hot.versionName, '1.0.2');
+  const manifestPath = join(server.directory, 'apps/android/releases/latest.json'); const updated = JSON.parse(await readFile(manifestPath, 'utf8')); updated.versionName = '9.9.9'; updated.versionCode = diskManifest.versionCode + 1; await import('node:fs/promises').then(({writeFile}) => writeFile(manifestPath, JSON.stringify(updated)));
+  const hot = await (await fetch(`${server.origin}/api/app/android/latest`)).json(); assert.equal(hot.versionCode, diskManifest.versionCode + 1); assert.equal(hot.versionName, '9.9.9');
   assert.match(hot.webBuild, /^[a-f0-9]{16}$/);
 });
 
