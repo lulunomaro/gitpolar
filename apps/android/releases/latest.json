@@ -1,16 +1,16 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "apkFile": "gitpolar-android-v1.0.0.apk",
-  "apkPath": "/api/app/android/download",
-  "sha256": "67819c2a764372e9e0fe7ef591b7b07d8434193d442c556df8d092e502d50d8e",
-  "sizeBytes": 5225445,
-  "releaseNotes": [
-    "液态玻璃工作台与弹簧交互",
-    "双源自动更新与 SHA-256 校验",
-    "相机拍照和工程文件上传适配"
-  ],
-  "publishedAt": "2026-12-18T14:50:40.0052487Z",
-  "minSupportedVersionCode": 1,
-  "mandatory": false
+    "versionCode":  2,
+    "versionName":  "1.0.1",
+    "apkFile":  "gitpolar-android-v1.0.1.apk",
+    "apkPath":  "/api/app/android/download",
+    "sha256":  "db4521b4cffbeef4f7d0913ea231816e3924c5d6fe7ed33a3908ca8b941438b6",
+    "sizeBytes":  5297336,
+    "releaseNotes":  [
+                         "Fix Feishu App OAuth return-to-app login",
+                         "Use PKCE one-time ticket exchange in Gitpolar WebView",
+                         "Keep in-app update and glass workbench support"
+                     ],
+    "publishedAt":  "2026-12-19T08:31:19.6965027Z",
+    "minSupportedVersionCode":  1,
+    "mandatory":  false
 }

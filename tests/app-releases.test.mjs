@@ -24,7 +24,7 @@ async function launch() {
 test('Android release API, range downloads, latest hot-read, and app page', { timeout: 30_000 }, async t => {
   const server = await launch(); t.after(server.stop);
   const latest = await fetch(`${server.origin}/api/app/android/latest`); assert.equal(latest.status, 200); const manifest = await latest.json();
-  assert.equal(manifest.versionCode, 1); assert.match(manifest.apkUrl, /\/api\/app\/android\/download$/); assert.match(manifest.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(manifest.versionCode, 2); assert.equal(manifest.versionName, '1.0.1'); assert.match(manifest.apkUrl, /\/api\/app\/android\/download$/); assert.match(manifest.sha256, /^[a-f0-9]{64}$/);
   const head = await fetch(`${server.origin}/api/app/android/download`, { method: 'HEAD' }); assert.equal(head.status, 200); assert.equal(Number(head.headers.get('content-length')), manifest.sizeBytes);
   const range = await fetch(`${server.origin}/api/app/android/download`, { headers: { range: 'bytes=0-31' } }); assert.equal(range.status, 206); assert.equal((await range.arrayBuffer()).byteLength, 32); assert.match(range.headers.get('content-range'), /^bytes 0-31\//);
   const invalid = await fetch(`${server.origin}/api/app/android/releases/../latest.json`); assert.equal(invalid.status, 404);

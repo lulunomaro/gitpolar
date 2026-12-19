@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { db, getAccountAccess, getUser, hasSuperAdminPolicy, now } from './store.mjs';
 import { feishuPolicy } from './feishu-access.mjs';
 import { origin, originAliases, feishuLoginOrigins, personalWorkspacesEnabled } from './config.mjs';
@@ -31,7 +31,8 @@ export function feishuCallbackOrigin(current = requestOrigin()) {
   return current;
 }
 export const feishuCallbackUrl = new URL('/auth/feishu/callback', feishuCallbackOrigin(origin)).href;
-const stateName = 'gitpolar_feishu_oauth', attempts = new Map();
+const stateName = 'gitpolar_feishu_oauth', attempts = new Map(), appAuthTickets = new Map();
+const appChallengePattern = /^[A-Za-z0-9_-]{43,128}$/;
 if (hasSuperAdminPolicy()) {
   db.exec(`UPDATE users SET role='admin' WHERE role<>'admin' AND id IN (SELECT user_id FROM site_administrators);
     UPDATE users SET role=CASE WHEN id IN (SELECT user_id FROM feishu_identities) THEN 'writer' ELSE 'reader' END
@@ -72,6 +73,12 @@ function returnPath(value) {
 export function beginFeishu(req,res,params) {
   if (!feishuLoginConfigured) fail(503,'飞书网页登录凭据不完整。');
   const link = params.get('link') === '1', returnTo = returnPath(params.get('returnTo'));
+  const app = params.get('app');
+  const appChallenge = params.get('appChallenge');
+  if (app && app !== 'android') fail(400,'无效的应用登录类型。');
+  if (appChallenge && !appChallengePattern.test(appChallenge)) fail(400,'无效的应用登录挑战值。');
+  if (app === 'android' && !link && !appChallenge) fail(400,'应用登录缺少挑战值。');
+  if (appChallenge && app !== 'android') fail(400,'应用登录挑战值缺少应用类型。');
   const auth = authenticate(req);
   if (link && !auth?.user) fail(401,'请先登录，再绑定飞书账号。');
   const current = requestOrigin(), targetOrigin = feishuCallbackOrigin(current);
@@ -83,17 +90,68 @@ export function beginFeishu(req,res,params) {
     const bounce = new URL('/auth/feishu', targetOrigin);
     if (link) bounce.searchParams.set('link', '1');
     if (returnTo) bounce.searchParams.set('returnTo', returnTo);
+    if (app === 'android') bounce.searchParams.set('app', 'android');
+    if (appChallenge) bounce.searchParams.set('appChallenge', appChallenge);
     res.writeHead(302, {Location: bounce.href}).end();
     return;
   }
   for (const [key,value] of attempts) if (value.expires < Date.now()) attempts.delete(key);
   const state = random(), verifier = random(), redirectUri = new URL('/auth/feishu/callback', targetOrigin).href;
-  attempts.set(state,{verifier,redirectUri,origin:targetOrigin.origin,expires:Date.now()+600000,linkUserId:link?auth.user.id:null,returnTo});
+  attempts.set(state,{verifier,redirectUri,origin:targetOrigin.origin,expires:Date.now()+600000,linkUserId:link?auth.user.id:null,returnTo,
+    app: app === 'android' && !link ? 'android' : null, appChallenge: app === 'android' && !link ? appChallenge : null});
   const authorize = new URL('https://accounts.feishu.cn/open-apis/authen/v1/authorize');
   authorize.search = new URLSearchParams({client_id:loginAppId,redirect_uri:redirectUri,response_type:'code',state,
     code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
   authorize.searchParams.set('prompt','consent');
   res.writeHead(302,{'Set-Cookie':setCookie(stateName,state,600),Location:authorize.href}).end();
+}
+
+function appReturnHtml(link, error = '') {
+  const escape = value => String(value).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
+  const deepLink = error ? `gitpolar://auth/callback?error=${encodeURIComponent(error)}` : link;
+  const intentLink = error ? `intent://auth/callback?error=${encodeURIComponent(error)}#Intent;scheme=gitpolar;package=cn.polarbearplan.gitpolar;end` : `intent://auth/callback?ticket=${encodeURIComponent(link.split('ticket=')[1] || '')}#Intent;scheme=gitpolar;package=cn.polarbearplan.gitpolar;end`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>返回 Gitpolar</title><link rel="stylesheet" href="/login/app-return.css"></head><body><main class="card" data-deep-link="${escape(deepLink)}" data-intent-link="${escape(intentLink)}"><div class="mark">✦</div><h1>${error ? '飞书授权未完成' : '飞书授权已完成'}</h1><p>${error ? '请返回 Gitpolar 查看登录状态并重试。' : '正在返回 Gitpolar 完成登录…'}</p><a class="primary" href="${escape(deepLink)}">返回 Gitpolar App 完成登录</a><a class="secondary" href="${escape(intentLink)}">备用返回方式</a></main><script src="/login/app-return.js" defer></script></body></html>`;
+}
+
+function returnToApp(res, link, error = '') {
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  res.setHeader('Referrer-Policy','no-referrer');
+  const body = appReturnHtml(link, error);
+  res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Content-Length':Buffer.byteLength(body)}).end(body);
+}
+
+function clearExpiredAppTickets() {
+  const nowMs = Date.now();
+  for (const [ticket, record] of appAuthTickets) if (record.expires < nowMs) appAuthTickets.delete(ticket);
+}
+
+function appFailure(attempt, result, res) {
+  if (!attempt?.appChallenge) return false;
+  returnToApp(res, '', result);
+  return true;
+}
+
+export async function exchangeFeishuAppTicket(req, res, params) {
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Referrer-Policy','no-referrer');
+  clearExpiredAppTickets();
+  const ticket = params.get('ticket'), verifier = params.get('verifier');
+  const record = ticket ? appAuthTickets.get(ticket) : null;
+  if (ticket) appAuthTickets.delete(ticket);
+  let valid = Boolean(record && record.expires >= Date.now() && typeof verifier === 'string' && verifier.length <= 128);
+  if (valid) {
+    try {
+      const expected = Buffer.from(record.appChallenge);
+      const actual = Buffer.from(createHash('sha256').update(verifier).digest('base64url'));
+      valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+    } catch { valid = false; }
+  }
+  if (!valid) return res.writeHead(302, {Location:'/login/?auth=failed'}).end();
+  const user = getUser(record.userId);
+  if (!user) return res.writeHead(302, {Location:'/login/?auth=failed'}).end();
+  newSession(res,user,'feishu');
+  res.writeHead(302,{Location:record.destination}).end();
 }
 
 function feishuDisplayName(profile) {
@@ -158,6 +216,7 @@ export async function finishFeishu(req,res,params) {
   const state = params.get('state');
   const attempt = Boolean(state && cookies(req,stateName).includes(state)) && attempts.get(state);
   const redirect = result => {
+    if (appFailure(attempt, result, res)) return;
     const location = attempt?.returnTo ? '/login/?' + new URLSearchParams({auth:result,returnTo:attempt.returnTo}) : '/?auth=' + result;
     res.writeHead(302,{Location:location}).end();
   };
@@ -212,13 +271,22 @@ export async function finishFeishu(req,res,params) {
         throw error;
       }
     }
-    newSession(res,user,'feishu');
-    res.setHeader('Set-Cookie',[res.getHeader('Set-Cookie'),setCookie(stateName,'',0)]);
+    res.setHeader('Set-Cookie',setCookie(stateName,'',0));
     const landing = personalWorkspacesEnabled ? '/#/workbench' : '/procurement/';
     const destination = attempt.returnTo;
     const enteringHome = !destination || (personalWorkspacesEnabled && ['/', '/#/'].includes(destination));
     const personalRoute = destination && (/^\/(?:procurement|warehouse|issues|tasks|exams|homework|dev-issues|links|notifications)\/(?:[?#]|$)/.test(destination) || /^\/#\/(?:files|workbench)(?:[/?]|$)/.test(destination));
-    res.writeHead(302,{Location:enteringHome || (user.personalOnly && !personalRoute) ? landing : destination}).end();
+    const finalDestination = enteringHome || (user.personalOnly && !personalRoute) ? landing : destination;
+    if (attempt.appChallenge) {
+      clearExpiredAppTickets();
+      const ticket = randomBytes(32).toString('base64url');
+      appAuthTickets.set(ticket,{userId:user.id,appChallenge:attempt.appChallenge,destination:finalDestination,expires:Date.now()+120000});
+      returnToApp(res,`gitpolar://auth/callback?ticket=${encodeURIComponent(ticket)}`);
+    } else {
+      newSession(res,user,'feishu');
+      res.setHeader('Set-Cookie',[res.getHeader('Set-Cookie'),setCookie(stateName,'',0)]);
+      res.writeHead(302,{Location:finalDestination}).end();
+    }
   } catch {
     console.error('飞书登录失败，请检查应用配置和网络连接。');
     return redirect('failed');

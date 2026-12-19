@@ -29,6 +29,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -45,6 +46,9 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import android.util.Base64
 
 class MainActivity : AppCompatActivity() {
     private lateinit var root: FrameLayout
@@ -68,6 +72,9 @@ class MainActivity : AppCompatActivity() {
     private val scope = MainScope()
     private val prefs by lazy { getSharedPreferences("gitpolar", MODE_PRIVATE) }
     private val defaultUrl = "https://work.polarbearplan.cn/login/?returnTo=%2F%23%2Fworkbench"
+    private val pendingVerifierKey = "pending_auth_verifier"
+    private val pendingOriginKey = "pending_auth_origin"
+    private val pendingExpiresKey = "pending_auth_expires"
 
     private val fileChooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uris = if (result.resultCode == Activity.RESULT_OK) {
@@ -133,13 +140,73 @@ class MainActivity : AppCompatActivity() {
             progressLine.translationY = bars.top.toFloat()
             insets
         }
-        showLaunchCurtain(); webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl()); addCapsule(); scheduleUpdateCheck()
+        showLaunchCurtain(); addCapsule()
+        if (intent?.data?.let(UrlRouter::parseAppAuthCallback) != null) handleAuthCallbackIntent(intent)
+        else webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl())
+        scheduleUpdateCheck()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() { if (panel != null) closePanel() else if (webView.canGoBack()) webView.goBack() else { showHint("再按一次退出 Gitpolar"); if (lastBack + 2000 > System.currentTimeMillis()) finish() else lastBack = System.currentTimeMillis() } } })
     }
 
     private fun applySystemBarAppearance() { WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !palette.isDark }
     private fun dp(value: Float) = (value * resources.displayMetrics.density).toInt()
-    private fun route(uri: Uri): Boolean { if (uri.scheme in listOf("feishu", "lark", "intent")) { runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }; if (UrlRouter.shouldStayInApp(uri, Uri.parse(currentUrl()).host.orEmpty())) return false; runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }
+    private fun route(uri: Uri): Boolean {
+        val currentHost = Uri.parse(currentUrl()).host.orEmpty()
+        if (UrlRouter.isFeishuAuthStart(uri, currentHost)) { beginAppFeishuAuth(uri); return true }
+        if (UrlRouter.parseAppAuthCallback(uri) != null) { handleAuthCallbackIntent(Intent(Intent.ACTION_VIEW, uri)); return true }
+        if (uri.scheme in listOf("feishu", "lark", "intent")) { runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }
+        if (UrlRouter.shouldStayInApp(uri, currentHost)) return false
+        runCatching { startActivity(UrlRouter.externalIntent(uri)) }
+        return true
+    }
+
+    private fun encodeUrl(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+    private fun beginAppFeishuAuth(source: Uri) {
+        val verifier = encodeUrl(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        val challenge = encodeUrl(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
+        val sourceOrigin = Uri.Builder().scheme(source.scheme).encodedAuthority(source.encodedAuthority).build().toString()
+        val returnTo = source.getQueryParameter("returnTo")
+        prefs.edit().putString(pendingVerifierKey, verifier).putString(pendingOriginKey, sourceOrigin).putLong(pendingExpiresKey, System.currentTimeMillis() + 5 * 60 * 1000).commit()
+        val authUri = Uri.parse(sourceOrigin).buildUpon().path("/auth/feishu").apply {
+            returnTo?.let { appendQueryParameter("returnTo", it) }
+            appendQueryParameter("app", "android")
+            appendQueryParameter("appChallenge", challenge)
+        }.build()
+        showHint("正在通过飞书授权，完成后将自动返回…")
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(this, authUri) }.getOrElse { startActivity(Intent(Intent.ACTION_VIEW, authUri)) }
+    }
+
+    private fun clearPendingAuth() {
+        prefs.edit().remove(pendingVerifierKey).remove(pendingOriginKey).remove(pendingExpiresKey).commit()
+    }
+
+    private fun authErrorMessage(error: String?) = when (error) {
+        "not-allowed" -> "该飞书账号尚未获准加入工作区"
+        "identity-conflict" -> "该飞书身份已绑定其他账号"
+        "cancelled" -> "已取消飞书授权"
+        else -> "飞书登录未完成，请重试"
+    }
+
+    private fun handleAuthCallbackIntent(callbackIntent: Intent?) {
+        val callback = callbackIntent?.data?.let(UrlRouter::parseAppAuthCallback) ?: return
+        if (!callback.ticket.isNullOrBlank()) {
+            val verifier = prefs.getString(pendingVerifierKey, null)
+            val origin = prefs.getString(pendingOriginKey, null)
+            val expires = prefs.getLong(pendingExpiresKey, 0L)
+            clearPendingAuth()
+            if (verifier.isNullOrBlank() || origin.isNullOrBlank() || expires < System.currentTimeMillis()) { showHint("飞书登录已超时，请重试"); webView.loadUrl(homeUrl()); return }
+            val exchange = Uri.parse(origin.trimEnd('/') + "/auth/app-exchange").buildUpon().appendQueryParameter("ticket", callback.ticket).appendQueryParameter("verifier", verifier).build()
+            webView.loadUrl(exchange.toString())
+            return
+        }
+        if (!callback.error.isNullOrBlank()) { clearPendingAuth(); showHint(authErrorMessage(callback.error)); webView.loadUrl(homeUrl()) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthCallbackIntent(intent)
+    }
     private fun currentUrl() = webView.url ?: defaultUrl
     private fun homeUrl() = baseUrl() + "/login/?returnTo=%2F%23%2Fworkbench"
     private fun switchBaseUrl() { val next = if (baseUrl().startsWith("https://")) "http://10.24.4.208:4317" else "https://work.polarbearplan.cn"; prefs.edit().putString("baseUrl", next).putString("url", next + "/login/?returnTo=%2F%23%2Fworkbench").apply(); webView.loadUrl(homeUrl()) }

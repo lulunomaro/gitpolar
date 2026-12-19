@@ -18,7 +18,7 @@ const {api}=await import('./backend/api.mjs');
 const {startCI,autoRun,needsPushEvents}=await import('./backend/ci.mjs');
 const {branches}=await import('./backend/git.mjs');
 const {beginOAuth,finishOAuth}=await import('./backend/oauth.mjs');
-const {beginFeishu,finishFeishu}=await import('./backend/feishu.mjs');
+const {beginFeishu,finishFeishu,exchangeFeishuAppTicket}=await import('./backend/feishu.mjs');
 const {startWarehouseSync}=await import('./backend/feishu-warehouse.mjs');
 const {startCainiaoAutoSync,startProcurementTrashCleanup}=await import('./backend/procurement.mjs');
 const {startProcurementNotifications}=await import('./backend/procurement-notify.mjs');
@@ -69,6 +69,7 @@ const assets=new Map([
   ['/albums/ai.css',['albums/ai.css','text/css; charset=utf-8']],['/albums/app.js',['albums/app.js','text/javascript; charset=utf-8']],['/albums/styles.css',['albums/styles.css','text/css; charset=utf-8']],
   ['/login',['login/index.html','text/html; charset=utf-8']],['/login/',['login/index.html','text/html; charset=utf-8']],
   ['/login/app.js',['login/app.js','text/javascript; charset=utf-8']],['/login/styles.css',['login/styles.css','text/css; charset=utf-8']],
+  ['/login/app-return.js',['login/app-return.js','text/javascript; charset=utf-8']],['/login/app-return.css',['login/app-return.css','text/css; charset=utf-8']],
   ['/login/feishu-mark.png',['login/feishu-mark.png','image/png']],
   ['/login/feishu-illustration.webp',['login/feishu-illustration.webp','image/webp']],
   ...['/app','/app/','/app/index.html'].map(path=>[path,['app/index.html','text/html; charset=utf-8']]),
@@ -242,6 +243,7 @@ async function handle(req,res) {
   if(path==='/auth/logout'&&req.method==='POST')return api(req,res,'/api/logout',url.searchParams,changed,events);
   if(path==='/auth/feishu'&&req.method==='GET')return beginFeishu(req,res,url.searchParams);
   if(path==='/auth/feishu/callback'&&req.method==='GET')return finishFeishu(req,res,url.searchParams);
+  if(path==='/auth/app-exchange'&&req.method==='GET')return exchangeFeishuAppTicket(req,res,url.searchParams);
   if(authProvider==='feishu'&&path.startsWith('/auth/github'))throw new HttpError(403,'当前仅支持飞书登录。');
   if(githubConfigured&&path==='/auth/github'&&req.method==='GET')return beginOAuth(res);
   if(githubConfigured&&path==='/auth/github/callback'&&req.method==='GET')return finishOAuth(req,res,url.searchParams);

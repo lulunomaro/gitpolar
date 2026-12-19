@@ -18,6 +18,7 @@ android { namespace = "cn.polarbearplan.gitpolar"; compileSdk = 36
 dependencies {
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.activity:activity-ktx:1.11.0")
+    implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation("com.google.android.material:material:1.13.0")
