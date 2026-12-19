@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:theme="@style/Theme.Gitpolar" android:label="Gitpolar" android:icon="@mipmap/ic_launcher" android:usesCleartextTraffic="true" android:hardwareAccelerated="true" android:networkSecurityConfig="@xml/network_security_config">
-        <activity android:name=".MainActivity" android:screenOrientation="portrait" android:exported="true" android:launchMode="singleTask">
+        <activity android:name=".MainActivity" android:screenOrientation="portrait" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

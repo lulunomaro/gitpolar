@@ -26,7 +26,7 @@ try {
     apkPath = '/api/app/android/download'
     sha256 = $sha
     sizeBytes = (Get-Item -LiteralPath $target).Length
-    releaseNotes = @('Fix Feishu App OAuth return-to-app login', 'Use PKCE one-time ticket exchange in Gitpolar WebView', 'Keep in-app update and glass workbench support')
+    releaseNotes = @('修复顶部状态栏与挖孔屏重合难点击问题', '升级 macOS 液态玻璃底部悬浮 Dock 与控制中心', '修复遮罩与投影及触控光效，保留飞书 App 授权回跳登录')
     publishedAt = (Get-Date).ToUniversalTime().ToString('o')
     minSupportedVersionCode = 1
     mandatory = $false

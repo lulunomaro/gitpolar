@@ -17,8 +17,10 @@ object MacMotion {
         val scaleX = SpringAnimation(view, DynamicAnimation.SCALE_X).apply { spring = spring(1f, SpringForce.STIFFNESS_LOW, SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY) }
         val scaleY = SpringAnimation(view, DynamicAnimation.SCALE_Y).apply { spring = spring(1f, SpringForce.STIFFNESS_LOW, SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY) }
         view.setOnTouchListener { target, event ->
+            val glass = target.background as? LiquidGlassDrawable
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    glass?.setTouchHighlight(event.x, event.y)
                     scaleX.cancel(); scaleY.cancel()
                     scaleX.spring = spring(.93f, SpringForce.STIFFNESS_MEDIUM, SpringForce.DAMPING_RATIO_NO_BOUNCY)
                     scaleY.spring = spring(.93f, SpringForce.STIFFNESS_MEDIUM, SpringForce.DAMPING_RATIO_NO_BOUNCY)
@@ -27,6 +29,7 @@ object MacMotion {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    glass?.setTouchHighlight(-1f, -1f)
                     scaleX.cancel(); scaleY.cancel()
                     scaleX.spring = spring(1f, SpringForce.STIFFNESS_LOW, SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY)
                     scaleY.spring = spring(1f, SpringForce.STIFFNESS_LOW, SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY)
