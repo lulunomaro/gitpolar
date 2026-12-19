@@ -237,3 +237,18 @@ test('four active recognition slots and 120 requests per five minutes',async t =
   assert.equal(limited.code,'rate_limited');
   assert.equal(f.requests.length,120);
 });
+
+test('category keyword fusion surfaces pending gas spring candidates without auto-receiving',async t => {
+  const f = await fixture(t,[
+    {id:'gs-1',ordinal:1,kind:'standard',name:'ACE GS-12-40-AA-90N 气弹簧',spec:'气动元件',unit:'颗',quantity:4},
+    {id:'gs-2',ordinal:2,kind:'standard',name:'ACE气弹簧GS-12-40',spec:'气动元件',unit:'颗',quantity:4},
+    {id:'tap-1',ordinal:3,kind:'standard',name:'直槽含钴丝锥',spec:'M3',unit:'支',quantity:10},
+  ]);
+  f.response = {sceneType:'express_label',extracted:{keywords:['快递标签','气弹簧','五金'],specs:[]},matches:[]};
+  const gs = await f.post('/ai-recognize?mode=express');
+  assert.deepEqual(gs.matches.map(m => m.itemId).sort(),['gs-1','gs-2']);
+  assert.ok(gs.matches.every(m => m.confidence < .8 && m.autoSelect === false));
+  f.response = {sceneType:'express_label',extracted:{keywords:['丝锥'],specs:['M3']},matches:[]};
+  const tap = await f.post('/ai-recognize?mode=express');
+  assert.deepEqual(tap.matches.map(m => [m.itemId,m.confidence,m.autoSelect]),[['tap-1',.78,false]]);
+});
