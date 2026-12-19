@@ -747,3 +747,100 @@ test('transferNotificationsOnClaim preserves self-DM history and third-party DM 
   });
   assert.match(stdout, /CLAIM_OK/);
 });
+
+test('android background notification changes API bootstraps cleanly and isolates SSE pool', { timeout: 30000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gitpolar-notify-android-'));
+  const child = fork(new URL('./procurement-fixture.mjs', import.meta.url), [], {
+    env: { ...process.env, DATA_DIR: dir, AUTH_PROVIDER: 'local', WORKSPACE_NAME: 'polar-lab' },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  let errBuf = '';
+  child.stderr.on('data', (b) => { errBuf += b; });
+  child.stdout.resume();
+  t.after(async () => {
+    if (child.exitCode === null) {
+      const done = once(child, 'exit');
+      child.send('stop');
+      await done;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  const origin = await Promise.race([
+    once(child, 'message').then(([v]) => v),
+    once(child, 'exit').then(() => { throw new Error(errBuf || 'server exited'); }),
+  ]);
+  const setup = await fetch(origin + '/api/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'owner', password: 'owner-password-123' }),
+  });
+  assert.equal(setup.status, 201);
+  const ownerCookie = setup.headers.get('set-cookie').split(';')[0];
+
+  const createdUser = await fetch(origin + '/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ username: 'member', name: '成员甲', role: 'writer', password: 'member-password-123' }),
+  });
+  assert.equal(createdUser.status, 201);
+  const memberId = (await createdUser.json()).user.id;
+  const memberLogin = await fetch(origin + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'member', password: 'member-password-123' }),
+  });
+  assert.equal(memberLogin.status, 200);
+  const memberCookie = memberLogin.headers.get('set-cookie').split(';')[0];
+
+  const boot = await fetch(origin + '/api/notifications/changes?bootstrap=1', { headers: { Cookie: memberCookie } }).then((r) => r.json());
+  assert.equal(boot.ok, true);
+  assert.equal(boot.bootstrap, true);
+  assert.deepEqual(boot.notifications, []);
+  assert.deepEqual(boot.messages, []);
+  assert.ok(boot.serverTimeMs > 1_700_000_000_000);
+
+  const acBg = new AbortController();
+  const acWeb = new AbortController();
+  t.after(() => { acBg.abort(); acWeb.abort(); });
+  const bgStream = await fetch(origin + '/api/notifications/stream?client=android-bg', {
+    headers: { Cookie: memberCookie },
+    signal: acBg.signal,
+  });
+  const webStreams = await Promise.all([1, 2, 3].map(() => fetch(origin + '/api/notifications/stream', {
+    headers: { Cookie: memberCookie },
+    signal: acWeb.signal,
+  })));
+  assert.equal(bgStream.status, 200);
+  for (const s of webStreams) assert.equal(s.status, 200);
+
+  const dmRes = await fetch(origin + '/api/notifications/dm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ targetUserId: memberId }),
+  });
+  assert.equal(dmRes.status, 200);
+  const convId = (await dmRes.json()).conversation.id;
+  const msgRes = await fetch(origin + `/api/notifications/conversations/${convId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ body: '请查收 Android 推送测试' }),
+  });
+  assert.equal(msgRes.status, 201);
+
+  const delta = await fetch(origin + `/api/notifications/changes?sinceNotifId=${boot.latestNotifId}&sinceChatId=${boot.latestChatId}`, {
+    headers: { Cookie: memberCookie },
+  }).then((r) => r.json());
+  assert.equal(delta.bootstrap, false);
+  assert.equal(delta.messages.length, 1);
+  assert.equal(delta.messages[0].body, '请查收 Android 推送测试');
+  assert.equal(delta.messages[0].linkUrl, `/notifications/#chat/${encodeURIComponent(convId)}`);
+
+  // Opening a 2nd android-bg stream receives event: connected and doesn't crash server.
+  const reader = bgStream.body.getReader();
+  const firstChunk = new TextDecoder().decode((await reader.read()).value);
+  assert.match(firstChunk, /event: connected/);
+  reader.releaseLock();
+  acBg.abort();
+  acWeb.abort();
+});

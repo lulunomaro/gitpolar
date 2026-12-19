@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$VersionName = '', [int]$VersionCode = 0)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -26,7 +26,7 @@ try {
     apkPath = '/api/app/android/download'
     sha256 = $sha
     sizeBytes = (Get-Item -LiteralPath $target).Length
-    releaseNotes = @('修复顶部状态栏与挖孔屏重合难点击问题', '升级 macOS 液态玻璃底部悬浮 Dock 与控制中心', '修复遮罩与投影及触控光效，保留飞书 App 授权回跳登录')
+    releaseNotes = @('App 下载与原生设置入口加入「我的个人资料」', '去除极光背景与覆盖层样式改动，界面与原网页保持一致并保留底部悬浮 Dock', '升级线上更新：原子下载校验 X-Apk-SHA256 与清单摘要、拦截跨站重定向、强更不可跳过', '新增后台实时通知服务（SSE + 周期补漏 + 开机自启 + 桌面角标 + 厂商保活引导）', '首次更换本地签名密钥：旧版 v1.0.2 需先卸载再安装 v1.0.3，后续版本可直连覆盖更新')
     publishedAt = (Get-Date).ToUniversalTime().ToString('o')
     minSupportedVersionCode = 1
     mandatory = $false

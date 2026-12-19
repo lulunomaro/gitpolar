@@ -158,8 +158,10 @@ function runTx(work) {
 // Per-user SSE realtime notification hub (credential-validated & rollback-safe)
 // ---------------------------------------------------------------------------
 const sseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash }>
+const androidBgSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash }>
 const auxSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, requireTeam }>
 const MAX_NOTIFY_SSE_PER_CREDENTIAL = 3;
+const MAX_ANDROID_BG_SSE_PER_CREDENTIAL = 1;
 const MAX_AUX_SSE_PER_CREDENTIAL = 2;
 
 function extractAuthCredential(req) {
@@ -280,21 +282,23 @@ function emitToUsers(userIds, eventName, payload = {}, verify = null) {
       if (!ok) return;
     }
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const uid of uniqueIds) {
-      const set = sseClients.get(uid);
-      if (!set || !set.size) continue;
-      for (const entry of [...set]) {
-        if (entry.res.writableEnded || entry.res.destroyed || !isSseEntryValid(entry)) {
-          closeSseEntry(set, entry);
-          continue;
+    for (const registry of [sseClients, androidBgSseClients]) {
+      for (const uid of uniqueIds) {
+        const set = registry.get(uid);
+        if (!set || !set.size) continue;
+        for (const entry of [...set]) {
+          if (entry.res.writableEnded || entry.res.destroyed || !isSseEntryValid(entry)) {
+            closeSseEntry(set, entry);
+            continue;
+          }
+          try {
+            entry.res.write(frame);
+          } catch {
+            closeSseEntry(set, entry);
+          }
         }
-        try {
-          entry.res.write(frame);
-        } catch {
-          closeSseEntry(set, entry);
-        }
+        if (!set.size) registry.delete(uid);
       }
-      if (!set.size) sseClients.delete(uid);
     }
   });
 }
@@ -302,7 +306,7 @@ function emitToUsers(userIds, eventName, payload = {}, verify = null) {
 export function disconnectUserNotificationStreams(userId, { sessionHash = null, tokenHash = null } = {}) {
   const uid = Number(userId);
   if (!Number.isSafeInteger(uid) || uid < 1) return;
-  for (const registry of [sseClients, auxSseClients]) {
+  for (const registry of [sseClients, androidBgSseClients, auxSseClients]) {
     const set = registry.get(uid);
     if (!set || !set.size) continue;
     for (const entry of [...set]) {
@@ -315,7 +319,7 @@ export function disconnectUserNotificationStreams(userId, { sessionHash = null, 
 }
 
 export function closeNotificationStreams() {
-  for (const registry of [sseClients, auxSseClients]) {
+  for (const registry of [sseClients, androidBgSseClients, auxSseClients]) {
     for (const set of registry.values()) {
       for (const entry of set) {
         try { entry.res.end(); } catch {}
@@ -2383,6 +2387,112 @@ async function readMutateBody(req) {
   return { input, user: freshUser };
 }
 
+function getNotificationChanges(user, params) {
+  const rawNotifId = Number.parseInt(params.get('sinceNotifId') || '0', 10);
+  const rawChatId = Number.parseInt(params.get('sinceChatId') || '0', 10);
+  const sinceNotifId = Number.isSafeInteger(rawNotifId) && rawNotifId > 0 ? rawNotifId : 0;
+  const sinceChatId = Number.isSafeInteger(rawChatId) && rawChatId > 0 ? rawChatId : 0;
+  const bootstrap = params.get('bootstrap') === '1';
+
+  const summary = getNotificationSummary(user);
+  const latestNotifRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM user_notifications WHERE user_id=?').get(user.id);
+  const latestChatRow = db.prepare(`
+    SELECT COALESCE(MAX(m.id), 0) AS maxId
+    FROM chat_messages m
+    JOIN chat_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?
+    JOIN chat_conversations c ON c.id = m.conversation_id AND c.dissolved_at IS NULL
+  `).get(user.id);
+  const latestNotifId = Number(latestNotifRow?.maxId || 0);
+  const latestChatId = Number(latestChatRow?.maxId || 0);
+
+  if (bootstrap) {
+    return {
+      ok: true,
+      bootstrap: true,
+      serverTimeMs: Date.now(),
+      totalUnread: summary.totalUnread,
+      systemUnread: summary.systemUnread,
+      chatUnread: summary.chatUnread,
+      dmUnread: summary.dmUnread,
+      groupUnread: summary.groupUnread,
+      latestNotifId,
+      latestChatId,
+      notifications: [],
+      messages: [],
+    };
+  }
+
+  const notifRows = db.prepare(`
+    SELECT id, category, event_type AS eventType, title, body, link_url AS linkUrl,
+           actor_name AS actorName, created_at AS createdAt
+    FROM user_notifications
+    WHERE user_id = ? AND is_read = 0 AND id > ?
+    ORDER BY id ASC
+    LIMIT 20
+  `).all(user.id, sinceNotifId);
+
+  const chatRows = db.prepare(`
+    SELECT m.id, m.conversation_id AS conversationId, m.sender_id AS senderId, m.kind, m.body,
+           m.created_at AS createdAt, c.kind AS conversationKind, c.title AS conversationTitle
+    FROM chat_messages m
+    JOIN chat_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?
+    JOIN chat_conversations c ON c.id = m.conversation_id AND c.dissolved_at IS NULL
+    WHERE m.id > ? AND m.id > cm.last_read_message_id AND COALESCE(m.sender_id, 0) <> ?
+    ORDER BY m.id ASC
+    LIMIT 20
+  `).all(user.id, sinceChatId, user.id);
+
+  const messages = chatRows.map((row) => {
+    const senderName = row.senderId ? getUserDisplayName(row.senderId) : '系统';
+    let preview = cleanText(row.body, 160);
+    if (!preview) {
+      if (row.kind === 'image') preview = '[图片]';
+      else if (row.kind === 'file') preview = '[文件]';
+      else if (row.kind === 'solitaire') preview = '[接龙]';
+      else preview = '发来一条新消息';
+    }
+    const title = row.conversationKind === 'group'
+      ? (cleanText(row.conversationTitle, 60) || '群聊消息')
+      : senderName;
+    const body = row.conversationKind === 'group' ? `${senderName}：${preview}` : preview;
+    return {
+      id: row.id,
+      conversationId: row.conversationId,
+      conversationKind: row.conversationKind,
+      senderName,
+      title,
+      body,
+      kind: row.kind,
+      linkUrl: `/notifications/#chat/${encodeURIComponent(row.conversationId)}`,
+      createdAt: row.createdAt,
+    };
+  });
+
+  return {
+    ok: true,
+    bootstrap: false,
+    serverTimeMs: Date.now(),
+    totalUnread: summary.totalUnread,
+    systemUnread: summary.systemUnread,
+    chatUnread: summary.chatUnread,
+    dmUnread: summary.dmUnread,
+    groupUnread: summary.groupUnread,
+    latestNotifId,
+    latestChatId,
+    notifications: notifRows.map((r) => ({
+      id: r.id,
+      category: r.category,
+      eventType: r.eventType,
+      title: r.title,
+      body: r.body,
+      actorName: r.actorName,
+      linkUrl: r.linkUrl || '/notifications/',
+      createdAt: r.createdAt,
+    })),
+    messages,
+  };
+}
+
 export async function notificationsApi(req, res, pathname, params) {
   const mutate = !['GET', 'HEAD'].includes(req.method);
   const auth = requireNotifyAuth(req, mutate);
@@ -2393,6 +2503,10 @@ export async function notificationsApi(req, res, pathname, params) {
     return json(res, getNotificationSummary(user));
   }
 
+  if (sub === '/changes' && req.method === 'GET') {
+    return json(res, getNotificationChanges(user, params));
+  }
+
   if (sub === '/stream' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -2400,28 +2514,31 @@ export async function notificationsApi(req, res, pathname, params) {
       'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no',
     });
-    res.write(`event: connected\ndata: ${JSON.stringify({ userId: user.id })}\n\n`);
+    res.write(`event: connected\ndata: ${JSON.stringify({ userId: user.id, serverTimeMs: Date.now() })}\n\n`);
     req.socket.setTimeout(0);
+    const isAndroidBg = params.get('client') === 'android-bg';
+    const registry = isAndroidBg ? androidBgSseClients : sseClients;
+    const maxConn = isAndroidBg ? MAX_ANDROID_BG_SSE_PER_CREDENTIAL : MAX_NOTIFY_SSE_PER_CREDENTIAL;
     const entry = {
       res,
       userId: user.id,
       sessionHash: auth.sessionHash,
       tokenHash: auth.tokenHash,
     };
-    let set = sseClients.get(user.id);
+    let set = registry.get(user.id);
     if (!set) {
       set = new Set();
-      sseClients.set(user.id, set);
+      registry.set(user.id, set);
     }
-    evictExcessSseEntries(set, entry, MAX_NOTIFY_SSE_PER_CREDENTIAL);
+    evictExcessSseEntries(set, entry, maxConn);
     set.add(entry);
     const keepAlive = setInterval(() => {
       if (res.writableEnded || res.destroyed || !isSseEntryValid(entry)) {
         clearInterval(keepAlive);
-        const active = sseClients.get(user.id);
+        const active = registry.get(user.id);
         if (active) {
           closeSseEntry(active, entry);
-          if (!active.size) sseClients.delete(user.id);
+          if (!active.size) registry.delete(user.id);
         } else {
           try { res.end(); } catch {}
         }
@@ -2431,10 +2548,10 @@ export async function notificationsApi(req, res, pathname, params) {
     }, 25_000);
     res.on('close', () => {
       clearInterval(keepAlive);
-      const active = sseClients.get(user.id);
+      const active = registry.get(user.id);
       if (active) {
         active.delete(entry);
-        if (!active.size) sseClients.delete(user.id);
+        if (!active.size) registry.delete(user.id);
       }
     });
     return;
