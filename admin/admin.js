@@ -12,6 +12,7 @@ const sections = new Map([
   ['repositories', {title: '仓库', description: '', endpoint: 'repositories'}],
   ['duties', {title: '职务管理', description: '', endpoint: 'duties'}],
   ['users', {title: '用户', description: '', endpoint: 'users'}],
+  ['agency-accounts', {title: '公司代理账号', description: '', endpoint: 'agency-accounts'}],
   ['super-admins', {title: '超级管理员', description: '', endpoint: 'super-admins'}],
   ['locks', {title: '文件锁', description: '', endpoint: 'locks'}],
   ['deployment', {title: '部署与诊断', description: '', endpoint: 'overview'}],
@@ -183,6 +184,7 @@ async function start() {
       if (el) el.hidden = !fullAdmin;
     }
     $('[data-section="super-admins"]').hidden = !fullAdmin || !session.user.superAdmin;
+    $('[data-section="agency-accounts"]').hidden = !session.user.superAdmin;
     const sysGroup = $('[data-section="deployment"]')?.closest('.nav-group');
     if (sysGroup) sysGroup.hidden = !fullAdmin;
     $('#workspace-name').textContent = session.namespace;
@@ -231,6 +233,8 @@ async function loadSection({refresh = false, focus = false} = {}) {
   $('#mobile-section').textContent = section.title;
   $('#new-user').hidden = key !== 'users' || state.strictFeishu || !isFullAdminSession(state.session);
   $('#new-user').disabled = true;
+  $('#new-agency').hidden = key !== 'agency-accounts' || !state.session?.user?.superAdmin;
+  $('#new-agency').disabled = true;
   $('#refresh').disabled = true;
   $('#refresh').classList.add('refreshing');
   document.title = `${section.title} · 管理后台 · gitpolar`;
@@ -252,8 +256,10 @@ async function loadSection({refresh = false, focus = false} = {}) {
     else if (key === 'deployment') renderDeployment(data);
     else if (key === 'super-admins') renderSuperAdmins(data);
     else if (key === 'duties') renderDuties(data);
+    else if (key === 'agency-accounts') renderAgencyAccounts(data);
     else renderList(key, data);
     $('#new-user').disabled = $('#new-user').hidden;
+    $('#new-agency').disabled = $('#new-agency').hidden;
     $('#announce').textContent = `${section.title}已${refresh ? '刷新' : '加载'}。`;
   } catch (error) {
     if (state.request !== controller || controller.signal.aborted || handleAccess(error)) return;
@@ -1062,6 +1068,65 @@ function updateRows() {
   }
   body.innerHTML = `<div class="table-wrap"><table role="table" aria-labelledby="list-title" class="records ${key}"><thead><tr>${list.columns.map(title => `<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${matches.map(list.row).join('')}</tbody></table></div>`;
 }
+
+function agencyAccountRow(row) {
+  const status = row.enabled ? label('启用', 'green') : label('已停用', 'red');
+  const toggle = row.enabled
+    ? rowAction('agency-toggle', row.userId, '停用', `停用代理账号 ${row.username}`, true)
+    : rowAction('agency-toggle', row.userId, '启用', `启用代理账号 ${row.username}`);
+  return `<tr>${cell('账号', `<div class="item-name"><span class="avatar-letter" aria-hidden="true">${escape(row.username.slice(0, 1).toUpperCase())}</span><div><strong>${escape(row.username)}</strong><small class="metadata">${escape(row.name || '—')}</small></div></div>`, 'lead-cell')}
+    ${cell('公司名称', escape(row.company || '—'))}${cell('状态', status)}${cell('最近登录', time(row.lastLoginAt))}
+    ${cell('操作', `${rowAction('agency-password', row.userId, '重置密码', `重置代理账号 ${row.username} 的密码`)} ${toggle}`, 'action-cell')}</tr>`;
+}
+
+function renderAgencyAccounts(data) {
+  const rows = data.accounts || [];
+  page.innerHTML = `<section class="panel list-panel" aria-labelledby="agency-list-title"><div class="list-toolbar">
+      <h2 id="agency-list-title">${icon('people')}公司代理账号<span class="quantity">${count(rows.length)}</span></h2>
+      <p class="input-hint">代理账号仅能进入采购工作区，停用或重置密码会立即撤销现有会话。</p>
+    </div><div class="table-wrap"><table class="records" aria-label="公司代理账号列表"><thead><tr><th>账号</th><th>公司名称</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${rows.length ? rows.map(agencyAccountRow).join('') : `<tr><td colspan="5"><div class="state-panel"><h2>暂无公司代理账号</h2><p>可使用右上角按钮新建。</p></div></td></tr>`}</tbody></table></div></section>`;
+}
+
+function generatedAgencyPassword() {
+  const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%^&*_-'];
+  const chars = [...sets.map(set => set[Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * set.length)])];
+  const all = sets.join('');
+  while (chars.length < 16) chars.push(all[Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * all.length)]);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * (i + 1));
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+function agencyPasswordInput(id = 'agency-password') {
+  return `<label class="field" for="${id}">密码<input id="${id}" name="password" type="password" minlength="10" maxlength="1024" autocomplete="new-password" required></label>`;
+}
+
+function showCreateAgency() {
+  const password = generatedAgencyPassword();
+  openDialog('agency-create', null, '新建代理账号', `<label class="field" for="agency-username">账号名<input id="agency-username" name="username" required type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="48" pattern="[a-z0-9][a-z0-9_\\-]{2,47}"></label>
+    <label class="field" for="agency-name">显示名称<input id="agency-name" name="name" type="text" maxlength="100" autocomplete="off"></label>
+    <label class="field" for="agency-company">公司名称<input id="agency-company" name="company" type="text" maxlength="200" autocomplete="organization"></label>
+    ${agencyPasswordInput()}<button type="button" class="button small" data-dialog="generate-agency-password">生成强密码</button>`, '创建代理账号', {focus: '#agency-username'});
+  $('#agency-password').value = password;
+}
+
+function showAgencyPassword(account) {
+  openDialog('agency-password', account, `重置 ${account.username} 的密码`, `${agencyPasswordInput('agency-reset-password')}<button type="button" class="button small" data-dialog="generate-agency-password">生成强密码</button>`, '确认重置密码', {danger: true, focus: '#agency-reset-password'});
+  $('#agency-reset-password').value = generatedAgencyPassword();
+}
+
+function showAgencyToggle(account) {
+  const action = account.enabled ? '停用' : '启用';
+  openDialog('agency-toggle', account, `${action} ${account.username}？`, notice(account.enabled ? '停用后，该账号已有的浏览器会话会立即失效。' : '启用后，该账号可以重新使用已配发的密码登录采购工作区。'), `确认${action}`, {danger: account.enabled, focus: '#dialog-cancel'});
+}
+
+function showAgencyCreated(account, password) {
+  openDialog('agency-created', account, '代理账号已创建', `${notice('请将下面的账号和初始密码安全地配发给代理方。关闭后页面不会再次显示初始密码。', true)}${detailRows([
+    ['账号名', `<code>${escape(account.username)}</code>`], ['显示名称', escape(account.name || '—')], ['公司名称', escape(account.company || '—')],
+  ])}<div class="clone-block"><h3>初始密码</h3><div class="code-line"><code>${escape(password)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制初始密码">${icon('copy')}</button></div></div>`);
+}
 let modalClearTimer = null;
 function openDialog(kind, record, title, body, saveLabel = '', {danger = false, focus = ''} = {}) {
   clearTimeout(modalClearTimer);
@@ -1274,6 +1339,18 @@ async function submitDialog(event) {
       path = `/api/admin/locks/${id}`; options = {method: 'DELETE'}; success = '已解除文件锁。'; break;
     case 'logout':
       path = '/api/logout'; options = {method: 'POST'}; success = '已退出登录。'; break;
+    case 'agency-create':
+      path = '/api/admin/agency-accounts';
+      options = {method: 'POST', body: {username: values.get('username').trim(), name: values.get('name').trim(), company: values.get('company').trim(), password: values.get('password')}};
+      success = '已创建公司代理账号。'; break;
+    case 'agency-password':
+      path = `/api/admin/agency-accounts/${encodeURIComponent(record.userId)}/password`;
+      options = {method: 'POST', body: {password: values.get('password')}};
+      success = '已重置代理账号密码并撤销现有会话。'; break;
+    case 'agency-toggle':
+      path = `/api/admin/agency-accounts/${encodeURIComponent(record.userId)}`;
+      options = {method: 'PATCH', body: {enabled: !record.enabled}};
+      success = record.enabled ? '已停用公司代理账号。' : '已启用公司代理账号。'; break;
     default: return;
   }
   const reqToken = state.request;
@@ -1288,6 +1365,7 @@ async function submitDialog(event) {
     const result = await api(path, options);
     const self = record && isSelf(record);
     const editedSection = state.section;
+    const createdAgencyPassword = kind === 'agency-create' ? String(values.get('password') || '') : '';
     closeDialog();
     if (kind === 'assign-duty') {
       if (state.section === 'duties') {
@@ -1317,6 +1395,7 @@ async function submitDialog(event) {
     } else {
       await loadSection({refresh: true});
     }
+    if (kind === 'agency-create' && result.account) showAgencyCreated(result.account, createdAgencyPassword);
     if ($('#workspace').hidden) return;
     toast(success);
     if (state.section === editedSection) {
@@ -1361,6 +1440,11 @@ modalContent.addEventListener('click', event => {
     case 'password': showPassword(state.dialog.record); break;
     case 'credentials': showRevoke(state.dialog.record); break;
     case 'copy': copyLine(button); break;
+    case 'generate-agency-password': {
+      const input = modalContent.querySelector('input[name="password"]');
+      if (input) { input.value = generatedAgencyPassword(); input.focus(); }
+      break;
+    }
   }
 });
 modal.addEventListener('cancel', event => { event.preventDefault(); if (!state.saving) closeDialog(); });
@@ -1446,6 +1530,16 @@ page.addEventListener('click', event => {
     }
     case 'unlock': showUnlock(byId(state.data.locks, id)); break;
     case 'copy': copyLine(button); break;
+    case 'agency-password': {
+      const account = (state.data.accounts || []).find(row => String(row.userId) === id);
+      if (account) showAgencyPassword(account);
+      break;
+    }
+    case 'agency-toggle': {
+      const account = (state.data.accounts || []).find(row => String(row.userId) === id);
+      if (account) showAgencyToggle(account);
+      break;
+    }
     case 'clear-filter': {
       const filter = filters[state.section];
       filter.query = ''; filter.value = '';
@@ -1457,6 +1551,7 @@ page.addEventListener('click', event => {
 
 $('#refresh').addEventListener('click', () => loadSection({refresh: true}));
 $('#new-user').addEventListener('click', showCreateUser);
+$('#new-agency').addEventListener('click', showCreateAgency);
 $('#logout').addEventListener('click', () => openDialog('logout', null, '退出 gitpolar？', '', '退出登录', {focus: '#dialog-cancel'}));
 $('#mobile-nav').addEventListener('click', event => {
   const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';

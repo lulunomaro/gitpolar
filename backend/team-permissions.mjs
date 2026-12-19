@@ -5,7 +5,7 @@ import { createNotification, getUserDisplayName } from './notifications.mjs';
 
 // 采购职责和全站权限均可分给待首次登录的团队成员。
 const roleMembers = `SELECT u.id,u.username,u.display_name AS name,u.role,u.club_office AS clubOffice,d.departments,d.pending AS directoryPending FROM users u
-  LEFT JOIN feishu_directory_members d ON d.user_id=u.id WHERE ` + (authProvider === 'feishu'
+  LEFT JOIN feishu_directory_members d ON d.user_id=u.id WHERE NOT EXISTS (SELECT 1 FROM agency_accounts aa WHERE aa.user_id=u.id) AND ` + (authProvider === 'feishu'
   ? `(EXISTS (SELECT 1 FROM feishu_identities f WHERE f.user_id=u.id)
       OR EXISTS (SELECT 1 FROM personal_workspaces p WHERE p.user_id=u.id))`
   : '1');

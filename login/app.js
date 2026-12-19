@@ -5,6 +5,11 @@ const errorText = document.querySelector('#error');
 const scan = document.querySelector('#scan');
 const qr = document.querySelector('#qr');
 const cancelButton = document.querySelector('#cancel');
+const agencyToggle = document.querySelector('#agency-toggle');
+const agency = document.querySelector('#agency');
+const agencyForm = document.querySelector('#agency-form');
+const agencySubmit = document.querySelector('#agency-submit');
+const agencyBack = document.querySelector('#agency-back');
 const flowKey = 'gitpolar.feishu.pending';
 let webLogin = false;
 let feishuLoginUrl = null;
@@ -13,6 +18,7 @@ let pending;
 let timer;
 let polling = false;
 let officialTab;
+let agencyMode = new URLSearchParams(location.search).get('mode') === 'agency';
 
 function returnPath(value) {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return '/';
@@ -23,9 +29,25 @@ function returnPath(value) {
 const query = new URLSearchParams(location.search);
 let destination = returnPath(query.get('returnTo'));
 
+function agencyReturnPath() {
+  return destination.startsWith('/procurement/') ? destination : '/procurement/';
+}
+
 function showError(text = '') {
   errorText.textContent = text;
   errorText.hidden = !text;
+}
+
+function showAgencyForm(show = true) {
+  agencyMode = show;
+  agency.hidden = !show;
+  agencyToggle.hidden = show;
+  button.hidden = show || Boolean(pending);
+  if (show) {
+    scan.hidden = true;
+    showError();
+    document.querySelector('#agency-username').focus();
+  }
 }
 
 async function request(path, method = 'GET') {
@@ -47,7 +69,7 @@ async function readSettings() {
   if (session.user) {
     writeCachedSession(session);
     remember(null);
-    location.replace(destination);
+    location.replace(session.user.agency ? agencyReturnPath() : destination);
     return false;
   }
   clearCachedSession();
@@ -155,6 +177,33 @@ async function signIn() {
   }
 }
 
+async function agencySignIn(event) {
+  event.preventDefault();
+  agencySubmit.disabled = true;
+  showError();
+  try {
+    const values = new FormData(agencyForm);
+    const response = await fetch('/api/login/agency', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+      body: JSON.stringify({username: values.get('username'), password: values.get('password')}),
+      signal: AbortSignal.timeout(30000),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(typeof payload.error === 'string' ? payload.error : '账号或密码不正确，或账号已停用。');
+      error.status = response.status;
+      throw error;
+    }
+    clearCachedSession({broadcast: false});
+    location.replace(agencyReturnPath());
+  } catch (error) {
+    showError(error.status === 429 ? '登录尝试过于频繁，请稍后再试。' : error.message || '登录失败，请重试。');
+  } finally {
+    agencySubmit.disabled = false;
+  }
+}
+
 async function openOfficial() {
   const flow = pending;
   if (!flow) return;
@@ -212,11 +261,15 @@ async function boot() {
   } catch (error) {
     showError(error.status === 404 ? '登录服务需要更新，请联系管理员。' : error.message || '暂时无法读取登录状态，请重试。');
   } finally {
+    if (agencyMode) showAgencyForm(true);
     button.disabled = false;
   }
 }
 
 button.addEventListener('click', signIn);
+agencyToggle.addEventListener('click', () => showAgencyForm(true));
+agencyBack.addEventListener('click', () => showAgencyForm(false));
+agencyForm.addEventListener('submit', agencySignIn);
 document.querySelector('#open-official').addEventListener('click', openOfficial);
 cancelButton.addEventListener('click', cancelScan);
 window.addEventListener('pageshow', event => { if (event.persisted) poll(); });

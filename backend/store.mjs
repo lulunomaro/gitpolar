@@ -22,6 +22,15 @@ db.exec(`
     role TEXT NOT NULL CHECK(role IN ('admin','writer','reader')), created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS agency_accounts (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    company TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_login_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS personal_workspaces (
     user_id INTEGER PRIMARY KEY REFERENCES users(id), open_id TEXT NOT NULL UNIQUE, tenant_key TEXT NOT NULL,
     created_at TEXT NOT NULL

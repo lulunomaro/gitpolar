@@ -24,6 +24,7 @@ import {
 import { categories, disciplineIds, itemCategory, knownCategory } from './procurement-categories.mjs';
 import { makeProcurementReport, reportTypes } from './procurement-reports.mjs';
 import { matchInventoryBatch } from './procurement-inventory-match.mjs';
+import { isActiveAgencyAccount } from './agency.mjs';
 
 import { quoteWorkflow, activeLine, quoteJoin, quoteFields, itemReturnJoin, itemReturnFields, revisionSource, orderable } from './procurement-quotes.mjs';
 import {
@@ -311,7 +312,8 @@ export function account(req, {recordUsage = true} = {}) {
   const auth = authenticate(req, {includePersonal:true, recordUsage});
   if (!auth?.user) fail(401, '请先登录 gitpolar。');
   if (req.method !== 'GET' && !auth.token) requireOrigin(req);
-  const membership = req.procurementIdentity?.id === auth.user.id ? req.procurementIdentity.membership : null;
+  const membership = auth.user.agency ? {teamIds:[],available:true,notice:''}
+    : req.procurementIdentity?.id === auth.user.id ? req.procurementIdentity.membership : null;
   return {...auth.user, membership};
 }
 
@@ -442,6 +444,7 @@ function reviewLeads(teamId) {
 
 export function isChief(user) {
   if (!user?.id) return false;
+  if (user.agency && isActiveAgencyAccount(user.id)) return true;
   return Boolean(db.prepare('SELECT 1 FROM pc_effective_chiefs WHERE user_id=? LIMIT 1').get(user.id));
 }
 
@@ -704,6 +707,7 @@ function removeCainiaoManager(user, input) {
 
 export function canManageWarehouse(user) {
   if (!user) return false;
+  if (user.agency) return false;
   return (user.role === 'admin' && !user.personalOnly) || Boolean(db.prepare("SELECT 1 FROM pc_assignments WHERE user_id=? AND role='storekeeper' LIMIT 1").get(user.id));
 }
 
@@ -802,7 +806,7 @@ function meta(user) {
       )`).get()),
   } : null;
   const isOrgLeader = Boolean(
-    !user.personalOnly &&
+    !user.personalOnly && !user.agency &&
     db.prepare(`SELECT 1 FROM org_team_leaders l
       WHERE l.user_id=? AND NOT EXISTS (SELECT 1 FROM feishu_directory_members d WHERE d.user_id=l.user_id AND d.listed=0)
       LIMIT 1`).get(user.id)
@@ -816,7 +820,7 @@ function meta(user) {
     cainiaoManager, cainiaoPrincipal:cainiaoManagers[0] || null, cainiaoManagers,
     leads:leads.map(({teamId,userId,name,username}) => ({teamId,userId,name,username})),
     dutySources,
-    canSeeInventory:!user.personalOnly || canManageWarehouse(user),
+    canSeeInventory:Boolean(user.agency || !user.personalOnly || canManageWarehouse(user)),
     revocableRequests: listRevocableRequests(user),
     trashRetentionDays: TRASH_RETENTION_DAYS,
     users: navigation.manageDuties ? roleMemberList() : []
@@ -3167,7 +3171,7 @@ function bridgePackage(res,user) {
 // `changed` is the Git repository SSE publisher. Procurement data is scoped per account.
 export async function procurementApi(req, res, pathname, params, changed) {
   const signed = account(req);
-  req.procurementIdentity = {id:signed.id,membership:await procurementMembership(signed)};
+  req.procurementIdentity = {id:signed.id,membership:signed.agency ? {teamIds:[],available:true,notice:''} : await procurementMembership(signed)};
   const user = account(req);
   const route = pathname.slice('/api/procurement'.length);
   const read = fn => json(res, transaction(fn, false));
@@ -3286,7 +3290,7 @@ export async function procurementApi(req, res, pathname, params, changed) {
     if (thumb && req.method === 'PUT') return json(res, await saveThumb(req, params, user, id));
   }
   if (route === '/inventory' && req.method === 'GET') {
-    if (user.personalOnly && !canManageWarehouse(user)) fail(403,'此账号可访问采购申请。');
+    if (user.personalOnly && !user.agency && !canManageWarehouse(user)) fail(403,'此账号可访问采购申请。');
     return read(() => inventory(params));
   }
   if (route === '/inventory/match' && req.method === 'POST') {

@@ -88,7 +88,7 @@ async function remoteInventory(params) {
     hasMore:Boolean(data?.has_more),nextPageToken:data?.page_token||''};
 }
 export async function warehouseApi(req,res,pathname,params) {
-  const auth=authenticate(req);if(!auth?.user)fail(401,'请先登录 gitpolar。');
+  const auth=authenticate(req,{includePersonal:true});if(!auth?.user)fail(401,'请先登录 gitpolar。');
   if(req.method !== 'GET' && !auth.token)requireOrigin(req);
   if(pathname==='/api/procurement/feishu/status'&&req.method==='GET')return json(res,status(auth.user));
   if(pathname==='/api/procurement/feishu/inventory'&&req.method==='GET')return json(res,await remoteInventory(params));

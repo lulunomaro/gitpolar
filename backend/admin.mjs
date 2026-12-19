@@ -11,6 +11,7 @@ import { feishuLoginConfigured,feishuCallbackUrl } from './feishu.mjs';
 import { feishuCliStatus } from './feishu-cli.mjs';
 import { requestOrigin } from './request-origin.mjs';
 import { createNotification, disconnectUserNotificationStreams, getUserDisplayName } from './notifications.mjs';
+import { createAgencyAccount, listAgencyAccounts, resetAgencyPassword, updateAgencyAccount } from './agency.mjs';
 
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
 const versions = Promise.all([
@@ -403,6 +404,27 @@ export async function adminApi(req,res,pathname,params,changed) {
       return json(res, getAdminDutiesPayload(fresh.user));
     }
     fail(405, '不支持此请求方法。');
+  }
+  if (pathname === '/api/admin/agency-accounts' || /^\/api\/admin\/agency-accounts\/[1-9][0-9]*(?:\/password)?$/.test(pathname)) {
+    const agencyActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
+    if (!agencyActor.superAdmin) fail(403, '只有完整超级管理员可以管理公司代理账号。');
+    if (pathname === '/api/admin/agency-accounts' && req.method === 'GET') {
+      return json(res, {accounts:listAgencyAccounts()});
+    }
+    if (pathname === '/api/admin/agency-accounts' && req.method === 'POST') {
+      const value = await values(req, ['username','name','company','password']);
+      return json(res, {account:await createAgencyAccount({...value, createdBy:agencyActor.id})}, 201);
+    }
+    const match = pathname.match(/^\/api\/admin\/agency-accounts\/([1-9][0-9]*)(?:\/(password))?$/);
+    const id = Number(match[1]);
+    if (match[2] === 'password' && req.method === 'POST') {
+      const value = await values(req, ['password']);
+      return json(res, await resetAgencyPassword(id, value.password));
+    }
+    if (!match[2] && req.method === 'PATCH') {
+      const value = await values(req, ['name','company','enabled']);
+      return json(res, {account:await updateAgencyAccount(id, value)});
+    }
   }
   const actor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
   const refresh = params.get('refresh') === '1';

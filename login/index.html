@@ -20,6 +20,20 @@
         <button id="login" type="button" disabled>
           <img src="/login/feishu-mark.png" width="22" height="22" alt="">使用飞书登录
         </button>
+        <div class="login-divider" aria-hidden="true"><span>或</span></div>
+        <button id="agency-toggle" class="secondary-login" type="button">公司代理登录</button>
+        <section id="agency" aria-labelledby="agency-title" hidden>
+          <h1 id="agency-title" tabindex="-1">公司代理登录</h1>
+          <p class="agency-subtitle">使用管理员配发的账号和密码登录采购工作区</p>
+          <form id="agency-form" autocomplete="on">
+            <label for="agency-username">账号</label>
+            <input id="agency-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+            <label for="agency-password">密码</label>
+            <input id="agency-password" name="password" type="password" autocomplete="current-password" required>
+            <button id="agency-submit" class="agency-submit" type="submit">登录</button>
+            <button id="agency-back" class="agency-back" type="button">返回飞书登录</button>
+          </form>
+        </section>
         <section id="scan" aria-labelledby="scan-title" hidden>
           <h1 id="scan-title" tabindex="-1">用飞书扫码登录</h1>
           <img id="qr" width="224" height="224" alt="本次飞书官方授权二维码">

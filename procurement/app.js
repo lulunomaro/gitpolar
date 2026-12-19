@@ -1018,7 +1018,7 @@ function renderLiveStockBanner(result) {
   host.innerHTML = `<div class="pc-stock-alert${hasStock ? '' : ' is-transit-only'}">
     <div class="pc-stock-alert-head">
       <span class="pc-stock-alert-title">${icon('stock')}${hasStock ? `库存配对提醒：仓库已有 ${stock.length} 条匹配物料，请核对库存避免重复发件` : `在途采购提醒：已有 ${transit.length} 条相同或相近物料正在采购/待入库`}</span>
-      ${!meta?.user?.personalOnly ? `<a class="text-btn" href="#stock">查看库存台账</a>` : ''}
+      ${(!meta?.user?.personalOnly || meta?.user?.agency) ? `<a class="text-btn" href="#stock">查看库存台账</a>` : ''}
     </div>
     ${rowsHtml}
     ${transitHtml}
@@ -1249,7 +1249,7 @@ function scheduleCartStockMatch() {
     const curSummary = $('#pc-cart-stock-summary');
     if (curSummary) {
       if (stockHitCount > 0) {
-        curSummary.innerHTML = `<span>${icon('stock')} <strong>库存配对提醒：</strong>当前清单中有 <strong>${stockHitCount}</strong> 项在本地仓库已有库存，请确认数量避免重复采购。</span>${!meta?.user?.personalOnly ? `<a class="text-btn" href="#stock">查看库存</a>` : ''}`;
+        curSummary.innerHTML = `<span>${icon('stock')} <strong>库存配对提醒：</strong>当前清单中有 <strong>${stockHitCount}</strong> 项在本地仓库已有库存，请确认数量避免重复采购。</span>${(!meta?.user?.personalOnly || meta?.user?.agency) ? `<a class="text-btn" href="#stock">查看库存</a>` : ''}`;
         curSummary.hidden = false;
       } else {
         curSummary.hidden = true;

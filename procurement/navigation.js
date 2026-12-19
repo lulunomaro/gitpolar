@@ -34,6 +34,8 @@ export function mountProcurementTabs(nav, inWarehouse = false) {
   return {
     update(access) {
       const permLink = link('permissions');
+      const warehouseLink = link('warehouse');
+      if (warehouseLink) warehouseLink.hidden = Boolean(access.user?.agency);
       permLink.hidden = !(access.manageDuties || access.cainiaoManager || access.procurementChief || access.cncManager);
       if (!access.manageDuties && access.cainiaoManager) {
         permLink.innerHTML = `${procurementIcon('truck')}菜鸟驿站同步`;

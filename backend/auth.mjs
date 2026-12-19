@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { db, getAccountAccess, getUser, userCount, now } from './store.mjs';
 import { cookieName, sessionSeconds, authProvider, personalWorkspacesEnabled } from './config.mjs';
 import { requestOrigin, sharesHttpHostname } from './request-origin.mjs';
+import { getAgencyAccount, isActiveAgencyAccount, toAgencyUser } from './agency.mjs';
 export const hash = text => createHash('sha256').update(text).digest('hex');
 export const random = () => randomBytes(32).toString('base64url');
 const scrypt = promisify(derive);
@@ -76,6 +77,13 @@ function resolveCookieSession(req, {includePersonal = false} = {}) {
       }
       continue;
     }
+    if (record.provider === 'agency') {
+      if (!includePersonal || !isActiveAgencyAccount(record.user_id)) continue;
+      const account = getAgencyAccount(record.user_id);
+      const user = getUser(record.user_id);
+      if (account && user) return {user:toAgencyUser(user, account), secret};
+      continue;
+    }
     if (authProvider !== 'feishu') {
       const user = getUser(record.user_id);
       if (user) return {user, secret};
@@ -96,7 +104,7 @@ export function authenticate(req, {includePersonal = false, recordUsage = true} 
     const record = db.prepare('SELECT id,user_id FROM tokens WHERE hash=?').get(hash(token));
     const account = record && getAccountAccess(record.user_id);
     const user = account?.user;
-    if (user && (authProvider !== 'feishu' || account.feishuTeam) && (!username || user.username.toLowerCase() === username.toLowerCase())) {
+    if (user && !getAgencyAccount(record.user_id) && (authProvider !== 'feishu' || account.feishuTeam) && (!username || user.username.toLowerCase() === username.toLowerCase())) {
       if (recordUsage) db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(now(),record.id);
       return { user, token: true };
     }

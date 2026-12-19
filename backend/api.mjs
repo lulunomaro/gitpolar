@@ -46,12 +46,28 @@ import { exportSerpentActivity } from './album-export.mjs';
 import { albumPullApi } from './album-pulls.mjs';
 import { albumAiApi } from './album-ai.mjs';
 import { albumRefError } from './album-policy.mjs';
+import { checkAgencyLoginLimit, checkAgencyPassword, clearAgencyLoginFailures, findAgencyLoginRecord, getAgencyAccount, recordAgencyLogin, recordAgencyLoginFailure, toAgencyUser } from './agency.mjs';
 
 function account(req,res,mutate=false) {
   const auth=authenticate(req);if(!auth)fail(401,'请登录或使用 gitpolar 访问令牌。');
   if(mutate&&!auth.token)requireOrigin(req);return auth.user;
 }
+
+function rejectAgencyOutsideProcurement(req, pathname) {
+  const auth = authenticate(req, {includePersonal:true});
+  if (!auth?.user?.agency) return;
+  const preserveRequireAuth = pathname === '/api/users' || pathname === '/api/repos' || pathname.startsWith('/api/repos/')
+    || pathname === '/api/tokens' || pathname.startsWith('/api/tokens/') || pathname.startsWith('/api/admin')
+    || pathname === '/api/events' || pathname === '/api/repository-context/resolve'
+    || pathname === '/api/firmware' || pathname.startsWith('/api/firmware/');
+  if (preserveRequireAuth) return;
+  const allowed = pathname === '/api/session' || pathname === '/api/logout' || pathname === '/api/health'
+    || pathname === '/api/login/agency' || pathname === '/api/me/appearance' || pathname.startsWith('/api/me/appearance/')
+    || pathname === '/api/procurement' || pathname.startsWith('/api/procurement/');
+  if (!allowed) fail(403, '公司代理账号仅可访问采购工作区。');
+}
 export async function api(req,res,pathname,params,changed,events) {
+  rejectAgencyOutsideProcurement(req, pathname);
   if(pathname==='/api/issue-hub'||pathname.startsWith('/api/issue-hub/')) return issueHubApi(req,res,pathname,params,changed);
   if(pathname==='/api/tasks'||pathname.startsWith('/api/tasks/')) return tasksApi(req,res,pathname,params);
   if(pathname==='/api/exams'||pathname.startsWith('/api/exams/')) return examsApi(req,res,pathname,params);
@@ -73,12 +89,13 @@ export async function api(req,res,pathname,params,changed,events) {
   if(pathname==='/api/albums' && req.method==='GET') { requireAuth(req,res); return json(res,await albumList()); }
   if(pathname==='/api/session' && req.method==='GET') {
     const auth=restoreBrowserSession(req,res),origin=requestOrigin(),feishuOrigin=feishuCallbackOrigin(origin);
+    const agency = Boolean(auth?.user?.agency);
     const team=!auth?.user?.personalOnly;
     const avatars=auth?Object.fromEntries(db.prepare('SELECT u.username,a.version FROM profile_avatars a JOIN users u ON u.id=a.user_id WHERE u.id=? OR (?=1 AND NOT EXISTS(SELECT 1 FROM personal_workspaces w WHERE w.user_id=u.id))').all(auth.user.id,+team).map(v=>[v.username,v.version])):{};
     const adminConsole = Boolean(team && auth?.user && canAccessDutiesAdmin(auth.user));
     const adminDutyOnly = Boolean(adminConsole && auth?.user && !isFullSiteAdmin(auth.user));
     const autoApproval = Boolean(team && auth?.user && hasAnyApprovalPermission(auth.user));
-    return json(res,{avatars,uploadLimits,mode:'server',namespace,origin:origin.origin,user:auth?.user?{...auth.user,login:auth.user.username}:null,authProvider,setupRequired:!userCount(),feishuLoginMethod:dedicatedFeishuLogin||feishuLoginConfigured?'web':'cli',feishuLoginUrl:feishuLoginConfigured?new URL('/auth/feishu',feishuOrigin).href:null,feishuCallbackUrl:new URL('/auth/feishu/callback',feishuOrigin).href,feishuLinked:Boolean(auth?.user && (auth.user.personalOnly || hasFeishuIdentity(auth.user.id))),callbackUrl:new URL('/auth/github/callback',origin).href,loginUrl:authProvider!=='feishu'&&githubConfigured?new URL('/auth/github',origin).href:null,capabilities:{personalWorkbench:personalWorkspacesEnabled,procurement:true,admin:team,adminConsole,adminDutyOnly,autoApproval,repositoryContext:team,git:team,lfs:team,locks:team,cad:team,preview:team,hydratedArchives:team,history:team,ssh:false,issues:true,tasks:true,exams:true,homework:true,devIssues:true,collabDocs:true,notifications:true,pulls:team,firmware:team&&Boolean(firmwareRepository)}});
+    return json(res,{avatars,uploadLimits,mode:'server',namespace,origin:origin.origin,user:auth?.user?{...auth.user,login:auth.user.username}:null,authProvider,agencyLoginEnabled:true,setupRequired:!userCount(),feishuLoginMethod:dedicatedFeishuLogin||feishuLoginConfigured?'web':'cli',feishuLoginUrl:feishuLoginConfigured?new URL('/auth/feishu',feishuOrigin).href:null,feishuCallbackUrl:new URL('/auth/feishu/callback',feishuOrigin).href,feishuLinked:Boolean(auth?.user && (auth.user.personalOnly || hasFeishuIdentity(auth.user.id))),callbackUrl:new URL('/auth/github/callback',origin).href,loginUrl:authProvider!=='feishu'&&githubConfigured?new URL('/auth/github',origin).href:null,capabilities:{personalWorkbench:agency?false:personalWorkspacesEnabled,procurement:true,admin:agency?false:team,adminConsole:agency?false:adminConsole,adminDutyOnly:agency?false:adminDutyOnly,autoApproval:agency?false:autoApproval,repositoryContext:agency?false:team,git:agency?false:team,lfs:agency?false:team,locks:agency?false:team,cad:agency?false:team,preview:agency?false:team,hydratedArchives:agency?false:team,history:agency?false:team,ssh:false,issues:agency?false:true,tasks:agency?false:true,exams:agency?false:true,homework:agency?false:true,devIssues:agency?false:true,collabDocs:agency?false:true,notifications:agency?false:true,pulls:agency?false:team,firmware:agency?false:team&&Boolean(firmwareRepository)}});
   }
   if(pathname==='/api/setup' && req.method==='POST') {
     if(authProvider==='feishu')fail(403,'当前仅支持飞书登录。');
@@ -90,6 +107,28 @@ export async function api(req,res,pathname,params,changed,events) {
     const record=typeof values.username==='string'&&db.prepare('SELECT * FROM users WHERE username=?').get(values.username);
     if(!record||!await checkPassword(values.password,record.password_hash))fail(401,'用户名或密码不正确。');
     const user=getUser(record.id);newSession(res,user);return json(res,{user});
+  }
+  if(pathname==='/api/login/agency' && req.method==='POST') {
+    requireOrigin(req);
+    const values = await body(req);
+    const username = typeof values.username === 'string' ? values.username.trim() : '';
+    const ip = req.socket.remoteAddress || 'unknown';
+    const limit = checkAgencyLoginLimit(ip, username);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfter));
+      fail(429, '登录尝试过于频繁，请稍后再试。');
+    }
+    const record = findAgencyLoginRecord(username);
+    const validPassword = await checkAgencyPassword(values.password, record?.passwordHash);
+    if (!record || !record.enabled || !validPassword) {
+      recordAgencyLoginFailure(ip, username);
+      fail(401, '账号或密码不正确，或账号已停用。');
+    }
+    clearAgencyLoginFailures(ip, username);
+    recordAgencyLogin(record.id);
+    const agencyUser = toAgencyUser(getUser(record.id), getAgencyAccount(record.id));
+    newSession(res, agencyUser, 'agency');
+    return json(res, {user:agencyUser, redirectTo:'/procurement/'});
   }
   if(pathname==='/api/logout' && req.method==='POST') {
     const auth=authenticate(req,{includePersonal:true});if(!auth)fail(401,'请先登录。');
@@ -373,4 +412,3 @@ export async function api(req,res,pathname,params,changed,events) {
   }
   fail(404,'找不到该 API 接口。');
 }
-
