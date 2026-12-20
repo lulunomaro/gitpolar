@@ -331,11 +331,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .drawer-section h2 { color: var(--muted); font-size: 12px; }
 #pinned-nav a { gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .drawer-footer { display: flex; gap: 10px; margin-top: auto; padding: 24px 8px 0; font-size: 12px; color: var(--muted); }
-#dialog { width: min(560px, calc(100% - 32px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: var(--float-shadow); }
+#dialog { width: min(560px, calc(100% - 32px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: var(--float-shadow); overflow: hidden; overscroll-behavior: contain; }
+#dialog[open] { display: flex; flex-direction: column; }
+#dialog::backdrop { touch-action: none; }
+html:has(dialog[open]), body:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
+html.gp-android-app #dialog[open] { max-height: calc(100dvh - 104px); margin-top: 12px; margin-bottom: 92px; }
 #dialog.is-search { width: min(680px, calc(100% - 32px)); align-self: start; margin-top: 90px; }
-.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--muted-bg); }
+.dialog-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--muted-bg); }
 .dialog-head h2 { font-size: 14px; font-weight: 600; }
-.dialog-body { padding: 16px; }
+.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y; padding: 16px; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 .dialog-note { color: var(--muted); font-size: 13px; }
 .dialog-note code { overflow-wrap: anywhere; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 20px; }

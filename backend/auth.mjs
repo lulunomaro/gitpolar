@@ -4,6 +4,7 @@ import { db, getAccountAccess, getUser, userCount, now } from './store.mjs';
 import { cookieName, sessionSeconds, authProvider, personalWorkspacesEnabled } from './config.mjs';
 import { requestOrigin, sharesHttpHostname } from './request-origin.mjs';
 import { getAgencyAccount, isActiveAgencyAccount, toAgencyUser } from './agency.mjs';
+import { getBitLearnerAccount, isActiveBitLearnerAccount, toBitLearnerUser } from './bit-learner.mjs';
 export const hash = text => createHash('sha256').update(text).digest('hex');
 export const random = () => randomBytes(32).toString('base64url');
 const scrypt = promisify(derive);
@@ -84,6 +85,13 @@ function resolveCookieSession(req, {includePersonal = false} = {}) {
       if (account && user) return {user:toAgencyUser(user, account), secret};
       continue;
     }
+    if (record.provider === 'bit-learner') {
+      if (!isActiveBitLearnerAccount(record.user_id)) continue;
+      const account = getBitLearnerAccount(record.user_id);
+      const user = getUser(record.user_id);
+      if (account && user) return {user:toBitLearnerUser(user, account), secret};
+      continue;
+    }
     if (authProvider !== 'feishu') {
       const user = getUser(record.user_id);
       if (user) return {user, secret};
@@ -104,7 +112,13 @@ export function authenticate(req, {includePersonal = false, recordUsage = true} 
     const record = db.prepare('SELECT id,user_id FROM tokens WHERE hash=?').get(hash(token));
     const account = record && getAccountAccess(record.user_id);
     const user = account?.user;
-    if (user && !getAgencyAccount(record.user_id) && (authProvider !== 'feishu' || account.feishuTeam) && (!username || user.username.toLowerCase() === username.toLowerCase())) {
+    const bitAccount = record && getBitLearnerAccount(record.user_id);
+    if (bitAccount) {
+      if (user && bitAccount.enabled && (!username || user.username.toLowerCase() === username.toLowerCase())) {
+        if (recordUsage) db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(now(),record.id);
+        return { user: toBitLearnerUser(user, bitAccount), token: true };
+      }
+    } else if (user && !getAgencyAccount(record.user_id) && (authProvider !== 'feishu' || account.feishuTeam) && (!username || user.username.toLowerCase() === username.toLowerCase())) {
       if (recordUsage) db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(now(),record.id);
       return { user, token: true };
     }
@@ -143,7 +157,7 @@ export function requireAuth(req, res, write = false, admin = false, git = false)
   const auth = authenticate(req);
   if (!auth || (git && !auth.token)) { if (git) res.setHeader('WWW-Authenticate','Basic realm="gitpolar", charset="UTF-8"'); fail(401,git?'访问 Git 和 LFS 时请使用 gitpolar 访问令牌。':'请登录或使用 gitpolar 访问令牌。'); }
   if (write && auth.user.role === 'reader') fail(403,'此账号只有读取权限。');
-  if (admin && auth.user.role !== 'admin') fail(403,'需要管理员权限。');
+  if (admin && (auth.user.role !== 'admin' || auth.user.bitLearner)) fail(403,'需要管理员权限。');
   if (write && !git && !auth.token && req.headers.origin !== requestOrigin().origin) fail(403,'请求来源与 APP_ORIGIN 配置不一致。');
   return auth.user;
 }

@@ -5,11 +5,18 @@ const errorText = document.querySelector('#error');
 const scan = document.querySelector('#scan');
 const qr = document.querySelector('#qr');
 const cancelButton = document.querySelector('#cancel');
+const loginDivider = document.querySelector('#login-divider');
+const secondaryLogins = document.querySelector('#secondary-logins');
 const agencyToggle = document.querySelector('#agency-toggle');
 const agency = document.querySelector('#agency');
 const agencyForm = document.querySelector('#agency-form');
 const agencySubmit = document.querySelector('#agency-submit');
 const agencyBack = document.querySelector('#agency-back');
+const learnerToggle = document.querySelector('#learner-toggle');
+const learner = document.querySelector('#learner');
+const learnerForm = document.querySelector('#learner-form');
+const learnerSubmit = document.querySelector('#learner-submit');
+const learnerBack = document.querySelector('#learner-back');
 const flowKey = 'gitpolar.feishu.pending';
 let webLogin = false;
 let feishuLoginUrl = null;
@@ -18,7 +25,8 @@ let pending;
 let timer;
 let polling = false;
 let officialTab;
-let agencyMode = new URLSearchParams(location.search).get('mode') === 'agency';
+const initialMode = new URLSearchParams(location.search).get('mode');
+let activeMode = initialMode === 'agency' ? 'agency' : initialMode === 'bit-learner' ? 'bit-learner' : '';
 
 function returnPath(value) {
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return '/';
@@ -33,20 +41,31 @@ function agencyReturnPath() {
   return destination.startsWith('/procurement/') ? destination : '/procurement/';
 }
 
+function learnerReturnPath(serverRedirect) {
+  if (destination && !['/', '/#/'].includes(destination) && !destination.startsWith('/admin')) {
+    return destination;
+  }
+  return serverRedirect || destination || '/';
+}
+
 function showError(text = '') {
   errorText.textContent = text;
   errorText.hidden = !text;
 }
 
-function showAgencyForm(show = true) {
-  agencyMode = show;
-  agency.hidden = !show;
-  agencyToggle.hidden = show;
-  button.hidden = show || Boolean(pending);
-  if (show) {
+function showPasswordMode(mode = '') {
+  activeMode = mode === 'agency' || mode === 'bit-learner' ? mode : '';
+  const inPasswordMode = Boolean(activeMode);
+  agency.hidden = activeMode !== 'agency';
+  learner.hidden = activeMode !== 'bit-learner';
+  if (loginDivider) loginDivider.hidden = inPasswordMode || Boolean(pending);
+  if (secondaryLogins) secondaryLogins.hidden = inPasswordMode || Boolean(pending);
+  button.hidden = inPasswordMode || Boolean(pending);
+  if (inPasswordMode) {
     scan.hidden = true;
     showError();
-    document.querySelector('#agency-username').focus();
+    const input = document.querySelector(activeMode === 'agency' ? '#agency-username' : '#learner-username');
+    input?.focus();
   }
 }
 
@@ -94,7 +113,9 @@ function remember(flow) {
   pending = flow;
   clearTimeout(timer);
   scan.hidden = !flow;
-  button.hidden = Boolean(flow);
+  button.hidden = Boolean(flow) || Boolean(activeMode);
+  if (loginDivider) loginDivider.hidden = Boolean(flow) || Boolean(activeMode);
+  if (secondaryLogins) secondaryLogins.hidden = Boolean(flow) || Boolean(activeMode);
   if (flow) {
     qr.src = '/api/feishu-cli/qr?id=' + encodeURIComponent(flow.id);
   } else {
@@ -204,6 +225,33 @@ async function agencySignIn(event) {
   }
 }
 
+async function learnerSignIn(event) {
+  event.preventDefault();
+  learnerSubmit.disabled = true;
+  showError();
+  try {
+    const values = new FormData(learnerForm);
+    const response = await fetch('/api/login/bit-learner', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+      body: JSON.stringify({username: values.get('username'), password: values.get('password')}),
+      signal: AbortSignal.timeout(30000),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(typeof payload.error === 'string' ? payload.error : '账号或密码不正确，或账号已停用。');
+      error.status = response.status;
+      throw error;
+    }
+    clearCachedSession({broadcast: false});
+    location.replace(learnerReturnPath(payload.redirectTo));
+  } catch (error) {
+    showError(error.status === 429 ? '登录尝试过于频繁，请稍后再试。' : error.message || '登录失败，请重试。');
+  } finally {
+    learnerSubmit.disabled = false;
+  }
+}
+
 async function openOfficial() {
   const flow = pending;
   if (!flow) return;
@@ -261,14 +309,17 @@ async function boot() {
   } catch (error) {
     showError(error.status === 404 ? '登录服务需要更新，请联系管理员。' : error.message || '暂时无法读取登录状态，请重试。');
   } finally {
-    if (agencyMode) showAgencyForm(true);
+    if (activeMode) showPasswordMode(activeMode);
     button.disabled = false;
   }
 }
 
 button.addEventListener('click', signIn);
-agencyToggle.addEventListener('click', () => showAgencyForm(true));
-agencyBack.addEventListener('click', () => showAgencyForm(false));
+learnerToggle.addEventListener('click', () => showPasswordMode('bit-learner'));
+learnerBack.addEventListener('click', () => showPasswordMode(''));
+learnerForm.addEventListener('submit', learnerSignIn);
+agencyToggle.addEventListener('click', () => showPasswordMode('agency'));
+agencyBack.addEventListener('click', () => showPasswordMode(''));
 agencyForm.addEventListener('submit', agencySignIn);
 document.querySelector('#open-official').addEventListener('click', openOfficial);
 cancelButton.addEventListener('click', cancelScan);

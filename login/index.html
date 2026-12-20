@@ -20,12 +20,27 @@
         <button id="login" type="button" disabled>
           <img src="/login/feishu-mark.png" width="22" height="22" alt="">使用飞书登录
         </button>
-        <div class="login-divider" aria-hidden="true"><span>或</span></div>
-        <button id="agency-toggle" class="secondary-login" type="button">公司代理登录</button>
-        <section id="agency" aria-labelledby="agency-title" hidden>
+        <div id="login-divider" class="login-divider" aria-hidden="true"><span>或</span></div>
+        <div id="secondary-logins" class="secondary-logins">
+          <button id="learner-toggle" class="secondary-login" type="button">北理学习队员登录</button>
+          <button id="agency-toggle" class="secondary-login" type="button">公司代理登录</button>
+        </div>
+        <section id="learner" class="password-login-section" aria-labelledby="learner-title" hidden>
+          <h1 id="learner-title" tabindex="-1">北理学习队员登录</h1>
+          <p class="agency-subtitle">使用管理员配发的账号和密码登录团队工作区</p>
+          <form id="learner-form" class="password-login-form" autocomplete="on">
+            <label for="learner-username">账号</label>
+            <input id="learner-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+            <label for="learner-password">密码</label>
+            <input id="learner-password" name="password" type="password" autocomplete="current-password" required>
+            <button id="learner-submit" class="agency-submit" type="submit">登录</button>
+            <button id="learner-back" class="agency-back" type="button">返回飞书登录</button>
+          </form>
+        </section>
+        <section id="agency" class="password-login-section" aria-labelledby="agency-title" hidden>
           <h1 id="agency-title" tabindex="-1">公司代理登录</h1>
           <p class="agency-subtitle">使用管理员配发的账号和密码登录采购工作区</p>
-          <form id="agency-form" autocomplete="on">
+          <form id="agency-form" class="password-login-form" autocomplete="on">
             <label for="agency-username">账号</label>
             <input id="agency-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
             <label for="agency-password">密码</label>

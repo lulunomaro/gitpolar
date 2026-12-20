@@ -31,6 +31,16 @@ db.exec(`
     updated_at TEXT NOT NULL,
     last_login_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS bit_learner_accounts (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    student_no TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_login_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS personal_workspaces (
     user_id INTEGER PRIMARY KEY REFERENCES users(id), open_id TEXT NOT NULL UNIQUE, tenant_key TEXT NOT NULL,
     created_at TEXT NOT NULL

@@ -47,6 +47,7 @@ import { albumPullApi } from './album-pulls.mjs';
 import { albumAiApi } from './album-ai.mjs';
 import { albumRefError } from './album-policy.mjs';
 import { checkAgencyLoginLimit, checkAgencyPassword, clearAgencyLoginFailures, findAgencyLoginRecord, getAgencyAccount, recordAgencyLogin, recordAgencyLoginFailure, toAgencyUser } from './agency.mjs';
+import { checkBitLearnerLoginLimit, checkBitLearnerPassword, clearBitLearnerLoginFailures, findBitLearnerLoginRecord, getBitLearnerAccount, recordBitLearnerLogin, recordBitLearnerLoginFailure, toBitLearnerUser } from './bit-learner.mjs';
 
 function account(req,res,mutate=false) {
   const auth=authenticate(req);if(!auth)fail(401,'请登录或使用 gitpolar 访问令牌。');
@@ -90,12 +91,13 @@ export async function api(req,res,pathname,params,changed,events) {
   if(pathname==='/api/session' && req.method==='GET') {
     const auth=restoreBrowserSession(req,res),origin=requestOrigin(),feishuOrigin=feishuCallbackOrigin(origin);
     const agency = Boolean(auth?.user?.agency);
+    const bitLearner = Boolean(auth?.user?.bitLearner);
     const team=!auth?.user?.personalOnly;
     const avatars=auth?Object.fromEntries(db.prepare('SELECT u.username,a.version FROM profile_avatars a JOIN users u ON u.id=a.user_id WHERE u.id=? OR (?=1 AND NOT EXISTS(SELECT 1 FROM personal_workspaces w WHERE w.user_id=u.id))').all(auth.user.id,+team).map(v=>[v.username,v.version])):{};
-    const adminConsole = Boolean(team && auth?.user && canAccessDutiesAdmin(auth.user));
+    const adminConsole = Boolean(team && !bitLearner && auth?.user && canAccessDutiesAdmin(auth.user));
     const adminDutyOnly = Boolean(adminConsole && auth?.user && !isFullSiteAdmin(auth.user));
-    const autoApproval = Boolean(team && auth?.user && hasAnyApprovalPermission(auth.user));
-    return json(res,{avatars,uploadLimits,mode:'server',namespace,origin:origin.origin,user:auth?.user?{...auth.user,login:auth.user.username}:null,authProvider,agencyLoginEnabled:true,setupRequired:!userCount(),feishuLoginMethod:dedicatedFeishuLogin||feishuLoginConfigured?'web':'cli',feishuLoginUrl:feishuLoginConfigured?new URL('/auth/feishu',feishuOrigin).href:null,feishuCallbackUrl:new URL('/auth/feishu/callback',feishuOrigin).href,feishuLinked:Boolean(auth?.user && (auth.user.personalOnly || hasFeishuIdentity(auth.user.id))),callbackUrl:new URL('/auth/github/callback',origin).href,loginUrl:authProvider!=='feishu'&&githubConfigured?new URL('/auth/github',origin).href:null,capabilities:{personalWorkbench:agency?false:personalWorkspacesEnabled,procurement:true,admin:agency?false:team,adminConsole:agency?false:adminConsole,adminDutyOnly:agency?false:adminDutyOnly,autoApproval:agency?false:autoApproval,repositoryContext:agency?false:team,git:agency?false:team,lfs:agency?false:team,locks:agency?false:team,cad:agency?false:team,preview:agency?false:team,hydratedArchives:agency?false:team,history:agency?false:team,ssh:false,issues:agency?false:true,tasks:agency?false:true,exams:agency?false:true,homework:agency?false:true,devIssues:agency?false:true,collabDocs:agency?false:true,notifications:agency?false:true,pulls:agency?false:team,firmware:agency?false:team&&Boolean(firmwareRepository)}});
+    const autoApproval = Boolean(team && !bitLearner && auth?.user && hasAnyApprovalPermission(auth.user));
+    return json(res,{avatars,uploadLimits,mode:'server',namespace,origin:origin.origin,user:auth?.user?{...auth.user,login:auth.user.username}:null,authProvider,agencyLoginEnabled:true,bitLearnerLoginEnabled:true,setupRequired:!userCount(),feishuLoginMethod:dedicatedFeishuLogin||feishuLoginConfigured?'web':'cli',feishuLoginUrl:feishuLoginConfigured?new URL('/auth/feishu',feishuOrigin).href:null,feishuCallbackUrl:new URL('/auth/feishu/callback',feishuOrigin).href,feishuLinked:Boolean(auth?.user && !bitLearner && (auth.user.personalOnly || hasFeishuIdentity(auth.user.id))),callbackUrl:new URL('/auth/github/callback',origin).href,loginUrl:authProvider!=='feishu'&&githubConfigured?new URL('/auth/github',origin).href:null,capabilities:{personalWorkbench:agency?false:personalWorkspacesEnabled,procurement:true,admin:agency||bitLearner?false:team,adminConsole:agency||bitLearner?false:adminConsole,adminDutyOnly:agency||bitLearner?false:adminDutyOnly,autoApproval:agency||bitLearner?false:autoApproval,repositoryContext:agency?false:team,git:agency?false:team,lfs:agency?false:team,locks:agency?false:team,cad:agency?false:team,preview:agency?false:team,hydratedArchives:agency?false:team,history:agency?false:team,ssh:false,issues:agency?false:true,tasks:agency?false:true,exams:agency?false:true,homework:agency?false:true,devIssues:agency?false:true,collabDocs:agency?false:true,notifications:agency?false:true,pulls:agency?false:team,firmware:agency?false:team&&Boolean(firmwareRepository)}});
   }
   if(pathname==='/api/setup' && req.method==='POST') {
     if(authProvider==='feishu')fail(403,'当前仅支持飞书登录。');
@@ -129,6 +131,28 @@ export async function api(req,res,pathname,params,changed,events) {
     const agencyUser = toAgencyUser(getUser(record.id), getAgencyAccount(record.id));
     newSession(res, agencyUser, 'agency');
     return json(res, {user:agencyUser, redirectTo:'/procurement/'});
+  }
+  if(pathname==='/api/login/bit-learner' && req.method==='POST') {
+    requireOrigin(req);
+    const values = await body(req);
+    const username = typeof values.username === 'string' ? values.username.trim() : '';
+    const ip = req.socket.remoteAddress || 'unknown';
+    const limit = checkBitLearnerLoginLimit(ip, username);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfter));
+      fail(429, '登录尝试过于频繁，请稍后再试。');
+    }
+    const record = findBitLearnerLoginRecord(username);
+    const validPassword = await checkBitLearnerPassword(values.password, record?.passwordHash);
+    if (!record || !record.enabled || !validPassword) {
+      recordBitLearnerLoginFailure(ip, username);
+      fail(401, '账号或密码不正确，或账号已停用。');
+    }
+    clearBitLearnerLoginFailures(ip, username);
+    recordBitLearnerLogin(record.id);
+    const learnerUser = toBitLearnerUser(getUser(record.id), getBitLearnerAccount(record.id));
+    newSession(res, learnerUser, 'bit-learner');
+    return json(res, {user:learnerUser, redirectTo:personalWorkspacesEnabled ? '/#/workbench' : '/'});
   }
   if(pathname==='/api/logout' && req.method==='POST') {
     const auth=authenticate(req,{includePersonal:true});if(!auth)fail(401,'请先登录。');

@@ -120,6 +120,7 @@ export function writeCachedSession(session) {
       contributor: Boolean(user.contributor),
       agency: Boolean(user.agency),
       company: String(user.company || ''),
+      bitLearner: Boolean(user.bitLearner),
     },
     avatarVersion,
     capabilities: {

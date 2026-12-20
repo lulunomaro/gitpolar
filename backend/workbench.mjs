@@ -72,8 +72,13 @@ export async function workbenchApi(req, res, pathname, params) {
   if (req.method !== 'GET') requireOrigin(req);
   const {id: userId} = auth.user;
   if (req.headers['x-gitpolar-workspace'] && req.headers['x-gitpolar-workspace'] !== String(userId)) fail(409, '登录账号已切换，请重新打开工作台。');
-  // 为升级前已登录的团队成员补建个人工作台，归属始终取自已验证的会话。
-  db.prepare('INSERT OR IGNORE INTO personal_workspaces(user_id,open_id,tenant_key,created_at) SELECT user_id,open_id,tenant_key,? FROM feishu_identities WHERE user_id=?').run(now(), userId);
+  // 为升级前已登录的团队成员与北理学习队员补建个人工作台，归属始终取自已验证的会话。
+  if (auth.user.bitLearner) {
+    db.prepare("INSERT OR IGNORE INTO personal_workspaces(user_id,open_id,tenant_key,created_at) VALUES(?,?,'bit-learner',?)")
+      .run(userId, `bit-learner:${userId}`, now());
+  } else {
+    db.prepare('INSERT OR IGNORE INTO personal_workspaces(user_id,open_id,tenant_key,created_at) SELECT user_id,open_id,tenant_key,? FROM feishu_identities WHERE user_id=?').run(now(), userId);
+  }
   const workspace = db.prepare('SELECT created_at AS created FROM personal_workspaces WHERE user_id=?').get(userId);
   if (!workspace) fail(403, '请先用飞书身份登录。');
   const directory = await ownerDirectory(userId);

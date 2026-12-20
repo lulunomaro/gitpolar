@@ -214,11 +214,15 @@ button.pc-callout-label { pointer-events:auto; cursor:pointer; }
 .action-form + .action-form { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--soft-line); }
 .action-form .actions { margin-top: 12px; }
 .action-form h3 { margin-bottom: 10px; }
-.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--muted-bg, var(--bg)); }
-.dialog-body { padding: 15px; }
-dialog { color: var(--ink); background: var(--gp-bg, white); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; padding: 0; width: min(950px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); box-shadow: 0 12px 40px #24292f26; }
-dialog::backdrop { background: #1f23285c; }
+.dialog-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--muted-bg, var(--bg)); }
+.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y; padding: 15px; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+#preview-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+dialog { color: var(--ink); background: var(--gp-bg, white); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; overscroll-behavior: contain; padding: 0; width: min(950px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); box-shadow: 0 12px 40px #24292f26; }
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: #1f23285c; touch-action: none; }
+html:has(dialog[open]), body:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 dialog .viewer-stage { height: clamp(240px, 42vh, 490px); }
+dialog .viewer-stage canvas { touch-action: none; }
 @media (min-width: 841px) {
   .masthead .topline { min-height: 48px; }
 }
@@ -1916,6 +1920,14 @@ dialog.pc-item-detail-modal .viewer-stage {
   .pc-item-detail-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+html.gp-android-app dialog[open],
+html.gp-android-app dialog.pc-item-detail-modal[open],
+html.gp-android-app dialog.pc-cad-modal[open],
+html.gp-android-app dialog.pc-image-modal[open] {
+  max-height: calc(100dvh - 104px);
+  margin-top: 12px;
+  margin-bottom: 92px;
 }
 
 .pc-override-chips {

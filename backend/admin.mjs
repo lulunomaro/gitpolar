@@ -13,6 +13,15 @@ import { requestOrigin } from './request-origin.mjs';
 import { createNotification, disconnectUserNotificationStreams, getUserDisplayName } from './notifications.mjs';
 import { createAgencyAccount, listAgencyAccounts, resetAgencyPassword, updateAgencyAccount } from './agency.mjs';
 import {
+  createBitLearnerAccount,
+  createBitLearnerAccountsBatch,
+  getBitLearnerAccount,
+  listAssignableBitTeams,
+  listBitLearnerAccounts,
+  resetBitLearnerPassword,
+  updateBitLearnerAccount,
+} from './bit-learner.mjs';
+import {
   MCP_ENDPOINT_PATH, MCP_SCOPES, createProcurementMcpToken, deleteProcurementMcpToken,
   listEligibleMcpUsers, listProcurementMcpAudit, listProcurementMcpTokens, updateProcurementMcpToken,
 } from './procurement-mcp.mjs';
@@ -397,6 +406,7 @@ export async function adminApi(req,res,pathname,params,changed) {
   if (pathname === '/api/admin/duties') {
     const auth = authenticate(req);
     if (!auth?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
+    if (auth.user.bitLearner) fail(403, '北理学习队员账号无权访问管理后台。');
     if (!['GET','HEAD'].includes(req.method) && !auth.token) requireOrigin(req);
     if (!canAccessDutiesAdmin(auth.user)) fail(403, '需要管理员或组长权限。');
     if (req.method === 'GET') return json(res, getAdminDutiesPayload(auth.user));
@@ -404,9 +414,40 @@ export async function adminApi(req,res,pathname,params,changed) {
       const payload = await body(req);
       const fresh = authenticate(req);
       if (!fresh?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
+      if (fresh.user.bitLearner) fail(403, '北理学习队员账号无权访问管理后台。');
       if (!canAccessDutiesAdmin(fresh.user)) fail(403, '需要管理员或组长权限。');
       mutateAdminDuties(fresh.user, payload);
       return json(res, getAdminDutiesPayload(fresh.user));
+    }
+    fail(405, '不支持此请求方法。');
+  }
+  if (
+    pathname === '/api/admin/bit-learners' ||
+    pathname === '/api/admin/bit-learners/batch' ||
+    /^\/api\/admin\/bit-learners\/[1-9][0-9]*(?:\/password)?$/.test(pathname)
+  ) {
+    const learnerActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
+    if (!learnerActor.superAdmin) fail(403, '只有完整超级管理员可以管理北理学习队员账号。');
+    if (pathname === '/api/admin/bit-learners' && req.method === 'GET') {
+      return json(res, { accounts: listBitLearnerAccounts(), teams: listAssignableBitTeams() });
+    }
+    if (pathname === '/api/admin/bit-learners' && req.method === 'POST') {
+      const value = await values(req, ['username', 'name', 'studentNo', 'note', 'teamIds', 'password']);
+      return json(res, { account: await createBitLearnerAccount({ ...value, createdBy: learnerActor.id }) }, 201);
+    }
+    if (pathname === '/api/admin/bit-learners/batch' && req.method === 'POST') {
+      const value = await values(req, ['entries']);
+      return json(res, await createBitLearnerAccountsBatch(value.entries, { createdBy: learnerActor.id }), 201);
+    }
+    const match = pathname.match(/^\/api\/admin\/bit-learners\/([1-9][0-9]*)(?:\/(password))?$/);
+    const id = Number(match[1]);
+    if (match[2] === 'password' && req.method === 'POST') {
+      const value = await values(req, ['password']);
+      return json(res, await resetBitLearnerPassword(id, value.password));
+    }
+    if (!match[2] && req.method === 'PATCH') {
+      const value = await values(req, ['name', 'studentNo', 'note', 'teamIds', 'enabled']);
+      return json(res, { account: await updateBitLearnerAccount(id, value) });
     }
     fail(405, '不支持此请求方法。');
   }
@@ -491,6 +532,9 @@ export async function adminApi(req,res,pathname,params,changed) {
   if (userMatch) {
     const id = Number(userMatch[1]);
     userRecord(id);
+    if (getBitLearnerAccount(id) && userMatch[2] !== 'credentials') {
+      fail(403, '请在「北理学习队员」页面管理该账号的角色、分组与密码。');
+    }
     if (!userMatch[2] && req.method === 'PATCH') {
       const value = await values(req,['name','role','clubOffice','directoryContribution']);
       if (!Object.keys(value).length) fail(400, '请填写显示名称或选择角色。');

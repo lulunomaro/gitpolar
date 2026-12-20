@@ -19,7 +19,8 @@
     "package:solidworks": "node scripts/package-solidworks.mjs",
     "test:app-release": "node --test --test-concurrency=1 tests/app-releases.test.mjs",
     "test:agency-auth": "node --test --test-concurrency=1 tests/agency-auth.test.mjs",
-    "test:procurement-mcp": "node --test --test-concurrency=1 tests/procurement-mcp.test.mjs"
+    "test:procurement-mcp": "node --test --test-concurrency=1 tests/procurement-mcp.test.mjs",
+    "test:bit-learner": "node --test --test-concurrency=1 tests/bit-learner-auth.test.mjs"
   },
   "dependencies": {
     "docx": "9.16.2",

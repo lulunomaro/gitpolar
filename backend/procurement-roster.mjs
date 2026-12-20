@@ -116,6 +116,10 @@ function cliMembership(user) {
 }
 
 export async function procurementMembership(user) {
+  if (user?.bitLearner) {
+    const teamIds = db.prepare("SELECT team_id FROM org_team_members WHERE user_id=? AND team_id<>'' ORDER BY team_id").all(user.id).map(r => r.team_id);
+    return { teamIds, available: true, notice: teamIds.length ? '' : '当前学习队员账号尚未分配所属车组，可先保存草稿，请联系管理员分配车组。' };
+  }
   if (groupSource === 'cli') return cliMembership(user);
   if (!rosterEnabled) return null;
   const roster = await currentRoster();

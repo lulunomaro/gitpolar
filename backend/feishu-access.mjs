@@ -34,6 +34,8 @@ export function prepareFeishuAccounts(db, ensureColumn) {
     f.user_id IS NOT NULL AS bound, w.open_id AS workspaceOpen, w.tenant_key AS tenant,
     d.pending,d.listed, a.user_id IS NOT NULL AS superAdmin, EXISTS(SELECT 1 FROM site_administrators) AS managed,
     t.tenant_key IS NOT NULL AS trusted,
+    bl.user_id IS NOT NULL AS isBitLearner, bl.enabled AS bitLearnerEnabled,
+    bl.student_no AS bitStudentNo, bl.note AS bitNote,
     (d.union_id <> '' AND d.tenant_key=w.tenant_key AND w.open_id <> ''
       AND (f.user_id IS NULL OR (f.tenant_key=w.tenant_key AND f.open_id=w.open_id))
       AND (su.open_id IS NULL OR su.open_id=w.open_id) AND (so.union_id IS NULL OR so.union_id=d.union_id)) AS matched
@@ -41,7 +43,8 @@ export function prepareFeishuAccounts(db, ensureColumn) {
     LEFT JOIN feishu_directory_members d ON d.user_id=u.id LEFT JOIN feishu_trusted_tenants t ON t.tenant_key=w.tenant_key
     LEFT JOIN feishu_login_subjects su ON su.tenant_key=d.tenant_key AND su.union_id=d.union_id
     LEFT JOIN feishu_login_subjects so ON so.tenant_key=w.tenant_key AND so.open_id=w.open_id
-    LEFT JOIN site_administrators a ON a.user_id=u.id`;
+    LEFT JOIN site_administrators a ON a.user_id=u.id
+    LEFT JOIN bit_learner_accounts bl ON bl.user_id=u.id`;
   const one = db.prepare(sql + ' WHERE u.id=?'), all = db.prepare(sql + ' ORDER BY u.id');
   return {
     get(id) { const row = one.get(id); return row && classify(row, feishuPolicy()); },
@@ -51,6 +54,34 @@ export function prepareFeishuAccounts(db, ensureColumn) {
 
 function classify(row, policy) {
   const {id, username, name} = row;
+  if (row.isBitLearner) {
+    const activeLearner = row.bitLearnerEnabled === 1;
+    const workspace = Boolean(row.workspaceOpen);
+    const user = {
+      id,
+      username,
+      name,
+      role: 'writer',
+      contributor: activeLearner,
+      bitLearner: true,
+      studentNo: row.bitStudentNo || '',
+      note: row.bitNote || '',
+    };
+    return {
+      user,
+      access: activeLearner ? 'writer' : 'unlinked',
+      feishuTeam: activeLearner,
+      feishuBound: false,
+      feishuVerified: activeLearner,
+      hasWorkspace: workspace,
+      explicitReadOnly: false,
+      directoryEligible: activeLearner,
+      directoryPending: false,
+      directoryRemoved: !activeLearner,
+      bitLearner: true,
+      bitLearnerEnabled: activeLearner,
+    };
+  }
   const bound = Boolean(row.bound), workspace = Boolean(row.workspaceOpen), superAdmin = Boolean(row.superAdmin);
   const pending = row.pending === 1, removed = row.listed === 0;
   // Workspaces outside the directory are created on verified sign-in. An imported workspace starts pending.

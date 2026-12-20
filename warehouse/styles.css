@@ -71,9 +71,13 @@ h2 { font-size:16px; font-weight:600 }
 .empty { text-align:center; color:var(--gp-muted,#59636e); padding:46px 16px }
 .empty strong { display:block; font-size:16px; color:var(--gp-text,#1f2328); margin:10px 0 4px }
 #feedback { border:1px solid var(--gp-line,#d1d9e0); padding:10px 14px; background:var(--gp-soft,#f6f8fa); border-radius:6px; margin-bottom:16px }
-#entry,#ai-entry { width:min(480px,calc(100% - 24px)); max-height:90dvh; border:1px solid var(--gp-line,#d1d9e0); border-radius:12px; background:var(--gp-bg,#fff); color:inherit; padding:0; overflow:hidden; box-shadow:0 8px 40px #1f232838 }
-#entry::backdrop,#ai-entry::backdrop { background:#1f232875 }
-.dialog-body { padding:18px; overflow-wrap:anywhere }
+#entry,#ai-entry { width:min(480px,calc(100% - 24px)); max-height:90dvh; border:1px solid var(--gp-line,#d1d9e0); border-radius:12px; background:var(--gp-bg,#fff); color:inherit; padding:0; overflow:hidden; overscroll-behavior:contain; box-shadow:0 8px 40px #1f232838 }
+#entry[open],#ai-entry[open] { display:flex; flex-direction:column }
+#entry::backdrop,#ai-entry::backdrop { background:#1f232875; touch-action:none }
+html:has(dialog[open]),body:has(dialog[open]) { overflow:hidden; overscroll-behavior:none }
+html.gp-android-app #entry[open],html.gp-android-app #ai-entry[open] { max-height:calc(100dvh - 104px); margin-top:12px; margin-bottom:92px }
+.dialog-head { flex:0 0 auto }
+.dialog-body { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-y; padding:18px; padding-bottom:max(20px,env(safe-area-inset-bottom)); overflow-wrap:anywhere }
 .dialog-head button { display:grid; place-items:center; width:30px; height:30px; padding:0 }
 .picture { display:grid; place-items:center; min-height:120px; border:1px dashed var(--gp-line,#d1d9e0); border-radius:7px; background:var(--gp-soft,#f6f8fa); margin:16px 0 10px; overflow:hidden }
 #placeholder { display:flex; align-items:center; gap:8px; color:var(--gp-muted,#59636e) }
@@ -94,7 +98,7 @@ h2 { font-size:16px; font-weight:600 }
 #ai-entry .primary { color:white; background:var(--green,#1f883d) }
 #ai-entry .ai-modes button { border-radius:18px }
 #ai-entry .ai-match input { width:18px; height:18px; accent-color:#8250df }
-.ai-body { max-height:calc(90dvh - 60px); overflow:auto }
+.ai-body { overflow-y:auto; overscroll-behavior:contain }
 .ai-modes { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px }
 .ai-auto-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:8px 0; font-size:13px }
 .ai-auto-bar label { display:inline-flex; align-items:center; gap:6px; font-weight:600 }

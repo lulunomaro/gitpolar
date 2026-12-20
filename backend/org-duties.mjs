@@ -398,7 +398,8 @@ function isDirectoryRemoved(userId) {
 }
 
 export function isFullSiteAdmin(user) {
-  return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
+  if (!user || user.bitLearner) return false;
+  return Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly));
 }
 
 export function canManageAllDuties(user) {
@@ -422,7 +423,7 @@ export function leadsOrgTeam(userId, teamId) {
 }
 
 export function canAccessDutiesAdmin(user) {
-  if (!user || user.personalOnly) return false;
+  if (!user || user.personalOnly || user.bitLearner) return false;
   if (isFullSiteAdmin(user) || canManageAllDuties(user)) return true;
   return userLedOrgTeamIds(user.id).length > 0;
 }

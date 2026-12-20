@@ -12,6 +12,7 @@ const sections = new Map([
   ['repositories', {title: '仓库', description: '', endpoint: 'repositories'}],
   ['duties', {title: '职务管理', description: '', endpoint: 'duties'}],
   ['users', {title: '用户', description: '', endpoint: 'users'}],
+  ['bit-learners', {title: '北理学习队员', description: '', endpoint: 'bit-learners'}],
   ['agency-accounts', {title: '公司代理账号', description: '', endpoint: 'agency-accounts'}],
   ['procurement-mcp-tokens', {title: '采购 MCP 令牌', description: '', endpoint: 'procurement-mcp-tokens'}],
   ['super-admins', {title: '超级管理员', description: '', endpoint: 'super-admins'}],
@@ -23,7 +24,7 @@ const accessLabels = new Map([['admin','管理员'], ['writer','全局可写'], 
   ['pendingContributor','登录后可贡献'], ['readOnly','指定团队只读'], ['teamReader','团队只读（待匹配通讯录）'],
   ['personal','个人工作区'], ['unlinked','未绑定账号']]);
 const statuses = new Map([['ready', '就绪'], ['creating', '创建中'], ['error', '异常']]);
-const state = {session: null, strictFeishu: false, section: null, data: null, request: null, dialog: null, saving: false, toastTimer: null, dutyTeamId: '', dutyMemberQuery: '', dutyUnassignedQuery: ''};
+const state = {session: null, strictFeishu: false, section: null, data: null, request: null, dialog: null, saving: false, toastTimer: null, dutyTeamId: '', dutyMemberQuery: '', dutyUnassignedQuery: '', learnerQuery: ''};
 const filters = Object.fromEntries(['repositories', 'users', 'locks'].map(key => [key, {query: '', value: ''}]));
 const escapeMap = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => escapeMap[c]);
@@ -185,6 +186,7 @@ async function start() {
       if (el) el.hidden = !fullAdmin;
     }
     $('[data-section="super-admins"]').hidden = !fullAdmin || !session.user.superAdmin;
+    $('[data-section="bit-learners"]').hidden = !session.user.superAdmin;
     $('[data-section="agency-accounts"]').hidden = !session.user.superAdmin;
     $('[data-section="procurement-mcp-tokens"]').hidden = !session.user.superAdmin;
     const sysGroup = $('[data-section="deployment"]')?.closest('.nav-group');
@@ -235,6 +237,10 @@ async function loadSection({refresh = false, focus = false} = {}) {
   $('#mobile-section').textContent = section.title;
   $('#new-user').hidden = key !== 'users' || state.strictFeishu || !isFullAdminSession(state.session);
   $('#new-user').disabled = true;
+  $('#batch-bit-learners').hidden = key !== 'bit-learners' || !state.session?.user?.superAdmin;
+  $('#batch-bit-learners').disabled = true;
+  $('#new-bit-learner').hidden = key !== 'bit-learners' || !state.session?.user?.superAdmin;
+  $('#new-bit-learner').disabled = true;
   $('#new-agency').hidden = key !== 'agency-accounts' || !state.session?.user?.superAdmin;
   $('#new-agency').disabled = true;
   $('#new-mcp-token').hidden = key !== 'procurement-mcp-tokens' || !state.session?.user?.superAdmin;
@@ -260,10 +266,13 @@ async function loadSection({refresh = false, focus = false} = {}) {
     else if (key === 'deployment') renderDeployment(data);
     else if (key === 'super-admins') renderSuperAdmins(data);
     else if (key === 'duties') renderDuties(data);
+    else if (key === 'bit-learners') renderBitLearners(data);
     else if (key === 'agency-accounts') renderAgencyAccounts(data);
     else if (key === 'procurement-mcp-tokens') renderProcurementMcpTokens(data);
     else renderList(key, data);
     $('#new-user').disabled = $('#new-user').hidden;
+    $('#batch-bit-learners').disabled = $('#batch-bit-learners').hidden;
+    $('#new-bit-learner').disabled = $('#new-bit-learner').hidden;
     $('#new-agency').disabled = $('#new-agency').hidden;
     $('#new-mcp-token').disabled = $('#new-mcp-token').hidden;
     $('#announce').textContent = `${section.title}已${refresh ? '刷新' : '加载'}。`;
@@ -1075,6 +1084,141 @@ function updateRows() {
   body.innerHTML = `<div class="table-wrap"><table role="table" aria-labelledby="list-title" class="records ${key}"><thead><tr>${list.columns.map(title => `<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${matches.map(list.row).join('')}</tbody></table></div>`;
 }
 
+function bitLearnerRow(row) {
+  const status = row.enabled ? label('启用', 'green') : label('已停用', 'red');
+  const toggle = row.enabled
+    ? rowAction('learner-toggle', row.userId, '停用', `停用学习队员 ${row.username}`, true)
+    : rowAction('learner-toggle', row.userId, '启用', `启用学习队员 ${row.username}`);
+  const teamBadges = row.teams?.length
+    ? `<div class="mcp-badges">${row.teams.map(t => label(t.name, 'blue')).join('')}</div>`
+    : '<span class="metadata">未分配车组</span>';
+  const meta = [row.name || '', row.studentNo ? `学号 ${row.studentNo}` : ''].filter(Boolean).join(' · ') || '—';
+  return `<tr>${cell('账号', `<div class="item-name"><span class="avatar-letter" aria-hidden="true">${escape(row.username.slice(0, 1).toUpperCase())}</span><div><strong>${escape(row.username)}</strong><small class="metadata">${escape(meta)}</small></div></div>`, 'lead-cell')}
+    ${cell('所属车组', teamBadges)}
+    ${cell('备注', escape(row.note || '—'))}
+    ${cell('状态', status)}
+    ${cell('最近登录', time(row.lastLoginAt))}
+    ${cell('操作', `${rowAction('learner-edit', row.userId, '编辑', `编辑学习队员 ${row.username}`)} ${rowAction('learner-password', row.userId, '重置密码', `重置学习队员 ${row.username} 的密码`)} ${toggle}`, 'action-cell')}</tr>`;
+}
+
+function filteredBitLearners(rows) {
+  const q = state.learnerQuery.trim().toLowerCase();
+  if (!q) return rows;
+  return rows.filter(r => [r.username, r.name, r.studentNo, r.note, ...(r.teams || []).map(t => t.name)].some(v => String(v || '').toLowerCase().includes(q)));
+}
+
+function renderBitLearnerRows(rows) {
+  const filtered = filteredBitLearners(rows);
+  if (!rows.length) {
+    return `<tr><td colspan="6"><div class="state-panel"><h2>暂无北理学习队员账号</h2><p>点击右上角「新建学习队员」或「批量配发」创建账号。</p></div></td></tr>`;
+  }
+  if (!filtered.length) {
+    return `<tr><td colspan="6"><div class="state-panel"><h2>没有匹配结果</h2><p>请更换关键词搜索。</p></div></td></tr>`;
+  }
+  return filtered.map(bitLearnerRow).join('');
+}
+
+function renderBitLearners(data) {
+  const rows = data.accounts || [];
+  page.innerHTML = `<section class="panel list-panel" aria-labelledby="learner-list-title"><div class="list-toolbar">
+      <div>
+        <h2 id="learner-list-title">${icon('person')}北理学习队员<span class="quantity" id="learner-count">${count(rows.length)}</span></h2>
+        <p class="input-hint">北理学习队员使用账号密码从登录页「北理学习队员登录」进入，拥有与正式队员一致的代码仓库/LFS/任务/作业/考试/文档/采购权限（按所属车组自动匹配作业与考试），严格隔离管理后台。</p>
+      </div>
+      <label class="search-field">${icon('search')}<input id="learner-query" type="search" value="${escape(state.learnerQuery)}" placeholder="搜索账号、姓名、学号或车组" autocomplete="off"></label>
+    </div><div class="table-wrap"><table class="records" aria-label="北理学习队员列表"><thead><tr><th>账号</th><th>所属车组</th><th>备注</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody id="learner-tbody">${renderBitLearnerRows(rows)}</tbody></table></div></section>`;
+}
+
+function bitLearnerTeamsCheckboxes(selectedTeams = [], heading = '所属车组 / 学习方向') {
+  const chosen = new Set(selectedTeams);
+  const teams = state.data?.teams || [];
+  if (!teams.length) return '';
+  return `<div class="field">${escape(heading)}<span class="optional">（可多选，用于自动匹配对应车组的作业、考试与采购）</span><div class="mcp-team-grid">${teams.map(team => `<label class="mcp-team-chip">
+    <input type="checkbox" name="teamIds" value="${escape(team.id)}"${chosen.has(team.id) ? ' checked' : ''}>${escape(team.name)}
+  </label>`).join('')}</div></div>`;
+}
+
+function bitLearnerPasswordInput(id = 'learner-password') {
+  return `<label class="field" for="${id}">密码<input id="${id}" name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>`;
+}
+
+function showCreateBitLearner() {
+  const password = generatedAgencyPassword().slice(0, 12);
+  openDialog('learner-create', null, '新建北理学习队员账号', `<label class="field" for="learner-username">账号名<input id="learner-username" name="username" required type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="48" pattern="[a-z0-9][a-z0-9_\\-]{2,47}" placeholder="例如 bit_2026001"></label>
+    <label class="field" for="learner-name">姓名 / 显示名称<input id="learner-name" name="name" type="text" maxlength="100" autocomplete="off" placeholder="例如 张三"></label>
+    <label class="field" for="learner-student-no">学号<span class="optional">（选填）</span><input id="learner-student-no" name="studentNo" type="text" maxlength="64" autocomplete="off"></label>
+    ${bitLearnerTeamsCheckboxes([])}
+    <label class="field" for="learner-note">备注<span class="optional">（选填）</span><input id="learner-note" name="note" type="text" maxlength="200" autocomplete="off" placeholder="例如 2026级秋招学习队员"></label>
+    ${bitLearnerPasswordInput()}<button type="button" class="button small" data-dialog="generate-agency-password">生成强密码</button>`, '创建学习队员', {focus: '#learner-username'});
+  $('#learner-password').value = password;
+}
+
+function showBatchBitLearners() {
+  openDialog('learner-batch', null, '批量配发北理学习队员账号', `<p class="dialog-intro">每行一条，用英文逗号、中文逗号或 Tab 分隔：<code>账号,姓名,学号,车组,密码</code>（密码留空将自动生成 12 位强密码；车组可填中文如<code>机械组</code>/<code>电控组</code>，多组用<code>/</code>或<code>、</code>分隔）。</p>
+    ${bitLearnerTeamsCheckboxes([], '默认所属车组（当某行未填写车组时使用）')}
+    <label class="field" for="learner-batch-text">名单内容<textarea id="learner-batch-text" class="batch-textarea" name="lines" required placeholder="bit_2026001,张三,1120260001,机械组&#10;bit_2026002,李四,1120260002,电控组/算法组,BitPass2026!"></textarea></label>`, '开始批量配发', {focus: '#learner-batch-text'});
+}
+
+function parseBatchBitLearnerLines(rawText, defaultTeams) {
+  const lines = String(rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const entries = [];
+  for (const line of lines) {
+    if (/^(账号|username)[,，\t]/i.test(line)) continue;
+    const parts = line.split(/[,，\t]/).map(p => p.trim());
+    const username = parts[0] || '';
+    const name = parts[1] || '';
+    const studentNo = parts[2] || '';
+    const teamRaw = parts[3] || '';
+    const password = parts[4] || '';
+    const teamIds = teamRaw ? teamRaw.split(/[\/、|;；]+/).map(s => s.trim()).filter(Boolean) : [...defaultTeams];
+    entries.push({ username, name, studentNo, teamIds, ...(password ? { password } : {}) });
+  }
+  return entries;
+}
+
+function showEditBitLearner(account) {
+  openDialog('learner-edit', account, `编辑学习队员 ${account.username}`, `<label class="field" for="learner-edit-name">姓名 / 显示名称<input id="learner-edit-name" name="name" type="text" maxlength="100" value="${escape(account.name || '')}"></label>
+    <label class="field" for="learner-edit-student-no">学号<input id="learner-edit-student-no" name="studentNo" type="text" maxlength="64" value="${escape(account.studentNo || '')}"></label>
+    ${bitLearnerTeamsCheckboxes(account.teamIds || [])}
+    <label class="field" for="learner-edit-note">备注<input id="learner-edit-note" name="note" type="text" maxlength="200" value="${escape(account.note || '')}"></label>`, '保存修改', {focus: '#learner-edit-name'});
+}
+
+function showBitLearnerPassword(account) {
+  openDialog('learner-password', account, `重置 ${account.username} 的密码`, `${bitLearnerPasswordInput('learner-reset-password')}<button type="button" class="button small" data-dialog="generate-agency-password">生成强密码</button>`, '确认重置密码', {danger: true, focus: '#learner-reset-password'});
+  $('#learner-reset-password').value = generatedAgencyPassword().slice(0, 12);
+}
+
+function showBitLearnerToggle(account) {
+  const action = account.enabled ? '停用' : '启用';
+  openDialog('learner-toggle', account, `${action} ${account.username}？`, notice(account.enabled ? '停用后，该学习队员的浏览器会话与 Git 访问令牌将立即失效。' : '启用后，该学习队员可以重新使用账号密码登录。'), `确认${action}`, {danger: account.enabled, focus: '#dialog-cancel'});
+}
+
+function showBitLearnerCreated(account, password) {
+  const teamsText = account.teams?.length ? account.teams.map(t => t.name).join('、') : '未分配';
+  openDialog('learner-created', account, '北理学习队员账号已创建', `${notice('请将下面的账号和初始密码安全地发给学习队员。关闭后页面不会再次显示初始密码。', true)}${detailRows([
+    ['账号名', `<code>${escape(account.username)}</code>`], ['姓名', escape(account.name || '—')], ['学号', escape(account.studentNo || '—')], ['所属车组', escape(teamsText)],
+  ])}<div class="clone-block"><h3>初始密码</h3><div class="code-line"><code>${escape(password)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制初始密码">${icon('copy')}</button></div></div>`);
+}
+
+function showBitLearnerBatchResult(result) {
+  const created = result.created || [];
+  const errors = result.errors || [];
+  const tsv = ['账号\t姓名\t学号\t所属车组\t初始密码', ...created.map(c => [
+    c.account.username,
+    c.account.name || '',
+    c.account.studentNo || '',
+    (c.account.teams || []).map(t => t.name).join('/'),
+    c.plaintextPassword,
+  ].join('\t'))].join('\n');
+  const errHtml = errors.length
+    ? `<div class="clone-block"><h3>失败条目（${count(errors.length)}）</h3><ul class="batch-result-list">${errors.map(e => `<li class="is-error">第 ${e.index + 1} 行 ${escape(e.username || '(空)')}：${escape(e.error)}</li>`).join('')}</ul></div>`
+    : '';
+  const okHtml = created.length
+    ? `<div class="clone-block"><h3>已创建账号清单（可直接复制到表格，关闭后不再显示明文密码）</h3><div class="code-line"><code class="batch-result-code">${escape(tsv)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制全部账号与初始密码">${icon('copy')}</button></div></div>`
+    : '';
+  openDialog('learner-batch-result', null, `批量配发完成：成功 ${created.length} 个，失败 ${errors.length} 个`, `${notice('请立即复制保存本次批量生成的初始密码清单，关闭后无法再次查看明文密码。', true)}${okHtml}${errHtml}`);
+}
+
 function agencyAccountRow(row) {
   const status = row.enabled ? label('启用', 'green') : label('已停用', 'red');
   const toggle = row.enabled
@@ -1470,6 +1614,46 @@ async function submitDialog(event) {
       path = `/api/admin/agency-accounts/${encodeURIComponent(record.userId)}`;
       options = {method: 'PATCH', body: {enabled: !record.enabled}};
       success = record.enabled ? '已停用公司代理账号。' : '已启用公司代理账号。'; break;
+    case 'learner-create':
+      path = '/api/admin/bit-learners';
+      options = {method: 'POST', body: {
+        username: String(values.get('username') || '').trim(),
+        name: String(values.get('name') || '').trim(),
+        studentNo: String(values.get('studentNo') || '').trim(),
+        note: String(values.get('note') || '').trim(),
+        teamIds: values.getAll('teamIds'),
+        password: String(values.get('password') || ''),
+      }};
+      success = '已创建北理学习队员账号。'; break;
+    case 'learner-batch': {
+      const entries = parseBatchBitLearnerLines(values.get('lines'), values.getAll('teamIds'));
+      if (!entries.length) {
+        $('#form-error').textContent = '请至少填写一行有效的学习队员名单。';
+        $('#form-error').hidden = false;
+        $('#learner-batch-text')?.focus();
+        return;
+      }
+      path = '/api/admin/bit-learners/batch';
+      options = {method: 'POST', body: {entries}};
+      success = '已完成批量配发。'; break;
+    }
+    case 'learner-edit':
+      path = `/api/admin/bit-learners/${encodeURIComponent(record.userId)}`;
+      options = {method: 'PATCH', body: {
+        name: String(values.get('name') || '').trim(),
+        studentNo: String(values.get('studentNo') || '').trim(),
+        note: String(values.get('note') || '').trim(),
+        teamIds: values.getAll('teamIds'),
+      }};
+      success = '已保存学习队员信息与车组归属。'; break;
+    case 'learner-password':
+      path = `/api/admin/bit-learners/${encodeURIComponent(record.userId)}/password`;
+      options = {method: 'POST', body: {password: String(values.get('password') || '')}};
+      success = '已重置学习队员密码并撤销现有凭据。'; break;
+    case 'learner-toggle':
+      path = `/api/admin/bit-learners/${encodeURIComponent(record.userId)}`;
+      options = {method: 'PATCH', body: {enabled: !record.enabled}};
+      success = record.enabled ? '已停用学习队员账号。' : '已启用学习队员账号。'; break;
     case 'mcp-create': {
       const scopes = values.getAll('scopes');
       const teamIds = values.getAll('teamIds');
@@ -1498,7 +1682,7 @@ async function submitDialog(event) {
   const reqToken = state.request;
   state.saving = true;
   const originalLabel = submit.textContent;
-  const activeControls = [...modalContent.querySelectorAll('button:enabled, input:enabled, select:enabled')];
+  const activeControls = [...modalContent.querySelectorAll('button:enabled, input:enabled, select:enabled, textarea:enabled')];
   for (const control of activeControls) control.disabled = true;
   $('#form-error').hidden = true;
   event.target.setAttribute('aria-busy', 'true');
@@ -1507,7 +1691,7 @@ async function submitDialog(event) {
     const result = await api(path, options);
     const self = record && isSelf(record);
     const editedSection = state.section;
-    const createdAgencyPassword = kind === 'agency-create' ? String(values.get('password') || '') : '';
+    const createdAgencyPassword = (kind === 'agency-create' || kind === 'learner-create') ? String(values.get('password') || '') : '';
     closeDialog();
     if (kind === 'assign-duty') {
       if (state.section === 'duties') {
@@ -1538,6 +1722,8 @@ async function submitDialog(event) {
       await loadSection({refresh: true});
     }
     if (kind === 'agency-create' && result.account) showAgencyCreated(result.account, createdAgencyPassword);
+    if (kind === 'learner-create' && result.account) showBitLearnerCreated(result.account, createdAgencyPassword);
+    if (kind === 'learner-batch') showBitLearnerBatchResult(result);
     if (kind === 'mcp-create' && result.plaintextToken) showMcpTokenCreated(result);
     if ($('#workspace').hidden) return;
     toast(success);
@@ -1594,6 +1780,11 @@ modal.addEventListener('cancel', event => { event.preventDefault(); if (!state.s
 
 page.addEventListener('input', event => {
   if (event.target.id === 'list-query') { filters[state.section].query = event.target.value; updateRows(); }
+  if (event.target.id === 'learner-query' && state.section === 'bit-learners' && state.data) {
+    state.learnerQuery = event.target.value;
+    const tbody = $('#learner-tbody');
+    if (tbody) tbody.innerHTML = renderBitLearnerRows(state.data.accounts || []);
+  }
   if (event.target.id === 'duty-member-query' && state.section === 'duties' && state.data) {
     state.dutyMemberQuery = event.target.value;
     const curTeam = (state.data.teams || []).find(t => t.id === state.dutyTeamId);
@@ -1683,6 +1874,21 @@ page.addEventListener('click', event => {
       if (account) showAgencyToggle(account);
       break;
     }
+    case 'learner-edit': {
+      const account = (state.data.accounts || []).find(row => String(row.userId) === id);
+      if (account) showEditBitLearner(account);
+      break;
+    }
+    case 'learner-password': {
+      const account = (state.data.accounts || []).find(row => String(row.userId) === id);
+      if (account) showBitLearnerPassword(account);
+      break;
+    }
+    case 'learner-toggle': {
+      const account = (state.data.accounts || []).find(row => String(row.userId) === id);
+      if (account) showBitLearnerToggle(account);
+      break;
+    }
     case 'mcp-edit': {
       const tokenRow = (state.data.tokens || []).find(row => row.id === id);
       if (tokenRow) showEditMcpToken(tokenRow);
@@ -1709,6 +1915,8 @@ page.addEventListener('click', event => {
 
 $('#refresh').addEventListener('click', () => loadSection({refresh: true}));
 $('#new-user').addEventListener('click', showCreateUser);
+$('#batch-bit-learners').addEventListener('click', showBatchBitLearners);
+$('#new-bit-learner').addEventListener('click', showCreateBitLearner);
 $('#new-agency').addEventListener('click', showCreateAgency);
 $('#new-mcp-token').addEventListener('click', showCreateMcpToken);
 $('#logout').addEventListener('click', () => openDialog('logout', null, '退出 gitpolar？', '', '退出登录', {focus: '#dialog-cancel'}));
