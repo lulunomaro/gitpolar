@@ -12,6 +12,11 @@ import { feishuCliStatus } from './feishu-cli.mjs';
 import { requestOrigin } from './request-origin.mjs';
 import { createNotification, disconnectUserNotificationStreams, getUserDisplayName } from './notifications.mjs';
 import { createAgencyAccount, listAgencyAccounts, resetAgencyPassword, updateAgencyAccount } from './agency.mjs';
+import {
+  MCP_ENDPOINT_PATH, MCP_SCOPES, createProcurementMcpToken, deleteProcurementMcpToken,
+  listEligibleMcpUsers, listProcurementMcpAudit, listProcurementMcpTokens, updateProcurementMcpToken,
+} from './procurement-mcp.mjs';
+import { procurementService } from './procurement.mjs';
 
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
 const versions = Promise.all([
@@ -425,6 +430,36 @@ export async function adminApi(req,res,pathname,params,changed) {
       const value = await values(req, ['name','company','enabled']);
       return json(res, {account:await updateAgencyAccount(id, value)});
     }
+  }
+  if (pathname === '/api/admin/procurement-mcp-tokens' || /^\/api\/admin\/procurement-mcp-tokens\/[a-f0-9]{12,64}$/.test(pathname)) {
+    const mcpActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
+    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理采购 MCP 令牌。');
+    if (pathname === '/api/admin/procurement-mcp-tokens' && req.method === 'GET') {
+      return json(res, {
+        endpointPath: MCP_ENDPOINT_PATH,
+        endpointUrl: new URL(MCP_ENDPOINT_PATH, requestOrigin()).href,
+        scopes: MCP_SCOPES,
+        teams: procurementService.teams(),
+        users: listEligibleMcpUsers(),
+        tokens: listProcurementMcpTokens(),
+        recentAudit: listProcurementMcpAudit(50),
+      });
+    }
+    if (pathname === '/api/admin/procurement-mcp-tokens' && req.method === 'POST') {
+      const value = await values(req, ['userId','name','scopes','teamIds','expiresAt','expiresInDays']);
+      const created = createProcurementMcpToken({...value, createdBy: mcpActor.id});
+      const mcpUrl = new URL(MCP_ENDPOINT_PATH, requestOrigin()).href;
+      return json(res, {...created, mcpUrl}, 201);
+    }
+    const id = pathname.slice('/api/admin/procurement-mcp-tokens/'.length);
+    if (req.method === 'PATCH') {
+      const value = await values(req, ['name','scopes','teamIds','enabled','expiresAt','expiresInDays']);
+      return json(res, {tokenRecord: updateProcurementMcpToken(id, value)});
+    }
+    if (req.method === 'DELETE') {
+      return json(res, deleteProcurementMcpToken(id));
+    }
+    fail(405, '不支持此请求方法。');
   }
   const actor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
   const refresh = params.get('refresh') === '1';

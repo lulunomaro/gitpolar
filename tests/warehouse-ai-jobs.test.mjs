@@ -62,9 +62,13 @@ test('autoReceive=1 automatically commits unambiguous pack-multiplied matches to
       const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const meta = JSON.parse(parsed.messages[1].content[0].text);
       itemId = meta.catalog[0]?.itemId || itemId;
+      const alreadyMatch = meta.alreadyReceivedCatalog?.length
+        ? [{itemId:meta.alreadyReceivedCatalog[0].itemId,confidence:0.96,reason:'M10×50 已入库'}]
+        : [];
       res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({
-        sceneType:'express_label',summary:'自动入库测试',extracted:{},
+        sceneType:'express_label',summary:'自动入库测试',extracted:{specs:['M10*50']},
         matches:[{itemId,confidence:0.95,observedCount:15,reason:'M10×50 共 15 个'}],
+        alreadyReceivedMatches:alreadyMatch,
       })}}]}));
     });
   });
@@ -104,4 +108,20 @@ test('autoReceive=1 automatically commits unambiguous pack-multiplied matches to
   assert.equal(wh.received.length,1);
   assert.equal(wh.received[0].location,'A-03');
   assert.equal(wh.pending.length,0);
+
+  // Re-upload the same photo after item is stocked: job stays ready (never re-submits) and flags alreadyReceived
+  const dupEnq = await fetch(origin+'/api/warehouse/ai-jobs?mode=express&autoReceive=1&location=A-03',{method:'POST',headers:{...headers,'Content-Type':'image/png'},body:samplePhoto});
+  assert.equal(dupEnq.status,202);
+  const dupId = (await dupEnq.json()).job.id;
+  const dupDeadline = Date.now()+20000;
+  let dupData;
+  do {
+    await new Promise(resolve => setTimeout(resolve,100));
+    dupData = await (await fetch(origin+'/api/warehouse/ai-jobs',{headers})).json();
+  } while (Date.now() < dupDeadline && !dupData.jobs.find(j => j.id === dupId && j.state === 'ready'));
+  const dupJob = dupData.jobs.find(j => j.id === dupId);
+  assert.equal(dupJob.state,'ready');
+  assert.equal(dupJob.result.matches.length,0);
+  assert.ok(dupJob.result.alreadyReceived.some(r => r.itemId === itemId), JSON.stringify(dupJob.result));
+  assert.match(dupJob.autoNote,/已入库/);
 });

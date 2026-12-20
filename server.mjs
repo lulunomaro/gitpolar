@@ -26,6 +26,7 @@ const {startHomeworkNotifications}=await import('./backend/homework-notify.mjs')
 const {closeNotificationStreams,notifyRepoChange}=await import('./backend/notifications.mjs');
 const {shutdownFeishuCli}=await import('./backend/feishu-cli.mjs');
 const {handleAppReleaseRequest}=await import('./backend/app-releases.mjs');
+const {handleProcurementMcp}=await import('./backend/procurement-mcp.mjs');
 const runtimeStartedAt = new Date().toISOString();
 const applicationVersion = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8')).version;
 async function runtimeFingerprint() {
@@ -239,6 +240,7 @@ async function handle(req,res) {
     const handled=await handleAppReleaseRequest(req,res,path,runtimeBuild);
     if(handled)return;
   }
+  if(path==='/mcp/procurement')return handleProcurementMcp(req,res);
   if(path.startsWith('/api/'))return api(req,res,path,url.searchParams,changed,events);
   if(path==='/auth/logout'&&req.method==='POST')return api(req,res,'/api/logout',url.searchParams,changed,events);
   if(path==='/auth/feishu'&&req.method==='GET')return beginFeishu(req,res,url.searchParams);

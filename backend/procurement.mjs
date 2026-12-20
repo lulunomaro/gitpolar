@@ -3371,3 +3371,50 @@ registerAutoApprovalHandler('procurement_chief', {
 registerAutoApprovalHandler('cnc_manager', {
   applyPending: (approver, _scopeId, note) => applyPendingProcurementHandler(approver, note, true),
 });
+
+export const procurementService = {
+  transaction,
+  async resolveActor(user) {
+    const membership = user.agency
+      ? { teamIds: [], available: true, notice: '' }
+      : await procurementMembership(user);
+    return { ...user, membership };
+  },
+  meta(user) {
+    const full = meta(user);
+    // MCP 暴露最小采购上下文，避免泄露全站用户通讯录列表。
+    const { users: _omittedUsers, ...safe } = full;
+    return safe;
+  },
+  listRequests,
+  requestHeader,
+  detail,
+  workbench,
+  pendingRequests,
+  arrivedPickupRequests: user => logistics.arrivedPickupRequests(user),
+  progressOverview: (user, params) => logistics.progressOverview(user, params),
+  reportRequests,
+  reportItems,
+  canViewReports: user => Boolean(isChief(user) || isCncManager(user) || isProjectManagerDuty(user) || myRoles(user).some(row => row.role === 'lead')),
+  canSeeInventory: user => Boolean(!user.personalOnly || user.agency || canManageWarehouse(user)),
+  inventory,
+  matchInventoryForProcurement,
+  createRequest,
+  editRequest,
+  act,
+  trashRequest,
+  restoreRequest,
+  canQuote,
+  quotes: {
+    create: (user, input) => quotes.create(user, input),
+    batch: (user, id) => quotes.batch(user, id),
+    update: (user, id, input) => quotes.update(user, id, input),
+  },
+  logistics: {
+    addParcel: (user, requestId, input) => logistics.addParcel(user, requestId, input),
+    updateParcel: (user, requestId, parcelId, input) => logistics.updateParcel(user, requestId, parcelId, input),
+    removeParcel: (user, requestId, parcelId) => logistics.removeParcel(user, requestId, parcelId),
+  },
+  teams: () => sortTeamRows(db.prepare("SELECT id, name FROM pc_teams WHERE id<>''").all()),
+  itemTeamId: itemId => db.prepare('SELECT r.team_id AS teamId FROM pc_items i JOIN pc_requests r ON r.id=i.request_id WHERE i.id=?').get(itemId)?.teamId || null,
+};

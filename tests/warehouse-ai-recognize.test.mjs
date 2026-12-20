@@ -252,3 +252,25 @@ test('category keyword fusion surfaces pending gas spring candidates without aut
   const tap = await f.post('/ai-recognize?mode=express');
   assert.deepEqual(tap.matches.map(m => [m.itemId,m.confidence,m.autoSelect]),[['tap-1',.78,false]]);
 });
+
+test('re-photographing already stocked items reports alreadyReceived and blocks duplicate pending matches',async t => {
+  const f = await fixture(t,items);
+  // First receive bolt into stock
+  const received = await f.post('/pending/batch-receive?location=B-02&itemIds=bolt',201);
+  assert.equal(received.received.length,1);
+  // Even if model tries to return stocked bolt in matches, fuseMatches rejects it and alreadyReceived catches it
+  f.response = {
+    sceneType:'fastener_box',
+    summary:'圆通快递盒 M3×12 12.9级',
+    extracted:{trackingNumbers:['SF1234567890'],specs:['M3×12','12.9级']},
+    matches:[{itemId:'bolt',confidence:0.98,reason:'模型误放已入库项'}],
+    alreadyReceivedMatches:[{itemId:'bolt',confidence:0.97,reason:'已入库螺丝'}],
+  };
+  const dup = await f.post('/ai-recognize?mode=express');
+  assert.equal(dup.matches.some(m => m.itemId === 'bolt'),false);
+  const hit = dup.alreadyReceived.find(item => item.itemId === 'bolt');
+  assert.ok(hit, JSON.stringify(dup.alreadyReceived));
+  assert.equal(hit.location,'B-02');
+  assert.equal(hit.actorName,'库管');
+  assert.ok(hit.confidence >= 0.92);
+});

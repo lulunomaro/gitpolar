@@ -273,6 +273,18 @@ async function prepareAiPhotos(chosen) {
   await Promise.all(Array.from({length:Math.min(3,files.length)},worker));
   aiUploading = 0; $('#ai-progress').hidden = true; refreshAiJobs();
 }
+function aiAlreadyRow(item) {
+  const thumb = item.hasPhoto && item.receiptId
+    ? `<img class="ai-thumb" src="${photoUrl(item.receiptId)}" alt="入库凭证" loading="lazy">`
+    : '<span class="ai-thumb ai-thumb-empty">已入库</span>';
+  const detail = [item.spec, `数量 ${item.quantity} ${item.unit}`, item.location ? `库位 ${item.location}` : '未填库位'].filter(Boolean);
+  const trace = [
+    item.actorName ? `入库人：${item.actorName}` : '',
+    item.receivedAt ? time(item.receivedAt) : '',
+    item.teamName, item.applicantName, item.requestTitle,
+  ].filter(Boolean);
+  return `<div class="ai-match ai-match-received">${thumb}<span class="ai-match-main"><strong>${escape(item.name)} <span class="ai-received-tag">已入库</span></strong><small>${escape(detail.join(' · '))}</small><small>${escape(trace.join(' · '))}</small><small>${escape(item.reason || '')}</small></span><b class="ai-confidence">${Math.round(Number(item.confidence || 0)*100)}%</b></div>`;
+}
 function aiRow(item, checked) {
   const row = records.pending.find(candidate => candidate.id === item.itemId); if (!row) return '';
   const thumb = row.hasThumb ? `<img class="ai-thumb" src="/api/warehouse/pending/${encodeURIComponent(row.id)}/thumb" alt="" loading="lazy">` : '<span class="ai-thumb ai-thumb-empty">物料</span>';
@@ -306,15 +318,22 @@ function renderAiDetail() {
   }
   aiSelected = new Set([...aiSelected].filter(id => ids.has(id)));
   const extracted = result.extracted || {};
+  const alreadyReceived = result.alreadyReceived || [];
   const autoNoteHtml = job.autoNote ? `<p class="ai-state-text">${escape(job.autoNote)}</p>` : '';
-  $('#ai-detail').innerHTML = `${autoNoteHtml}<div class="ai-overview"><div class="ai-preview-wrap"><img class="ai-large-preview" data-ai-zoom src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><span class="ai-preview-hint">点击放大</span></div><div><span class="ai-scene">${escape(result.sceneLabel || '待确认场景')}</span><p>${escape(result.summary || '')}</p><div class="ai-chips">${[...(extracted.trackingNumbers || []),...(extracted.specs || []),...(extracted.keywords || [])].slice(0,18).map(value => `<span>${escape(value)}</span>`).join('')}</div><p class="ai-cad-note">${result.referenceCount ? escape(result.usedCadCollage ? `已比对 ${result.cadRefCount} 件待入库零件 3D 图` : `已比对 ${result.referenceCount} 张采购参考图`) : ''}</p></div></div><div class="ai-selection-head"><strong>匹配待入库清单</strong><div><button type="button" id="ai-select-high">全选高置信度</button><button type="button" id="ai-clear">清空选择</button><button type="button" data-ai-retry="${escape(job.id)}">按当前模式重识</button></div></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('') || '<p class="muted">暂未找到可靠匹配，请手动搜索补选。</p>'}</div><label class="field">手动搜索补选其他待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'} ${aiBusy ? 'disabled' : ''}>确认一键入库（已选 ${aiSelected.size} 项）</button>`;
+  const alreadyHtml = alreadyReceived.length
+    ? `<section class="ai-already-box" aria-label="检测到已入库记录"><div class="ai-already-head"><strong>检测到已入库（${alreadyReceived.length} 项）</strong><span>以下物料此前已登记入库，不会重复入库；如系不同批次或新到货，可在下方补选待入库项。</span></div><div class="ai-matches">${alreadyReceived.map(aiAlreadyRow).join('')}</div></section>`
+    : '';
+  const emptyPendingHint = alreadyReceived.length
+    ? '<p class="muted">当前照片主要命中已入库记录，待入库清单无额外匹配；如需补选其他项请在下方搜索。</p>'
+    : '<p class="muted">暂未找到可靠匹配，请手动搜索补选。</p>';
+  $('#ai-detail').innerHTML = `${autoNoteHtml}<div class="ai-overview"><div class="ai-preview-wrap"><img class="ai-large-preview" data-ai-zoom src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="现场照片"><span class="ai-preview-hint">点击放大</span></div><div><span class="ai-scene">${escape(result.sceneLabel || '待确认场景')}</span><p>${escape(result.summary || '')}</p><div class="ai-chips">${[...(extracted.trackingNumbers || []),...(extracted.specs || []),...(extracted.keywords || [])].slice(0,18).map(value => `<span>${escape(value)}</span>`).join('')}</div><p class="ai-cad-note">${result.referenceCount ? escape(result.usedCadCollage ? `已比对 ${result.cadRefCount} 件待入库零件 3D 图` : `已比对 ${result.referenceCount} 张采购参考图`) : ''}</p></div></div>${alreadyHtml}<div class="ai-selection-head"><strong>匹配待入库清单</strong><div><button type="button" id="ai-select-high">全选高置信度</button><button type="button" id="ai-clear">清空选择</button><button type="button" data-ai-retry="${escape(job.id)}">按当前模式重识</button></div></div><div class="ai-matches">${filtered.map(item => aiRow(item,aiSelected.has(item.itemId))).join('') || emptyPendingHint}</div><label class="field">手动搜索补选其他待入库项<input id="ai-search" type="search" placeholder="搜索名称、规格、车组或申请人"></label><div id="ai-manual" class="ai-manual"></div><label class="field">库位（选填）<input id="ai-location" maxlength="160" placeholder="例如 A 架 03 层"></label><button type="button" class="primary" id="ai-submit-job" ${aiSelected.size ? '' : 'disabled'} ${aiBusy ? 'disabled' : ''}>确认一键入库（已选 ${aiSelected.size} 项）</button>`;
   $('#ai-search').value = previousSearch;
   $('#ai-location').value = previousLocation;
   renderAiManual();
   aiRenderedDetailKey = aiDetailKey(job);
 }
 function aiDetailKey(job) {
-  return job ? `${job.id}:${job.state}:${job.updatedAt}:${job.queuePosition || ''}:${$('#team-filter').value}:${records?.pending?.length || 0}` : '';
+  return job ? `${job.id}:${job.state}:${job.updatedAt}:${job.queuePosition || ''}:${$('#team-filter').value}:${records?.pending?.length || 0}:${records?.received?.length || 0}` : '';
 }
 function renderAiManual() {
   const input = $('#ai-search'); if (!input) return;
@@ -331,7 +350,21 @@ function renderAiQueue() {
   $('#ai-next').hidden = !ready.length; $('#ai-next').textContent = `下一张待确认（${ready.length}）`;
   const positions = {}; let position = 0; for (const job of aiJobs.filter(row => row.state === 'queued')) positions[job.id] = ++position;
   const thumbs = $('#ai-thumbs'); const scrollLeft = thumbs.scrollLeft;
-  thumbs.innerHTML = aiJobs.map((job,index) => { job.queuePosition = positions[job.id]; const label = job.state === 'queued' ? `排队 #${positions[job.id] || ''}` : job.state === 'processing' ? '识别中…' : job.state === 'ready' ? `待确认 · ${(job.result?.matches || []).length}项` : job.state === 'failed' ? '失败' : (job.autoReceivedCount ? `自动入库 · ${job.autoReceivedCount}项` : '已入库'); const image = job.state === 'submitted' ? '<span class="ai-thumb-submitted">已入库</span>' : `<img src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="">`; return `<button type="button" class="ai-thumb-card state-${escape(job.state)} ${job.id === aiSelectedJobId ? 'selected' : ''}" data-ai-job="${escape(job.id)}">${image}<span>#${index+1} ${escape(job.filename || '照片')}</span><b>${label}</b><i data-ai-remove="${escape(job.id)}">×</i></button>`; }).join('');
+  const ids = aiPendingIds();
+  thumbs.innerHTML = aiJobs.map((job,index) => {
+    job.queuePosition = positions[job.id];
+    const pendingMatches = (job.result?.matches || []).filter(item => ids.has(item.itemId)).length;
+    const dupCount = (job.result?.alreadyReceived || []).length;
+    const dupOnly = job.state === 'ready' && !pendingMatches && dupCount > 0;
+    const label = job.state === 'queued' ? `排队 #${positions[job.id] || ''}`
+      : job.state === 'processing' ? '识别中…'
+      : dupOnly ? `已入库 · ${dupCount}项`
+      : job.state === 'ready' ? `待确认 · ${pendingMatches}项${dupCount ? `/已入${dupCount}` : ''}`
+      : job.state === 'failed' ? '失败'
+      : (job.autoReceivedCount ? `自动入库 · ${job.autoReceivedCount}项` : '已入库');
+    const image = job.state === 'submitted' ? '<span class="ai-thumb-submitted">已入库</span>' : `<img src="/api/warehouse/ai-jobs/${encodeURIComponent(job.id)}/photo" alt="">`;
+    return `<button type="button" class="ai-thumb-card state-${escape(job.state)}${dupOnly ? ' state-already-received' : ''} ${job.id === aiSelectedJobId ? 'selected' : ''}" data-ai-job="${escape(job.id)}">${image}<span>#${index+1} ${escape(job.filename || '照片')}</span><b>${label}</b><i data-ai-remove="${escape(job.id)}">×</i></button>`;
+  }).join('');
   thumbs.scrollLeft = scrollLeft;
   const job = aiCurrentJob();
   if (aiRenderedDetailKey !== aiDetailKey(job)) renderAiDetail();

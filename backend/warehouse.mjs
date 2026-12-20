@@ -82,6 +82,55 @@ function pendingLines(user, teamId = '') {
   return {pending:rows, leadTeamIds, leadSet};
 }
 
+function recentReceivedLines(user, teamId = '', limit = 160) {
+  const safeLimit = Math.max(1, Math.min(300, Math.trunc(Number(limit) || 160)));
+  const leadTeamIds = user?.id
+    ? db.prepare('SELECT team_id FROM pc_effective_team_leads WHERE user_id=? ORDER BY team_id').all(user.id).map(row => row.team_id)
+    : [];
+  const leadSet = new Set(leadTeamIds);
+  const raw = db.prepare(`SELECT s.id AS receiptId,s.item_id AS itemId,s.item_id AS id,s.request_id AS requestId,
+    i.kind,s.item_name AS name,s.spec,s.quantity,s.unit,i.vendor,
+    CASE WHEN json_valid(i.meta) THEN json_extract(i.meta,'$.lcscCode') END AS lcscCode,
+    i.file_id AS fileId,COALESCE(f.has_thumb,0) AS hasThumb,f.dimensions AS fileDimensions,
+    pc_category(i.category,i.kind,i.process) AS category,r.title AS requestTitle,r.tracking_number AS requestTracking,
+    r.team_id AS teamId,t.name AS teamName,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
+    s.location,s.actor_name AS actorName,s.created_at AS receivedAt,
+    (p.receipt_id IS NOT NULL OR pf.receipt_id IS NOT NULL) AS hasPhoto
+    FROM pc_stock_receipts s
+    JOIN pc_items i ON i.id=s.item_id
+    JOIN pc_requests r ON r.id=s.request_id
+    JOIN pc_teams t ON t.id=r.team_id
+    JOIN users u ON u.id=r.applicant_id
+    LEFT JOIN pc_files f ON f.id=i.file_id
+    LEFT JOIN warehouse_photos p ON p.receipt_id=s.id
+    LEFT JOIN warehouse_photo_files pf ON pf.receipt_id=s.id
+    WHERE r.trashed_at IS NULL
+    ORDER BY s.created_at DESC,s.rowid DESC
+    LIMIT ?`).all(safeLimit);
+  const rows = raw.filter(row => teamId === '__lead__' ? leadSet.has(row.teamId) : !teamId || row.teamId === teamId);
+  if (!rows.length) return [];
+  const reqIds = [...new Set(rows.map(row => row.requestId).filter(Boolean))];
+  const trackingMap = new Map();
+  if (reqIds.length) {
+    const placeholders = reqIds.map(() => '?').join(',');
+    const parcels = db.prepare(`SELECT request_id AS requestId, tracking_number AS trackingNumber FROM pc_parcels WHERE request_id IN (${placeholders}) AND tracking_number<>''`).all(...reqIds);
+    for (const p of parcels) {
+      if (!trackingMap.has(p.requestId)) trackingMap.set(p.requestId, new Set());
+      trackingMap.get(p.requestId).add(String(p.trackingNumber).trim());
+    }
+  }
+  return rows.map(({ requestTracking, ...row }) => {
+    const nums = new Set(trackingMap.get(row.requestId) || []);
+    if (requestTracking && String(requestTracking).trim()) nums.add(String(requestTracking).trim());
+    return {
+      ...row,
+      hasThumb: Boolean(row.hasThumb),
+      hasPhoto: Boolean(row.hasPhoto),
+      trackingNumbers: [...nums],
+    };
+  });
+}
+
 function warehouseLists(user) {
   const {pending, leadTeamIds, leadSet} = pendingLines(user);
   const queueCounts = listWarehouseAiJobs(user.id).counts;
@@ -230,6 +279,7 @@ async function batchReceive(user, req, itemIds, location, suppliedPhoto = null, 
 
 configureWarehouseAiJobs({
   getPending: async (userId, teamId) => pendingLines(getUser(userId), teamId || '').pending,
+  getReceived: async (userId, teamId) => recentReceivedLines(getUser(userId), teamId || ''),
   batchReceive,
   autoReceiveJob: async (userId, itemIds, location, jpeg) => {
     const actor = getUser(userId);
@@ -254,6 +304,7 @@ export async function receivingApi(req,res,path,params) {
       userId:user.id, mode:params.get('mode'), signal:controller.signal,
       photo:() => readPhotoBytes(req),
       pending:() => pendingLines(user, (params.get('teamId') || '').trim()).pending,
+      received:() => recentReceivedLines(user, (params.get('teamId') || '').trim()),
     });
     if (res.destroyed) return;
     if (result.status) { if (!req.complete) req.resume(); return json(res,{error:result.error, ...(result.code ? {code:result.code} : {})},result.status); }

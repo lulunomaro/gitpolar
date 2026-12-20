@@ -272,7 +272,16 @@ dialog::backdrop { background: #1f23285c; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px 13px 20px; border-bottom: 1px solid var(--border); }
 .dialog-heading h2 { font-size: 17px; line-height: 1.4; overflow-wrap: anywhere; }
 .dialog-heading .icon-button { flex-shrink: 0; }
-.dialog-body { padding: 18px 20px; }
+.dialog-body { padding: 18px 20px; max-height: calc(100dvh - 170px); overflow: auto; }
+.mcp-check-grid { display: grid; gap: 8px; margin-top: 8px; }
+.mcp-check-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border: 1px solid var(--faint); border-radius: 6px; font-weight: 400; font-size: 13px; cursor: pointer; }
+.mcp-check-item input { width: auto; margin: 2px 0 0; }
+.mcp-check-item small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.mcp-team-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.mcp-team-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--faint); border-radius: 999px; font-size: 12px; font-weight: 400; cursor: pointer; }
+.mcp-team-chip input { width: auto; margin: 0; }
+.mcp-code-pre { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--faint); border-radius: 6px; background: var(--subtle); font-size: 12px; overflow: auto; white-space: pre; user-select: all; }
+.mcp-badges { display: flex; flex-wrap: wrap; gap: 4px; }
 .dialog-body > :first-child { margin-top: 0; }
 .dialog-intro { color: var(--muted); margin-bottom: 14px; }
 .dialog-intro:last-child { margin-bottom: 0; }

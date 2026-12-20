@@ -13,6 +13,7 @@ const sections = new Map([
   ['duties', {title: '职务管理', description: '', endpoint: 'duties'}],
   ['users', {title: '用户', description: '', endpoint: 'users'}],
   ['agency-accounts', {title: '公司代理账号', description: '', endpoint: 'agency-accounts'}],
+  ['procurement-mcp-tokens', {title: '采购 MCP 令牌', description: '', endpoint: 'procurement-mcp-tokens'}],
   ['super-admins', {title: '超级管理员', description: '', endpoint: 'super-admins'}],
   ['locks', {title: '文件锁', description: '', endpoint: 'locks'}],
   ['deployment', {title: '部署与诊断', description: '', endpoint: 'overview'}],
@@ -185,6 +186,7 @@ async function start() {
     }
     $('[data-section="super-admins"]').hidden = !fullAdmin || !session.user.superAdmin;
     $('[data-section="agency-accounts"]').hidden = !session.user.superAdmin;
+    $('[data-section="procurement-mcp-tokens"]').hidden = !session.user.superAdmin;
     const sysGroup = $('[data-section="deployment"]')?.closest('.nav-group');
     if (sysGroup) sysGroup.hidden = !fullAdmin;
     $('#workspace-name').textContent = session.namespace;
@@ -235,6 +237,8 @@ async function loadSection({refresh = false, focus = false} = {}) {
   $('#new-user').disabled = true;
   $('#new-agency').hidden = key !== 'agency-accounts' || !state.session?.user?.superAdmin;
   $('#new-agency').disabled = true;
+  $('#new-mcp-token').hidden = key !== 'procurement-mcp-tokens' || !state.session?.user?.superAdmin;
+  $('#new-mcp-token').disabled = true;
   $('#refresh').disabled = true;
   $('#refresh').classList.add('refreshing');
   document.title = `${section.title} · 管理后台 · gitpolar`;
@@ -257,9 +261,11 @@ async function loadSection({refresh = false, focus = false} = {}) {
     else if (key === 'super-admins') renderSuperAdmins(data);
     else if (key === 'duties') renderDuties(data);
     else if (key === 'agency-accounts') renderAgencyAccounts(data);
+    else if (key === 'procurement-mcp-tokens') renderProcurementMcpTokens(data);
     else renderList(key, data);
     $('#new-user').disabled = $('#new-user').hidden;
     $('#new-agency').disabled = $('#new-agency').hidden;
+    $('#new-mcp-token').disabled = $('#new-mcp-token').hidden;
     $('#announce').textContent = `${section.title}已${refresh ? '刷新' : '加载'}。`;
   } catch (error) {
     if (state.request !== controller || controller.signal.aborted || handleAccess(error)) return;
@@ -1127,6 +1133,119 @@ function showAgencyCreated(account, password) {
     ['账号名', `<code>${escape(account.username)}</code>`], ['显示名称', escape(account.name || '—')], ['公司名称', escape(account.company || '—')],
   ])}<div class="clone-block"><h3>初始密码</h3><div class="code-line"><code>${escape(password)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制初始密码">${icon('copy')}</button></div></div>`);
 }
+
+function mcpScopeLabel(id) {
+  const found = (state.data?.scopes || []).find(s => s.id === id);
+  return found ? found.label : id;
+}
+
+function mcpTeamLabel(id) {
+  const found = (state.data?.teams || []).find(t => t.id === id);
+  return found ? found.name : id;
+}
+
+function procurementMcpTokenRow(row) {
+  const status = !row.enabled ? label('已停用', 'red') : row.expired ? label('已过期', 'red') : (row.isAgency && !row.agencyEnabled ? label('绑定代理已停用', 'red') : label('有效', 'green'));
+  const boundTag = row.isAgency ? label(`公司代理${row.company ? ' · ' + row.company : ''}`, 'blue') : label('团队成员');
+  const scopeBadges = `<div class="mcp-badges">${(row.scopes || []).map(id => label(mcpScopeLabel(id))).join('')}</div>`;
+  const teamText = row.teamIds?.length ? row.teamIds.map(mcpTeamLabel).join('、') : '按账号原范围';
+  const toggle = row.enabled
+    ? rowAction('mcp-toggle', row.id, '停用', `停用 MCP 令牌 ${row.name}`, true)
+    : rowAction('mcp-toggle', row.id, '启用', `启用 MCP 令牌 ${row.name}`);
+  return `<tr>${cell('令牌', `<div class="item-name"><div><strong>${escape(row.name)}</strong><small class="metadata"><code>${escape(row.tokenPrefix)}</code>${row.expiresAt ? ` · 到期 ${time(row.expiresAt)}` : ' · 长期有效'}</small></div></div>`, 'lead-cell')}
+    ${cell('绑定账号', `<div><strong>${escape(row.userDisplayName)}</strong> <small class="metadata">@${escape(row.username)}</small><div>${boundTag}</div></div>`)}
+    ${cell('授权范围', `${scopeBadges}<small class="metadata">车组：${escape(teamText)}</small>`)}
+    ${cell('状态 / 最近使用', `${status}<small class="metadata">${row.lastUsedAt ? `${time(row.lastUsedAt)}${row.lastUsedIp ? ' · ' + escape(row.lastUsedIp) : ''}` : '未使用'}</small>`)}
+    ${cell('操作', `${rowAction('mcp-edit', row.id, '权限', `编辑 MCP 令牌 ${row.name}`)} ${toggle} ${rowAction('mcp-delete', row.id, '吊销', `吊销 MCP 令牌 ${row.name}`, true)}`, 'action-cell')}</tr>`;
+}
+
+function renderProcurementMcpTokens(data) {
+  const rows = data.tokens || [];
+  const audit = data.recentAudit || [];
+  const endpointUrl = data.endpointUrl || `${location.origin}/mcp/procurement`;
+  page.innerHTML = `<div class="stack">
+    <section class="panel list-panel" aria-labelledby="mcp-list-title">
+      <div class="list-toolbar">
+        <div>
+          <h2 id="mcp-list-title">${icon('server')}采购专用 MCP 令牌<span class="quantity">${count(rows.length)}</span></h2>
+          <p class="input-hint">物理隔离专用令牌（<code>gpp_mcp_</code>）：仅可访问 <code>/mcp/procurement</code>，无法用于 Git/管理后台/其他模块，且严格受「令牌 Scope ∩ 绑定账号实时采购职责 ∩ 车组白名单」三重隔离。</p>
+          <div class="code-line"><code>${escape(endpointUrl)}</code><button class="icon-button" type="button" data-action="copy" aria-label="复制 MCP 端点地址">${icon('copy')}</button></div>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="records" aria-label="采购 MCP 令牌列表"><thead><tr><th>令牌</th><th>绑定账号</th><th>授权范围</th><th>状态 / 最近使用</th><th>操作</th></tr></thead><tbody>${rows.length ? rows.map(procurementMcpTokenRow).join('') : `<tr><td colspan="5"><div class="state-panel"><h2>暂无采购 MCP 令牌</h2><p>点击右上角「新建 MCP 令牌」签发，默认仅授予只读查询权限。</p></div></td></tr>`}</tbody></table></div>
+    </section>
+    <section class="panel list-panel" aria-labelledby="mcp-audit-title">
+      <div class="list-toolbar"><h2 id="mcp-audit-title">${icon('shield')}最近调用审计<span class="quantity">${count(audit.length)}</span></h2></div>
+      <div class="table-wrap"><table class="records" aria-label="采购 MCP 调用审计"><thead><tr><th>时间</th><th>令牌</th><th>绑定账号</th><th>方法 / 工具</th><th>结果</th><th>来源 IP</th></tr></thead><tbody>${audit.length ? audit.map(item => `<tr>
+        ${cell('时间', time(item.createdAt))}
+        ${cell('令牌', `<strong>${escape(item.tokenName)}</strong> <small class="metadata"><code>${escape(item.tokenPrefix)}</code></small>`)}
+        ${cell('绑定账号', escape(item.userDisplayName || `账号 ${item.userId}`))}
+        ${cell('方法 / 工具', `<code>${escape(item.toolName || item.method)}</code><small class="metadata">${escape(item.detail || '')}</small>`)}
+        ${cell('结果', item.status === 'ok' ? label('通过', 'green') : label(item.status === 'denied' ? '已拒绝' : '错误', 'red'))}
+        ${cell('来源 IP', `<code>${escape(item.ip || '—')}</code>`)}
+      </tr>`).join('') : `<tr><td colspan="6"><div class="state-panel"><p>尚无采购 MCP 调用记录。</p></div></td></tr>`}</tbody></table></div>
+    </section>
+  </div>`;
+}
+
+function mcpScopesCheckboxes(selectedScopes = ['procurement:read']) {
+  const chosen = new Set(selectedScopes);
+  return `<div class="field">授权范围（最小权限原则）<div class="mcp-check-grid">${(state.data?.scopes || []).map(scope => `<label class="mcp-check-item">
+    <input type="checkbox" name="scopes" value="${escape(scope.id)}"${chosen.has(scope.id) ? ' checked' : ''}>
+    <span><strong>${escape(scope.label)}</strong> <code>${escape(scope.id)}</code><small>${escape(scope.description)}</small></span>
+  </label>`).join('')}</div></div>`;
+}
+
+function mcpTeamsCheckboxes(selectedTeams = []) {
+  const chosen = new Set(selectedTeams);
+  const teams = state.data?.teams || [];
+  if (!teams.length) return '';
+  return `<div class="field">限定车组白名单<span class="optional">（留空表示按绑定账号原有范围）</span><div class="mcp-team-grid">${teams.map(team => `<label class="mcp-team-chip">
+    <input type="checkbox" name="teamIds" value="${escape(team.id)}"${chosen.has(team.id) ? ' checked' : ''}>${escape(team.name)}
+  </label>`).join('')}</div></div>`;
+}
+
+function showCreateMcpToken() {
+  const users = state.data?.users || [];
+  const options = users.map(u => `<option value="${u.id}">${escape(u.name)} (@${escape(u.username)})${u.isAgency ? ` [公司代理${u.company ? '·' + u.company : ''}${u.enabled ? '' : '·已停用'}]` : ' [团队成员]'}</option>`).join('');
+  openDialog('mcp-create', null, '新建采购 MCP 令牌', `<label class="field" for="mcp-name">令牌名称<input id="mcp-name" name="name" type="text" required maxlength="100" placeholder="例如：外部采购 Agent / 机械组查询"></label>
+    <label class="field" for="mcp-user">绑定账号<select id="mcp-user" name="userId" required>${options}</select><span class="input-hint">令牌实际权限取「勾选 Scope ∩ 绑定账号实时采购职责」交集；不会继承站点超管权限。</span></label>
+    ${mcpScopesCheckboxes(['procurement:read'])}
+    ${mcpTeamsCheckboxes([])}
+    <label class="field" for="mcp-days">有效期天数<span class="optional">（选填，留空为长期有效，1–3650）</span><input id="mcp-days" name="expiresInDays" type="number" min="1" max="3650" placeholder="例如 90"></label>`, '签发令牌', {focus: '#mcp-name'});
+}
+
+function showEditMcpToken(row) {
+  openDialog('mcp-edit', row, `编辑 MCP 令牌：${row.name}`, `<label class="field" for="mcp-edit-name">令牌名称<input id="mcp-edit-name" name="name" type="text" required maxlength="100" value="${escape(row.name)}"></label>
+    ${mcpScopesCheckboxes(row.scopes || [])}
+    ${mcpTeamsCheckboxes(row.teamIds || [])}`, '保存权限', {focus: '#mcp-edit-name'});
+}
+
+function showToggleMcpToken(row) {
+  const action = row.enabled ? '停用' : '启用';
+  openDialog('mcp-toggle', row, `${action} MCP 令牌「${row.name}」？`, notice(row.enabled ? '停用后使用该令牌的所有 MCP 请求会立即返回 401。' : '启用后该令牌将恢复在授权范围内调用采购 MCP。'), `确认${action}`, {danger: row.enabled, focus: '#dialog-cancel'});
+}
+
+function showDeleteMcpToken(row) {
+  openDialog('mcp-delete', row, `吊销并删除 MCP 令牌「${row.name}」？`, notice('吊销后不可恢复，现有客户端将立即失效。', true), '确认吊销', {danger: true, focus: '#dialog-cancel'});
+}
+
+function showMcpTokenCreated(result) {
+  const record = result.tokenRecord;
+  const endpoint = result.mcpUrl || `${location.origin}/mcp/procurement`;
+  const configSnippet = JSON.stringify({
+    mcpServers: {
+      'gitpolar-procurement': {
+        url: endpoint,
+        headers: { Authorization: `Bearer ${result.plaintextToken}` },
+      },
+    },
+  }, null, 2);
+  openDialog('mcp-created', record, '采购 MCP 令牌已签发', `${notice('明文令牌仅显示这一次，请妥善保存；关闭后无法再次查看。', true)}
+    ${detailRows([['令牌名称', escape(record.name)], ['绑定账号', `${escape(record.userDisplayName)} (@${escape(record.username)})`], ['授权范围', escape((record.scopes || []).join(', '))]])}
+    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${escape(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
+    <div class="clone-block"><h3>MCP 客户端配置示例</h3><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
+}
 let modalClearTimer = null;
 function openDialog(kind, record, title, body, saveLabel = '', {danger = false, focus = ''} = {}) {
   clearTimeout(modalClearTimer);
@@ -1351,6 +1470,29 @@ async function submitDialog(event) {
       path = `/api/admin/agency-accounts/${encodeURIComponent(record.userId)}`;
       options = {method: 'PATCH', body: {enabled: !record.enabled}};
       success = record.enabled ? '已停用公司代理账号。' : '已启用公司代理账号。'; break;
+    case 'mcp-create': {
+      const scopes = values.getAll('scopes');
+      const teamIds = values.getAll('teamIds');
+      const daysRaw = String(values.get('expiresInDays') || '').trim();
+      const payload = { userId: Number(values.get('userId')), name: String(values.get('name') || '').trim(), scopes, teamIds };
+      if (daysRaw) payload.expiresInDays = Number(daysRaw);
+      path = '/api/admin/procurement-mcp-tokens';
+      options = {method: 'POST', body: payload};
+      success = '已签发采购 MCP 令牌。'; break;
+    }
+    case 'mcp-edit': {
+      path = `/api/admin/procurement-mcp-tokens/${encodeURIComponent(record.id)}`;
+      options = {method: 'PATCH', body: {name: String(values.get('name') || '').trim(), scopes: values.getAll('scopes'), teamIds: values.getAll('teamIds')}};
+      success = '已更新采购 MCP 令牌权限。'; break;
+    }
+    case 'mcp-toggle':
+      path = `/api/admin/procurement-mcp-tokens/${encodeURIComponent(record.id)}`;
+      options = {method: 'PATCH', body: {enabled: !record.enabled}};
+      success = record.enabled ? '已停用采购 MCP 令牌。' : '已启用采购 MCP 令牌。'; break;
+    case 'mcp-delete':
+      path = `/api/admin/procurement-mcp-tokens/${encodeURIComponent(record.id)}`;
+      options = {method: 'DELETE'};
+      success = '已吊销采购 MCP 令牌。'; break;
     default: return;
   }
   const reqToken = state.request;
@@ -1396,6 +1538,7 @@ async function submitDialog(event) {
       await loadSection({refresh: true});
     }
     if (kind === 'agency-create' && result.account) showAgencyCreated(result.account, createdAgencyPassword);
+    if (kind === 'mcp-create' && result.plaintextToken) showMcpTokenCreated(result);
     if ($('#workspace').hidden) return;
     toast(success);
     if (state.section === editedSection) {
@@ -1540,6 +1683,21 @@ page.addEventListener('click', event => {
       if (account) showAgencyToggle(account);
       break;
     }
+    case 'mcp-edit': {
+      const tokenRow = (state.data.tokens || []).find(row => row.id === id);
+      if (tokenRow) showEditMcpToken(tokenRow);
+      break;
+    }
+    case 'mcp-toggle': {
+      const tokenRow = (state.data.tokens || []).find(row => row.id === id);
+      if (tokenRow) showToggleMcpToken(tokenRow);
+      break;
+    }
+    case 'mcp-delete': {
+      const tokenRow = (state.data.tokens || []).find(row => row.id === id);
+      if (tokenRow) showDeleteMcpToken(tokenRow);
+      break;
+    }
     case 'clear-filter': {
       const filter = filters[state.section];
       filter.query = ''; filter.value = '';
@@ -1552,6 +1710,7 @@ page.addEventListener('click', event => {
 $('#refresh').addEventListener('click', () => loadSection({refresh: true}));
 $('#new-user').addEventListener('click', showCreateUser);
 $('#new-agency').addEventListener('click', showCreateAgency);
+$('#new-mcp-token').addEventListener('click', showCreateMcpToken);
 $('#logout').addEventListener('click', () => openDialog('logout', null, '退出 gitpolar？', '', '退出登录', {focus: '#dialog-cancel'}));
 $('#mobile-nav').addEventListener('click', event => {
   const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';

@@ -18,7 +18,7 @@ const submittingIds = new Set();
 let stopped = false;
 let timer = null;
 let running = 0;
-let context = { getPending: async () => [], batchReceive: null, autoReceiveJob: null };
+let context = { getPending: async () => [], getReceived: async () => [], batchReceive: null, autoReceiveJob: null };
 
 function envNumber(name, fallback, min, max) {
   const value = Number(process.env[name]);
@@ -146,8 +146,13 @@ async function tryAutoReceive(job, result, jpeg) {
   if (submittingIds.has(job.id)) return;
   const matches = Array.isArray(result?.matches) ? result.matches : [];
   const autoIds = [...new Set(matches.filter(item => item?.autoSelect && idPattern.test(item.itemId || '')).map(item => item.itemId))];
+  const alreadyReceived = Array.isArray(result?.alreadyReceived) ? result.alreadyReceived : [];
   if (!autoIds.length) {
-    const note = matches.length ? '存在置信度不足或需核对数量/订单/厚度的项，请人工确认' : '未匹配到待入库物料，请手动补选或重拍';
+    const note = matches.length
+      ? '存在置信度不足或需核对数量/订单/厚度的项，请人工确认'
+      : alreadyReceived.length
+        ? `检测到该照片对应物料可能已入库（匹配 ${alreadyReceived.length} 条已入库记录），已跳过重复入库`
+        : '未匹配到待入库物料，请手动补选或重拍';
     db.prepare("UPDATE warehouse_ai_jobs SET auto_note=?,updated_at=? WHERE id=? AND state='ready'").run(note,Date.now(),job.id);
     return;
   }
@@ -186,7 +191,8 @@ async function processJob(job) {
   try {
     const jpeg = await readFile(join(photoDirectory,job.id+'.jpg'));
     const pending = await context.getPending(job.user_id,job.team_id);
-    const result = await runWarehouseAiRecognition({jpeg,pending,mode:job.mode,signal:controller.signal});
+    const received = context.getReceived ? await context.getReceived(job.user_id,job.team_id) : [];
+    const result = await runWarehouseAiRecognition({jpeg,pending,received,mode:job.mode,signal:controller.signal});
     if (!isProcessing(job.id)) return;
     db.prepare("UPDATE warehouse_ai_jobs SET state='ready',error='',retry_at=0,auto_note='',result_json=?,updated_at=? WHERE id=? AND state='processing'")
       .run(JSON.stringify(result),Date.now(),job.id);
