@@ -866,3 +866,52 @@ test('four-step procurement flow, four disciplines, Gerber zip and SSD/HDD stora
     assert.equal(saved.items[1].meta.rawShape, '棒材');
   });
 });
+
+test('editing a withdrawn item uses distinct labels and auto-flushes unsaved item edits on submit', async () => {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const icon = () => '';
+  const field = (label, control) => `<label><span>${label}</span>${control}</label>`;
+  const option = (v, t, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`;
+  const priceInput = c => (c ? String((c / 100).toFixed(2)) : '');
+  const editHtml = renderDisciplineForm({
+    discipline: 'mechanical',
+    mode: 'standard',
+    item: { _key: 'k1', name: 'M3 螺丝', spec: 'M3x12 12.9级', quantity: 20, unit: '颗', vendor: '淘宝', meta: {} },
+    esc,
+    icon,
+    field,
+    option,
+    priceInput,
+    categories: procurementCategories,
+    gerberState: null,
+    itemImages: [],
+    fileUrl: id => `/files/${id}`,
+  });
+  assert.match(editHtml, /更新此条目/);
+  assert.doesNotMatch(editHtml, />保存修改</);
+
+  const createHtml = renderDisciplineForm({
+    discipline: 'mechanical',
+    mode: 'standard',
+    item: null,
+    esc,
+    icon,
+    field,
+    option,
+    priceInput,
+    categories: procurementCategories,
+    gerberState: null,
+    itemImages: [],
+    fileUrl: id => `/files/${id}`,
+  });
+  assert.match(createHtml, /加入本次采购单/);
+
+  const appSource = await readFile(new URL('../procurement/app.js', import.meta.url), 'utf8');
+  assert.match(appSource, /async function flushActiveItemEditor\(/);
+  const saveCartIdx = appSource.indexOf('async function saveCart(');
+  const flushIdx = appSource.indexOf('await flushActiveItemEditor({ submit })', saveCartIdx);
+  const payloadIdx = appSource.indexOf('const payload = { title: titleText', saveCartIdx);
+  assert.ok(saveCartIdx > 0 && flushIdx > saveCartIdx && payloadIdx > flushIdx, 'saveCart must flush active item editor before building payload');
+  assert.match(appSource, /更新此零件/);
+  assert.match(appSource, /pc-edit-autosave-hint/);
+});

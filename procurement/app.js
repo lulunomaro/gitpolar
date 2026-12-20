@@ -923,6 +923,9 @@ function inlineSubmissionPanel(compact = false) {
     icon,
     fileUrl,
   })}</div>`;
+  const activeRoute = route();
+  const editingSingleItem = Boolean(activeRoute.key && draft.items.some(it => it._key === activeRoute.key));
+  const submitBtnLabel = draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批';
   const form = `<form id="cart-form" class="pc-submit-box">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
     ${field(isCnc ? 'CNC 加工单标题' : '采购单标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
@@ -933,10 +936,11 @@ function inlineSubmissionPanel(compact = false) {
     ${renderCartScrewSummary(draft.items, draft)}
     <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
     ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计（${count} 项）</span><strong>${money(total)}</strong></div></div>`}
+    ${editingSingleItem ? `<p class="subline pc-edit-autosave-hint">改完左侧条目后可直接点「${esc(submitBtnLabel)}」，会自动保存修改并提交。</p>` : ''}
     <div class="form-foot">
       ${editing || draft.supersedesRequestId ? '<button type="button" class="text-btn" data-do="local-cart">退出当前单</button>' : ''}
-      <button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '存为草稿'}</button>
-      <button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}</button>
+      <button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>保存草稿</button>
+      <button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${submitBtnLabel}</button>
     </div></form>`;
   const headingText = editing
     ? `正在修改${isCnc ? ' CNC 申请单' : '申请单'}（${count} 项）`
@@ -1259,7 +1263,7 @@ function scheduleCartStockMatch() {
   }).catch(() => {});
 }
 
-function saveDisciplineForm(form) {
+function saveDisciplineForm(form, { silent = false, confirmAction = '' } = {}) {
   const key = form.dataset.key || '';
   if (!key && form.dataset.entryMode === 'batch') {
     const built = buildVendorBatchItems({
@@ -1274,7 +1278,7 @@ function saveDisciplineForm(form) {
     if (form.dataset.discipline === 'mechanical') {
       const sum = summarizeScrewGrades(built, { discipline: 'mechanical' });
       if (sum.flagged.length) {
-        if (!window.confirm(formatScrewConfirmText(sum.flagged, '批量加入本次采购单'))) return;
+        if (!window.confirm(formatScrewConfirmText(sum.flagged, '批量加入本次采购单'))) return false;
         for (const { item } of sum.flagged) item._screwAck = true;
       }
     }
@@ -1295,7 +1299,7 @@ function saveDisciplineForm(form) {
     const vendorTag = built[0].vendor ? `（${built[0].vendor}）` : '';
     notify(`已批量加入 ${built.length} 件物品到右侧采购单${vendorTag}，可继续添加或直接点右侧「提交组长审批」。`);
     submitPage(null);
-    return;
+    return true;
   }
   const original = key ? cart().items.find(it => it._key === key) : null;
   const line = buildDisciplineItem({ form, inputs, safeUrl, cents, original, gerberState, itemImages: itemImageState.images });
@@ -1303,7 +1307,8 @@ function saveDisciplineForm(form) {
   if (line.discipline === 'mechanical') {
     const check = inspectScrewGrade(line, { discipline: 'mechanical' });
     if (check.status === 'warn_missing' || check.status === 'warn_other_grade') {
-      if (!window.confirm(formatScrewConfirmText([{ item: line, check }], key ? '保存修改' : '加入本次采购单'))) return;
+      const actionLabel = confirmAction || (key ? '更新此条目' : '加入本次采购单');
+      if (!window.confirm(formatScrewConfirmText([{ item: line, check }], actionLabel))) return false;
       line._screwAck = true;
     } else {
       delete line._screwAck;
@@ -1318,12 +1323,14 @@ function saveDisciplineForm(form) {
   }
   if (!cart().title) cart().title = defaultRequestTitle(line.discipline || activeDiscipline);
   upsertLine(line, key);
+  if (silent) return true;
   gerberState = null;
   imageUploadSeq++;
   resetItemImages('', []);
-  notify(key ? `已更新「${line.name}」。` : `「${line.name}」已加入右侧采购单，可继续添加或直接点右侧「提交组长审批」。`);
+  notify(key ? `已更新「${line.name}」，可继续修改其他条目或直接点右侧「提交组长审批」。` : `「${line.name}」已加入右侧采购单，可继续添加或直接点右侧「提交组长审批」。`);
   if (key) go('#submit');
   else submitPage(null);
+  return true;
 }
 
 const materials = ['铝合金 6061', '铝合金 7075', '碳纤维板', 'FR-4 玻纤板', '不锈钢 304', '45 号钢', '光敏树脂', '尼龙 PA12', 'POM 赛钢', 'PLA / PETG', '黄铜 / 紫铜'];
@@ -1517,7 +1524,7 @@ function machineForm(m, { cncMode = false } = {}) {
     ${field(cncMode ? '加工要求 / 关键尺寸说明（选填）' : '其他加工要求（选填）', `<textarea name="spec" rows="2" maxlength="1200" placeholder="${cncMode ? '填写板厚、沉头孔、配作、定位基准或无图纸时的外形尺寸说明' : '填写沉头孔、配作、热处理、检验或包装要求'}">${esc(v.spec)}</textarea>`, true)}
     ${field('单件备注（选填）', `<textarea name="note" rows="2" maxlength="1000" placeholder="例如：此件优先加工 / 送到几号工位 / 与哪件配作">${esc(v.note)}</textarea>`, true)}
     <div class="field full" id="item-images-slot">${renderImageUploader({ scope: 'item', images: m.images || [], esc, icon, fileUrl })}</div>
-    </div><div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div class="form-foot">${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add"${cncMode ? '' : ' disabled'}>${icon('plus')}${m.key ? '保存零件修改' : cncMode ? '加入本次 CNC 申请单' : '加入本次采购单'}</button>`}</div></form>`;
+    </div><div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div class="form-foot">${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add"${cncMode ? '' : ' disabled'}>${icon('plus')}${m.key ? '更新此零件' : cncMode ? '加入本次 CNC 申请单' : '加入本次采购单'}</button>`}</div></form>`;
 }
 function fileNames(m) {
   return `<div class="subline">${icon('file')}${esc(m.stepName || (m.fileId ? '已保存 STEP' : '尚未选择 STEP'))}</div><div class="subline">${icon('file')}${esc(m.drawingName || (m.drawingFileId ? '已附 DWG' : '无配套 DWG'))}${m.drawing || m.drawingFileId ? '<button class="text-btn" type="button" data-do="remove-dwg">移除 DWG</button>' : ''}</div>`;
@@ -1777,7 +1784,7 @@ async function uploadImagesToScope(scope, rawFiles, fromPaste = false) {
   }
   if (lastError) notify(lastError.message || '部分图片上传失败。', true);
 }
-async function saveMachine(form, advance) {
+async function saveMachine(form, advance, { silent = false } = {}) {
   const m = machine, f = inputs(form);
   const isCnc = Boolean(m.cncMode || route().name === 'cnc');
   if (m.conflicts?.length) throw Error('请先确认同一孔位的不同标注。');
@@ -1809,20 +1816,22 @@ async function saveMachine(form, advance) {
     meta: { ...(surface ? { surface } : {}), ...(tolerance ? { tolerance } : {}) },
     _stepName: m.stepName, _drawingName: m.drawingName };
   if (route().name==='batch-part') {
-    machine=null; workbenchUI.saveReview(m.key,line,advance); return;
+    machine=null; workbenchUI.saveReview(m.key,line,advance); return true;
   }
   const wasEdit = Boolean(m.key);
   if (!cart().title) cart().title = isCnc ? defaultCncTitle() : defaultRequestTitle('mechanical');
   upsertLine(line,m.key);
+  if (silent) return true;
   machine = null;
   notify(wasEdit
-    ? `已更新${isCnc ? ' CNC 零件' : '加工件'}「${line.name}」。`
+    ? `已更新${isCnc ? ' CNC 零件' : '加工件'}「${line.name}」，可继续修改或直接点下方「${isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}」。`
     : isCnc
       ? `CNC 零件「${line.name}」已加入下方 CNC 申请单，可继续添加或直接点下方「提交 CNC 审批（组长批）」。`
       : `加工件「${line.name}」已加入下方采购单，可继续导入下一件或直接点下方「提交组长审批」。`);
   if (wasEdit) go(isCnc ? '#cnc' : '#submit');
   else await render();
   $('#inline-cart-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  return true;
 }
 
 function lineTable(items, context, parentReq = null, activeIndex = -1) {
@@ -1912,7 +1921,7 @@ function cartPage() {
     ${renderCartScrewSummary(draft.items, draft)}
     <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
     ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计</span><strong>${money(total)}</strong></div></div>`}
-    <div class="form-foot"><button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>${editing ? '保存修改' : '保存草稿'}</button><button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}</button></div></form>`;
+    <div class="form-foot"><button type="submit" class="btn" name="intent" value="save"${count ? '' : ' disabled'}>保存草稿</button><button type="submit" class="btn primary" name="intent" value="submit"${count ? '' : ' disabled'}>${icon('check')}${draft.supersedesRequestId ? '提交并顶掉原单' : isCnc ? '提交 CNC 审批（组长批）' : '提交组长审批'}</button></div></form>`;
   const headingText = editing
     ? (isCnc ? '编辑 CNC 加工申请单' : '编辑申请单')
     : draft.supersedesRequestId
@@ -1923,16 +1932,42 @@ function cartPage() {
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
   scheduleCartStockMatch();
 }
+async function flushActiveItemEditor({ submit = false } = {}) {
+  const discForm = $('#discipline-form');
+  const discKey = discForm?.dataset.key || '';
+  if (discForm && discKey && cart().items.some(it => it._key === discKey)) {
+    if (!discForm.reportValidity()) return false;
+    if ((itemImageState.images || []).some(img => img.uploading)) {
+      throw new Error('参考图片正在上传，请稍候。');
+    }
+    const ok = saveDisciplineForm(discForm, {
+      silent: true,
+      confirmAction: submit ? '保存修改并提交组长审批' : '保存草稿',
+    });
+    return ok !== false;
+  }
+  const machForm = $('#machine-form');
+  if (machForm && machine?.key && !batchEditing() && cart().items.some(it => it._key === machine.key)) {
+    if (!machForm.reportValidity()) return false;
+    await saveMachine(machForm, false, { silent: true });
+    return true;
+  }
+  return true;
+}
 async function saveCart(form, submit) {
   const current = cart(), key = baskets.active;
   const isCnc = current.requestKind === 'cnc';
   if (!current.items.length) throw new Error(isCnc ? '请先加入一个 CNC 零件条目。' : '请先加入一个采购条目。');
   if ((current.images || []).some(img => img.uploading)) throw new Error('申请单附图正在上传，请稍候。');
   const f = inputs(form);
+  const titleText = f.title.trim();
+  if (!titleText) throw new Error('请填写申请标题。');
+  // 正在左侧编辑某条物料时，直接点击「提交组长审批」/「保存草稿」自动一并保存该条修改，避免漏改。
+  const flushed = await flushActiveItemEditor({ submit });
+  if (!flushed) return;
   const imageFileIds = (current.images || []).filter(img => img?.id).map(img => img.id);
-  const payload = { title: f.title.trim(), notes: f.notes.trim(), items: current.items.map(sendLine), imageFileIds };
+  const payload = { title: titleText, notes: f.notes.trim(), items: current.items.map(sendLine), imageFileIds };
   if (current.requestId == null) payload.requestKind = isCnc ? 'cnc' : 'procurement';
-  if (!payload.title) throw new Error('请填写申请标题。');
   if (Object.hasOwn(f,'teamId')) payload.teamId = f.teamId;
   if (submit && !isCnc) {
     const checkTeamId = payload.teamId || current.teamId || '';
@@ -1956,6 +1991,9 @@ async function saveCart(form, submit) {
   else delete baskets.drafts[key];
   baskets.active = isCnc ? 'cnc' : 'local';
   machine = null;
+  gerberState = null;
+  imageUploadSeq++;
+  resetItemImages('', []);
   if (!isCnc) syncDisciplineTeam();
   remember();
   let finalState = saved.request?.state || '';

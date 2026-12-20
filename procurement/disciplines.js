@@ -576,7 +576,7 @@ export function renderDisciplineForm({
     : '';
   const submitLabel = isBatch
     ? `<span id="pc-vbatch-submit-label">批量加入本次采购单${filledBatchCount ? `（${filledBatchCount} 件）` : ''}</span>`
-    : (item ? '保存修改' : '加入本次采购单');
+    : (item ? '更新此条目' : '加入本次采购单');
   const submitFoot = `${screwGradeHost}<div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div class="form-foot">
     ${keepSharedCtrl}
     <div class="buttons">

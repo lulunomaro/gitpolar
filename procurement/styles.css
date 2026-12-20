@@ -2559,3 +2559,13 @@ html.gp-android-app dialog.pc-image-modal[open] {
   border-color: rgba(248, 81, 73, 0.55);
   color: #ff7b72;
 }
+.pc-edit-autosave-hint {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--link, #0969da) 28%, var(--line));
+  background: color-mix(in srgb, var(--link, #0969da) 7%, var(--gp-bg, #fff));
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
