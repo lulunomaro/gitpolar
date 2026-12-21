@@ -60,6 +60,7 @@ import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
     private lateinit var root: FrameLayout
+    private lateinit var backdropHost: LiquidBackdropHost
     private lateinit var webView: WebView
     private lateinit var progressLine: View
     private lateinit var topGlass: View
@@ -69,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toastBanner: TextView
     private lateinit var palette: GlassPalette
     private var panel: View? = null
+    private var panelController: ControlCenterSheet? = null
     private var updateDialog: View? = null
     private var offlineCard: View? = null
     private var updateBanner: View? = null
@@ -219,10 +221,12 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = Color.TRANSPARENT
         applySystemBarAppearance()
 
-        root = FrameLayout(this).apply { background = AuroraBackgroundDrawable(this@MainActivity) }
+        root = FrameLayout(this)
         setContentView(root)
+        backdropHost = LiquidBackdropHost(this).apply { background = AuroraBackgroundDrawable(this@MainActivity) }
+        root.addView(backdropHost, FrameLayout.LayoutParams(-1, -1))
         topGlass = View(this).apply { background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE) }
-        root.addView(topGlass, FrameLayout.LayoutParams(-1, 0))
+        backdropHost.addView(topGlass, FrameLayout.LayoutParams(-1, 0))
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -242,9 +246,9 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = route(request.url)
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { latestWebUrl = url; hideOffline(); updateDockSelection(url); checkWebUpdate() }
-                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { latestWebUrl = url; super.doUpdateVisitedHistory(view, url, isReload) }
-                override fun onPageFinished(view: WebView, url: String) { latestWebUrl = url; CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline() }
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { latestWebUrl = url; hideOffline(); updateDockSelection(url); checkWebUpdate(); backdropHost.scheduleCapture(60L) }
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { latestWebUrl = url; super.doUpdateVisitedHistory(view, url, isReload); backdropHost.scheduleCapture(60L) }
+                override fun onPageFinished(view: WebView, url: String) { latestWebUrl = url; CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline(); backdropHost.postDelayed({ backdropHost.captureNow(false) }, 120L); backdropHost.postDelayed({ backdropHost.captureNow(false) }, 450L) }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) { if (request.isForMainFrame) showOffline() }
             }
             webChromeClient = object : WebChromeClient() {
@@ -269,7 +273,7 @@ class MainActivity : AppCompatActivity() {
                 (getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(request)
             })
         }
-        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
+        backdropHost.addView(webView, FrameLayout.LayoutParams(-1, -1))
 
         progressLine = View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(70, 127, 255), Color.rgb(167, 100, 255)))
@@ -348,13 +352,14 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         palette = GlassPalette.of(this)
         applySystemBarAppearance()
-        root.background = AuroraBackgroundDrawable(this)
+        backdropHost.background = AuroraBackgroundDrawable(this)
         topGlass.background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE)
         topDivider.setBackgroundColor(if (palette.isDark) Color.argb(110, 200, 220, 255) else Color.argb(140, 255, 255, 255))
-        dock.background = LiquidGlassDrawable(this, 999f)
+        dock.updatePalette(palette)
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             webView.settings.forceDark = if (palette.isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
         }
+        backdropHost.postDelayed({ backdropHost.captureNow(false) }, 180L)
         applyGlassTextToTree(root)
     }
 
@@ -425,12 +430,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addDock() {
-        dock = GlassDockView(this, palette, { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) }, { togglePanel() })
+        dock = GlassDockView(this, backdropHost, palette, { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) }, { togglePanel() })
         root.addView(dock, FrameLayout.LayoutParams(-1, dp(62f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         applyDockVisibility(animated = false)
         webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            backdropHost.scheduleCapture(24L)
             if (imeVisible || !PushPrefs.isDockEnabled(this) || panel != null) return@setOnScrollChangeListener
-            if (scrollY > oldScrollY + dp(4f)) dock.animate().translationY(dp(5f).toFloat()).alpha(.88f).setDuration(180).start()
+            if (scrollY > oldScrollY + dp(4f)) dock.animate().translationY(dp(5f).toFloat()).alpha(.92f).setDuration(180).start()
             else if (scrollY < oldScrollY || scrollY <= dp(4f)) dock.animate().translationY(0f).alpha(1f).setDuration(220).start()
         }
     }
@@ -474,12 +480,12 @@ class MainActivity : AppCompatActivity() {
     private fun togglePanel() { if (panel == null) openPanel() else closePanel() }
     private fun openPanel() {
         if (panel != null) return
-        GlassSurface.blur(webView, true)
+        backdropHost.prepareControlCenterBackdrop(blurDp = 3.0f)
         dock.animate().alpha(0f).setDuration(160).withEndAction { dock.visibility = View.INVISIBLE }.start()
         val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { closePanel() } }
         root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
-        val sheet = ControlCenterSheet(
-            this, palette, { closePanel() },
+        val controller = ControlCenterSheet(
+            this, backdropHost, palette, { closePanel() },
             { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) },
             { if (webView.canGoBack()) webView.goBack() },
             { if (webView.canGoForward()) webView.goForward() },
@@ -501,14 +507,30 @@ class MainActivity : AppCompatActivity() {
             },
             { closePanel(); OemKeepAliveHelper.openNotificationSettings(this) },
             { checkForUpdate(true) }
-        ).view
+        )
+        val sheet = controller.view
         sheet.tag = scrim
         panel = sheet
+        panelController = controller
         val width = min(dp(420f), (root.width - dp(28f)).coerceAtLeast(dp(280f)))
         root.addView(sheet, FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(12f) })
         MacMotion.springShowPanel(sheet)
+        sheet.post { controller.refreshGlass() }
+        sheet.postDelayed({ controller.refreshGlass() }, 200L)
+        sheet.postDelayed({ controller.refreshGlass() }, 420L)
     }
-    private fun closePanel() { val current = panel ?: return; val scrim = current.tag as? View; MacMotion.springHidePanel(current) { root.removeView(current); scrim?.let(root::removeView); panel = null; GlassSurface.blur(webView, false); applyDockVisibility(animated = true) } }
+    private fun closePanel() {
+        val current = panel ?: return
+        val scrim = current.tag as? View
+        MacMotion.springHidePanel(current) {
+            root.removeView(current)
+            scrim?.let(root::removeView)
+            panel = null
+            panelController = null
+            applyDockVisibility(animated = true)
+            backdropHost.postDelayed({ backdropHost.captureNow(false) }, 80L)
+        }
+    }
     private fun showLaunchCurtain() {
         val curtain = FrameLayout(this).apply { setBackgroundColor(if (palette.isDark) Color.argb(160, 9, 15, 29) else Color.argb(150, 235, 244, 255)) }
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(34f), dp(28f), dp(34f), dp(28f)); GlassSurface.apply(this, 30f); addView(ImageView(context).apply { setImageResource(R.drawable.ic_gitpolar); layoutParams = LinearLayout.LayoutParams(dp(58f), dp(58f)) }); addView(TextView(context).apply { text = "Gitpolar"; gravity = Gravity.CENTER; textSize = 25f; applyGlassText(palette); setPadding(0, dp(10f), 0, 0) }) }
@@ -644,6 +666,7 @@ class MainActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('gitpolar:android-resume'));", null)
         }
+        backdropHost.postDelayed({ backdropHost.captureNow(false) }, 160L)
         checkWebUpdate()
         if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false)
     }

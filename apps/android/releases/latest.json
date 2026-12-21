@@ -1,17 +1,17 @@
 {
-    "versionCode":  7,
-    "versionName":  "1.0.6",
-    "apkFile":  "gitpolar-android-v1.0.6.apk",
+    "versionCode":  8,
+    "versionName":  "1.0.7",
+    "apkFile":  "gitpolar-android-v1.0.7.apk",
     "apkPath":  "/api/app/android/download",
-    "sha256":  "eb6517f4d3c68fc3254d7fa227eb004d11c882b20ec08a2de2ca147fb4861c46",
-    "sizeBytes":  5359665,
+    "sha256":  "edea44ddeff67e4fb6c21658c229fcf2adc38e1f0127318f68bf7ae34e017a55",
+    "sizeBytes":  5375357,
     "releaseNotes":  [
-                         "修复 Android WebView 后台线程桥接异常，在「设置 → 外观设置」中稳定显示隐藏/显示底部悬浮 Dock 栏开关",
-                         "升级「设置 → 通知设置」：新增通知权限跳转开关、后台电源耗电管理（允许一切后台行为）跳转开关、接收飞书通知开关及多任务后台锁定提示",
-                         "全站其余通知与私信接入飞书机器人联动：仅在检测到 App 后台离线时自动通过飞书补发，后台在线时不重复打扰",
-                         "从系统设置返回 App 时自动刷新通知与省电策略开关状态，沿用原签名证书支持直接覆盖升级"
+                         "底部悬浮 Dock 栏升级为真实 GPU 渲染的极透液态玻璃：0 模糊纯透底、边缘曲率光学折射与 7 通道彩虹棱镜色散",
+                         "新增跟手拖拽切换与弹簧回弹的水滴折射滑块，原生支持 Android 13+ AGSL RuntimeShader 与 Android 8–12 OpenGL ES 双后端",
+                         "控制中心与全局界面保持原生 GitPolar 风格布局，外框壳同步升级为同源光学玻璃材质",
+                         "完整保留 v1.0.6 通知保活与飞书补发修复，沿用原版签名证书支持直接覆盖升级"
                      ],
-    "publishedAt":  "2026-12-21T10:41:08.9068701Z",
+    "publishedAt":  "2026-12-21T12:21:54.2326487Z",
     "minSupportedVersionCode":  1,
     "mandatory":  false
 }

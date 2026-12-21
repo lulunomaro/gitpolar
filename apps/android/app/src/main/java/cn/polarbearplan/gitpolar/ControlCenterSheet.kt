@@ -13,6 +13,7 @@ import android.widget.TextView
 
 class ControlCenterSheet(
     private val activity: MainActivity,
+    private val backdropHost: LiquidBackdropHost,
     private val palette: GlassPalette,
     private val onClose: () -> Unit,
     private val onNavigate: (DockDestination) -> Unit,
@@ -26,23 +27,51 @@ class ControlCenterSheet(
     private val onPushSettings: () -> Unit,
     private val onUpdate: () -> Unit,
 ) {
-    val view: LinearLayout = build()
+    val view: LiquidGlassView = build()
 
-    private fun build(): LinearLayout = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(14), dp(16), dp(16))
-        GlassSurface.apply(this, 30f)
-        addView(header(), LinearLayout.LayoutParams(-1, dp(42)))
-        addView(space(10))
-        addView(tileGrid())
-        addView(space(10))
-        addView(pushRow())
-        addView(space(10))
-        addView(actionBar())
-        addView(space(10))
-        addView(networkSegment())
-        addView(space(10))
-        addView(updateRow())
+    fun refreshGlass() {
+        view.invalidateGlass()
+    }
+
+    private fun build(): LiquidGlassView {
+        val glassStyle = LiquidGlassStyle(
+            cornerRadiusDp = 30f,
+            refractionHeightDp = 20f,
+            refractionAmountDp = 42f,
+            depthEffect = 0.85f,
+            chromaticAberration = 1.05f,
+            vibrancy = 1.42f,
+            brightnessBoost = if (palette.isDark) 0.02f else 0.01f,
+            rimCausticStrength = 0.14f,
+            microBlurDp = 0f,
+            tintColor = if (palette.isDark) Color.argb(128, 22, 26, 36) else Color.argb(148, 248, 250, 254),
+            highlightAngleDeg = 45f,
+            highlightFalloff = 2.6f,
+            highlightIntensity = 0.65f,
+            rimBaseAlpha = 0.22f,
+            highlightWidthDp = 0.68f,
+            innerShadowAlpha = 0.06f,
+            useBlurredBackdrop = true,
+            elevationDp = 10f,
+        )
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            addView(header(), LinearLayout.LayoutParams(-1, dp(42)))
+            addView(space(10))
+            addView(tileGrid())
+            addView(space(10))
+            addView(pushRow())
+            addView(space(10))
+            addView(actionBar())
+            addView(space(10))
+            addView(networkSegment())
+            addView(space(10))
+            addView(updateRow())
+        }
+        return LiquidGlassView(activity, backdropHost, glassStyle).apply {
+            addView(content, FrameLayout.LayoutParams(-1, -2))
+        }
     }
 
     private fun header(): FrameLayout = FrameLayout(activity).apply {
