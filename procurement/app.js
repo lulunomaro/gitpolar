@@ -1381,7 +1381,7 @@ function startMachine(item) {
 }
 function viewerPanel(id, initial) {
   const checkedLegend = id === 'model' ? '<span class="swatch checked"></span>已勾选　' : '';
-  return `<section class="panel"><div class="panel-head"><h2>${icon('cube')}STEP 模型</h2><span class="muted"><span class="swatch"></span>已标注　${checkedLegend}<span class="swatch picked"></span>当前面</span></div>
+  return `<section class="panel" id="pc-${id}-viewer-panel"><div class="panel-head"><h2>${icon('cube')}STEP 模型</h2><span class="muted"><span class="swatch"></span>已标注　${checkedLegend}<span class="swatch picked"></span>当前面</span></div>
     <div class="viewer-stage"><div id="${id}-canvas" class="canvas-host"></div><div id="${id}-status" class="stage-status" role="status">${icon('cube')}<span>${esc(initial)}</span></div></div>
     <div class="viewer-tools" data-viewer="${id}">
       <button class="btn compact" type="button" data-tool="rotate" aria-pressed="true">旋转</button><button class="btn compact" type="button" data-tool="pan" aria-pressed="false">平移</button>
@@ -1460,7 +1460,7 @@ function selectMark(face, focus = false) {
   liveViewer?.selectFace(face, { focus });
   $('#marks-panel').innerHTML = marksPanel();
   machine.refreshHoles?.();
-  refreshBatchControls();
+  updateMachineButton();
 }
 function saveMark(form) {
   const m = machine, f = inputs(form);
@@ -1481,13 +1481,141 @@ function batchButtons(m) {
   const {next} = workbenchUI.reviewPosition(m.key);
   return `<div class="buttons">${next ? '<button type="submit" class="btn" name="review" value="back">保存并返回清单</button>' : ''}<button type="submit" class="btn primary" id="machine-add" name="review" value="next">${next ? '保存并标注下一件' : '保存并返回清单'}</button></div>`;
 }
+function collectMachineBlockers(m) {
+  if (!m) return [];
+  const blockers = [];
+  const isBatch = batchEditing();
+  const isCnc = Boolean(m.cncMode || route().name === 'cnc');
+  const hasStep = Boolean(m.step || m.fileId);
+  const hasDrawing = Boolean(m.drawing || m.drawingFileId);
+  if (!isCnc && !hasStep && !hasDrawing) {
+    blockers.push({
+      id: 'file',
+      label: '尚未导入 STEP 模型或 DWG 图纸',
+      focusSelector: '#pick-step',
+      highlightSelectors: ['#file-names'],
+    });
+  }
+  if (!isCnc && Object.hasOwn(m.values, 'category') && !String(m.values.category || '').trim()) {
+    blockers.push({
+      id: 'category',
+      label: '未选择加工类别',
+      focusSelector: '[name="category"][form="machine-form"]',
+      highlightSelectors: ['#pc-machine-category-panel', '[name="category"][form="machine-form"]'],
+    });
+  }
+  if (m.conflicts?.length) {
+    blockers.push({
+      id: 'conflicts',
+      label: `同一孔位标注冲突（${m.conflicts.join('、')}），请点孔位确认`,
+      focusSelector: '#marks-panel',
+      highlightSelectors: ['#marks-panel'],
+    });
+  }
+  if (m.editingCallout) {
+    blockers.push({
+      id: 'editingCallout',
+      label: '3D 模型上的孔位编辑尚未点“应用”或关闭',
+      focusSelector: '#pc-model-viewer-panel',
+      highlightSelectors: ['#pc-model-viewer-panel'],
+    });
+  }
+  if (m.picked) {
+    blockers.push({
+      id: 'picked',
+      label: '当前选中的孔位尚未保存标注（或点“取消选中”）',
+      focusSelector: '#mark-form button.primary',
+      highlightSelectors: ['#marks-panel'],
+    });
+  }
+  if (isBatch && hasStep && !m.marks.length && !m.skipPreview) {
+    blockers.push({
+      id: 'tapping',
+      label: '尚未确认攻丝：请在候选孔 / 3D 标注螺纹孔，或勾选「此件无需攻丝」',
+      focusSelector: '#machine-no-taps',
+      highlightSelectors: ['#pc-no-taps-box', '#pc-candidates-panel'],
+    });
+  } else if (hasStep && !m.ready && !m.skipPreview) {
+    blockers.push({
+      id: 'loading',
+      label: 'STEP 3D 模型正在加载（等待完成，或勾选「此件无需攻丝」）',
+      focusSelector: '#machine-no-taps',
+      highlightSelectors: ['#pc-no-taps-box'],
+    });
+  }
+  if (!String(m.values.name || '').trim()) {
+    blockers.push({
+      id: 'name',
+      label: isCnc ? '未填写 CNC 零件名称' : '未填写加工件名称',
+      focusSelector: '#machine-form [name="name"]',
+      highlightSelectors: ['#machine-form [name="name"]'],
+    });
+  }
+  if (isBatch && !String(m.values.material || '').trim()) {
+    blockers.push({
+      id: 'material',
+      label: '未填写加工材料（如 铝合金 6061 / 碳纤维板）',
+      focusSelector: '#machine-form [name="material"]',
+      highlightSelectors: ['#machine-form [name="material"]'],
+    });
+  }
+  const qty = Number(m.values.quantity);
+  if (!Number.isInteger(qty) || qty < 1) {
+    blockers.push({
+      id: 'quantity',
+      label: '数量须为正整数',
+      focusSelector: '#machine-form [name="quantity"]',
+      highlightSelectors: ['#machine-form [name="quantity"]'],
+    });
+  }
+  return blockers;
+}
+function syncMachineBlockerUi() {
+  const form = $('#machine-form');
+  if (!machine || !form) return [];
+  const m = machine;
+  const isBatch = batchEditing();
+  const skip = $('#machine-no-taps');
+  if (isBatch) {
+    if (m.marks.length || m.picked) m.skipPreview = false;
+    if (skip) { skip.checked = Boolean(m.skipPreview); skip.disabled = Boolean(m.picked || m.marks.length); }
+  }
+  for (const el of view.querySelectorAll('.pc-block-missing')) el.classList.remove('pc-block-missing');
+  for (const el of view.querySelectorAll('.pc-field-missing')) el.classList.remove('pc-field-missing');
+  const blockers = collectMachineBlockers(m);
+  for (const b of blockers) {
+    for (const sel of b.highlightSelectors || []) {
+      const node = view.querySelector(sel);
+      if (!node) continue;
+      if (node.matches('input,select,textarea')) node.classList.add('pc-field-missing');
+      else node.classList.add('pc-block-missing');
+    }
+  }
+  const host = $('#pc-machine-blockers');
+  if (host) {
+    if (blockers.length) {
+      host.hidden = false;
+      host.className = 'pc-blocker-box is-blocked';
+      host.innerHTML = `<div class="pc-blocker-head">${icon('alert')}<strong>还有 ${blockers.length} 项未处理，暂不可${isBatch ? '进入下一步' : '加入采购单'}：</strong></div><div class="pc-blocker-list">${blockers.map(b => `<button type="button" class="pc-blocker-pill" data-do="focus-blocker" data-target="${esc(b.focusSelector)}">● ${esc(b.label)}</button>`).join('')}</div>`;
+    } else if (isBatch) {
+      host.hidden = false;
+      host.className = 'pc-blocker-box is-ready';
+      host.innerHTML = `<div class="pc-blocker-head">${icon('check')}<strong>本件攻丝与材料已确认，可点击下方进入下一步。</strong></div>`;
+    } else {
+      host.hidden = true;
+      host.innerHTML = '';
+    }
+  }
+  return blockers;
+}
 function refreshBatchControls() {
   if (!machine || !batchEditing() || !$('#machine-form')) return;
-  const m = machine, skip = $('#machine-no-taps');
-  if (m.marks.length || m.picked) m.skipPreview = false;
-  if (skip) { skip.checked = Boolean(m.skipPreview); skip.disabled = Boolean(m.picked || m.marks.length); }
-  const valid = !m.conflicts?.length && (m.fileId || m.step) && !m.picked && !m.editingCallout && (m.ready && m.marks.length || m.skipPreview) && (!Object.hasOwn(m.values,'category') || m.values.category);
-  for (const button of $('#machine-form').querySelectorAll('[name="review"]')) button.disabled = !valid;
+  const blockers = syncMachineBlockerUi();
+  const blocked = blockers.length > 0;
+  for (const button of $('#machine-form').querySelectorAll('[name="review"]')) {
+    button.disabled = blocked;
+    button.title = blocked ? blockers.map(b => b.label).join('；') : '';
+  }
 }
 function attachHolePicker(m, factory, viewer, holes) {
   const host = $('#machine-candidates');
@@ -1517,7 +1645,7 @@ function attachHolePicker(m, factory, viewer, holes) {
     onEditing(open, face) {
       m.editingCallout = open;
       viewer.selectFace(open ? face : m.picked);
-      if (machine === m) refreshBatchControls();
+      if (machine === m) updateMachineButton();
     }
   });
   m.refreshHoles = factory.mountHolePicker(host, holes, viewer, () => m.marks, marks => {
@@ -1532,7 +1660,7 @@ function machineForm(m, { cncMode = false } = {}) {
     ${cncMode ? '<input type="hidden" name="category" value="CNC">' : ''}
     ${cncMode ? '' : field('加工厂商 / 渠道（选填）', suggest('vendor', mechanicalVendors, v.vendor, '如 铨洲 / 嘉立创CNC / 嘉立创3D打印'))}
     ${field('加工工艺细分（选填）', suggest('process', mechanicalProcesses, v.process, cncMode ? '如 CNC三轴 / CNC四轴 / 钻孔攻丝 / 车床' : '如 CNC三轴 / 碳板切割 / 钣金折弯'))}
-    ${field('材料', suggest('material', materials, v.material, '如 铝合金 6061 / 铝合金 7075 / POM 赛钢'))}
+    ${field(batchEditing() ? '材料（必填）' : '材料', suggest('material', materials, v.material, '如 铝合金 6061 / 铝合金 7075 / POM 赛钢'))}
     ${field('表面处理', suggest('surface', surfaces, v.surface, '如 本色 / 去毛刺倒角 / 阳极氧化黑'))}
     ${field('公差与粗糙度（选填）', suggest('tolerance', mechanicalTolerances, v.tolerance, '如 GB/T 1804-m / ±0.05mm / 按图纸'), true)}
     ${field('数量（' + m.unit + '）', `<input name="quantity" type="number" min="1" max="1000000" step="1" value="${esc(v.quantity)}" required>`)}
@@ -1540,7 +1668,7 @@ function machineForm(m, { cncMode = false } = {}) {
     ${field(cncMode ? '加工要求 / 关键尺寸说明（选填）' : '其他加工要求（选填）', `<textarea name="spec" rows="2" maxlength="1200" placeholder="${cncMode ? '填写板厚、沉头孔、配作、定位基准或无图纸时的外形尺寸说明' : '填写沉头孔、配作、热处理、检验或包装要求'}">${esc(v.spec)}</textarea>`, true)}
     ${field('单件备注（选填）', `<textarea name="note" rows="2" maxlength="1000" placeholder="例如：此件优先加工 / 送到几号工位 / 与哪件配作">${esc(v.note)}</textarea>`, true)}
     <div class="field full" id="item-images-slot">${renderImageUploader({ scope: 'item', images: m.images || [], esc, icon, fileUrl })}</div>
-    </div><div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div class="form-foot">${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add"${cncMode ? '' : ' disabled'}>${icon('plus')}${m.key ? '更新此零件' : cncMode ? '加入本次 CNC 申请单' : '加入本次采购单'}</button>`}</div></form>`;
+    </div><div id="pc-live-stock-match" class="pc-stock-match-host" role="status" aria-live="polite" hidden></div><div id="pc-machine-blockers" class="pc-blocker-box" role="status" aria-live="polite" hidden></div><div class="form-foot">${batchEditing() ? batchButtons(m) : `<button type="submit" class="btn primary" id="machine-add"${cncMode ? '' : ' disabled'}>${icon('plus')}${m.key ? '更新此零件' : cncMode ? '加入本次 CNC 申请单' : '加入本次采购单'}</button>`}</div></form>`;
 }
 function fileNames(m) {
   return `<div class="subline">${icon('file')}${esc(m.stepName || (m.fileId ? '已保存 STEP' : '尚未选择 STEP'))}</div><div class="subline">${icon('file')}${esc(m.drawingName || (m.drawingFileId ? '已附 DWG' : '无配套 DWG'))}${m.drawing || m.drawingFileId ? '<button class="text-btn" type="button" data-do="remove-dwg">移除 DWG</button>' : ''}</div>`;
@@ -1557,9 +1685,9 @@ async function cncPage(item, signal) {
   const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG（选填）', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true)}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
   const hasStep = Boolean(m.step || m.fileId);
   const available = Boolean(hasStep || m.drawing || m.drawingFileId);
-  const skip = `<label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available) ? 'checked' : ''} ${hasStep && !m.marks.length ? '' : 'disabled'}> 此件无需攻丝</label>`;
+  const skip = `<div id="pc-no-taps-box" class="pc-no-taps-box"><label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available) ? 'checked' : ''} ${hasStep && !m.marks.length ? '' : 'disabled'}> <strong>此件无需攻丝</strong></label></div>`;
   view.innerHTML =
-    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 CNC 图纸 STEP / DWG（选填）', 'upload', attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`)}${viewerPanel('model', '尚未选择 STEP（选填；无 3D 模型也可直接在右侧填写零件信息或附草图）')}</div><div class="stack">${hasStep ? bodyPanel('候选孔识别', 'tag', '<div id="machine-candidates"><p class="muted">正在载入 STEP…</p></div>') + `<section id="marks-panel" class="panel">${marksPanel()}</section>` : ''}${bodyPanel(m.key ? '修改 CNC 零件参数' : 'CNC 零件与加工参数', 'cube', (hasStep ? skip : '') + machineForm(m, { cncMode: true }))}</div></div>` +
+    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 CNC 图纸 STEP / DWG（选填）', 'upload', attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`)}${viewerPanel('model', '尚未选择 STEP（选填；无 3D 模型也可直接在右侧填写零件信息或附草图）')}</div><div class="stack">${hasStep ? `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">正在载入 STEP…</p></div></div></section>` + `<section id="marks-panel" class="panel">${marksPanel()}</section>` : ''}${bodyPanel(m.key ? '修改 CNC 零件参数' : 'CNC 零件与加工参数', 'cube', (hasStep ? skip : '') + machineForm(m, { cncMode: true }))}</div></div>` +
     `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`;
   updateMachineButton();
   scheduleLiveFormStockMatch();
@@ -1577,13 +1705,15 @@ async function machiningPage(item, signal) {
   const hasStep=Boolean(m.step || m.fileId), available=Boolean(hasStep || m.drawing || m.drawingFileId), editingBatch=route().name==='batch-part';
   const processes=['CNC', '碳纤维', '玻璃纤维', '铝方管', '3D打印', '板材', '其他'];
   const typeField=field('加工类别', `<select name="category" form="machine-form" required ${available?'':'disabled'}>${option('','选择类别',m.values.category)}${processes.map(p=>option(p,p,m.values.category)).join('')}</select>`,true);
-  const skip=`<label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available)?'checked':''} ${hasStep&&!m.marks.length?'':'disabled'}> 此件无需攻丝</label>`;
+  const skip=`<div id="pc-no-taps-box" class="pc-no-taps-box"><label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available)?'checked':''} ${hasStep&&!m.marks.length?'':'disabled'}> <strong>此件无需攻丝</strong></label>${editingBatch && hasStep ? '<span class="pc-no-taps-hint">未标注螺纹孔时，须勾选此项确认无需攻丝方可进入下一步</span>' : ''}</div>`;
   const position = batchEditing() && workbenchUI.reviewPosition(m.key);
   const topChrome = editingBatch
     ? title(`逐件标注 ${position.index} / ${position.total} · ${m.values.name}`, '', btnLink('#import','返回待提交清单','back'))
     : workflowBanner({ meta, canSubmitAny: canSubmitAnyTeam(), ownTeams: ownTeams(), esc, icon }) + renderDisciplineHeader({ activeDiscipline: 'mechanical', activeMode: 'machining', allowedIds: allowedDisciplineIds(), esc, icon });
+  const catPanel = `<section class="panel" id="pc-machine-category-panel"><div class="panel-head"><h2>${icon('part')}${editingBatch ? '选择类别' : '选择加工类别'}</h2></div><div class="panel-body">${typeField}</div></section>`;
+  const candPanel = `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">尚未载入 STEP</p></div></div></section>`;
   view.innerHTML = topChrome +
-    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + bodyPanel('选择类别','part',typeField) + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + bodyPanel('选择加工类别','part',typeField) + viewerPanel('model','尚未选择 STEP')}</div><div class="stack">${bodyPanel('候选孔识别','tag','<div id="machine-candidates"><p class="muted">尚未载入 STEP</p></div>')}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
+    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + catPanel + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + catPanel + viewerPanel('model','尚未选择 STEP')}</div><div class="stack">${candPanel}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
     (editingBatch ? '' : `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`);
   updateMachineButton();
   scheduleLiveFormStockMatch();
@@ -1593,14 +1723,14 @@ async function machiningPage(item, signal) {
 }
 function updateMachineButton() {
   if (!machine || !$('#machine-add')) return;
-  const hasStep = Boolean(machine.step || machine.fileId);
-  const hasDrawingOnly = !hasStep && Boolean(machine.drawing || machine.drawingFileId);
-  if (machine.cncMode) {
-    $('#machine-add').disabled = Boolean(hasStep && !machine.ready && !machine.skipPreview);
+  if (batchEditing()) {
+    refreshBatchControls();
     return;
   }
-  $('#machine-add').disabled=!(machine.values.category && (hasDrawingOnly || (hasStep && (machine.ready || machine.skipPreview))));
-  refreshBatchControls();
+  const blockers = syncMachineBlockerUi();
+  const btn = $('#machine-add');
+  btn.disabled = blockers.length > 0;
+  btn.title = blockers.length ? blockers.map(b => b.label).join('；') : '';
 }
 async function loadMachine(m, signal) {
   try {
@@ -1814,6 +1944,7 @@ async function saveMachine(form, advance, { silent = false } = {}) {
   if (hasStep && !m.ready && !m.skipPreview) throw new Error('请等待预览，或确认此件无需攻丝。');
   if (m.picked) throw new Error('请先保存当前螺纹标注，或点“取消选中”。');
   if (!f.name.trim()) throw new Error(isCnc ? '请填写 CNC 零件名称。' : '请填写加工件名称。');
+  if (batchEditing() && !(f.material || '').trim()) throw new Error('请填写加工材料（如 铝合金 6061 / 碳纤维板 / POM）。');
   const surface = (f.surface || '').trim(), tolerance = (f.tolerance || '').trim();
   const spec = [f.spec.trim(), surface ? `表面处理：${surface}` : '', tolerance ? `公差要求：${tolerance}` : '', ...m.marks.map(t => {
     const note = m.notes.get(faceKey(t));
@@ -3252,6 +3383,7 @@ view.addEventListener('input', event => {
   }
   if (el.form?.id === 'discipline-form' || el.form?.id === 'machine-form') {
     if (el.form.id === 'discipline-form') updateLiveScrewGrade();
+    if (el.form.id === 'machine-form') updateMachineButton();
     scheduleLiveFormStockMatch();
   }
   if (el.form?.dataset.parcelForm && ['pickupCode', 'pickupStation', 'carrier', 'trackingNumber'].includes(el.name)) {
@@ -3327,7 +3459,10 @@ view.addEventListener('change', async event => {
       return;
     }
     if (el.id==='machine-no-taps') { machine.skipPreview=el.checked; if(el.checked)selectMark(null); updateMachineButton(); }
-    if (el.name==='category' && el.form?.id==='machine-form') updateMachineButton();
+    if (el.form?.id === 'machine-form') {
+      saveFormTyping(el);
+      updateMachineButton();
+    }
     if (el.id === 'pick-step' || el.id === 'pick-drawing') { takeFiles(el.files, el.id === 'pick-drawing'); el.value = ''; scheduleLiveFormStockMatch(true); }
     if (el.id === 'pick-gerber') { const chosen = el.files[0]; el.value = ''; await uploadGerber(chosen); }
     if (el.form?.id === 'discipline-form' || el.form?.id === 'machine-form') {
@@ -3734,6 +3869,20 @@ document.addEventListener('click', async event => {
         }
         return;
       }
+      case 'focus-blocker': {
+        const selector = el.dataset.target || '';
+        if (!selector) return;
+        const targetEl = view.querySelector(selector);
+        if (!targetEl) return;
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetEl.classList.remove('pc-flash-focus');
+        void targetEl.offsetWidth;
+        targetEl.classList.add('pc-flash-focus');
+        setTimeout(() => targetEl.classList.remove('pc-flash-focus'), 1100);
+        const focusable = targetEl.matches('input,select,textarea,button,a') ? targetEl : targetEl.querySelector('input:not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])');
+        if (typeof focusable?.focus === 'function') focusable.focus({ preventScroll: true });
+        return;
+      }
       case 'trash-request': await trashRequestAction(request, el); return;
       case 'supersede-request': if (request) await supersedeRequest(request); return;
       case 'restore-request': if (request) await restoreRequestAction(request.id, request.title, el); return;
@@ -3959,7 +4108,7 @@ document.addEventListener('click', async event => {
         return;
       }
       case 'choose-step': $('#pick-step').click(); return;
-      case 'remove-dwg': machine.drawing = null; machine.drawingName = ''; machine.drawingFileId = null; $('#file-names').innerHTML = fileNames(machine); return;
+      case 'remove-dwg': machine.drawing = null; machine.drawingName = ''; machine.drawingFileId = null; $('#file-names').innerHTML = fileNames(machine); updateMachineButton(); return;
       case 'mark-cancel': selectMark(null); return;
       case 'mark-focus': selectMark(machine.marks[index], true); return;
       case 'mark-remove': {

@@ -324,11 +324,103 @@ export function createWorkbench(kit) {
     const nextKey = next && reviewPosition(key).next;
     kit.go(nextKey ? '#batch-part/' + encodeURIComponent(nextKey) : '#import');
   }
+  function stageRowDiagnostics(item) {
+    const missing = {
+      name: !String(item.name || '').trim(),
+      unit: !String(item.unit || '').trim(),
+      quantity: !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1,
+      file: item.kind === 'machining' && !item.fileId && !item.drawingFileId,
+      tapping: isPart(item) && !reviewed(item),
+      material: isPart(item) && !String(item.material || '').trim(),
+    };
+    const reasons = [];
+    if (missing.name) reasons.push('缺少名称');
+    if (missing.unit) reasons.push('缺少单位');
+    if (missing.quantity) reasons.push('数量须为正整数');
+    if (missing.file) reasons.push('缺少 STEP / DWG');
+    if (missing.tapping) reasons.push('未确认攻丝');
+    if (missing.material) reasons.push('未填加工材料');
+    return { missing, reasons, blocked: reasons.length > 0 };
+  }
+  function stageIssues(item) {
+    const { missing } = stageRowDiagnostics(item);
+    if (missing.name) return '请输入名称';
+    if (missing.unit) return '请填写单位';
+    if (missing.quantity) return '数量须为正整数';
+    if (missing.file) return '缺少 STEP / DWG';
+    if (missing.material) return '请填写加工材料';
+    return '';
+  }
   function partLink(item) {
     if (!isPart(item)) return '';
     const count = (item.threads?.length || 0) + (item.plainHoles?.length || 0);
-    const label = !reviewed(item) ? '标注螺纹孔' : count ? '已标 ' + count + ' 处 · 修改' : '无需攻丝 · 修改';
-    return '<a class="text-btn pc-review-link" href="#batch-part/' + encodeURIComponent(item._key) + '">' + label + '</a>';
+    if (!reviewed(item)) {
+      return '<a class="pc-review-pill is-pending" href="#batch-part/' + encodeURIComponent(item._key) + '">' + icon('alert') + '待确认攻丝 · 去标注</a>';
+    }
+    const label = count ? '已标 ' + count + ' 处 · 修改' : '无需攻丝 · 修改';
+    return '<a class="pc-review-pill is-done" href="#batch-part/' + encodeURIComponent(item._key) + '">' + icon('check') + label + '</a>';
+  }
+  function collectBatchBlockers(form) {
+    const blockers = [];
+    if (!stage.items.length) return blockers;
+    const unreviewed = pendingParts();
+    if (unreviewed.length) {
+      blockers.push({
+        id: 'tapping',
+        label: '攻丝未确认：还有 ' + unreviewed.length + ' 件 STEP 零件待标孔或确认无需攻丝',
+        action: 'stage-review',
+      });
+    }
+    const missingMatIdx = stage.items.findIndex(it => stageRowDiagnostics(it).missing.material);
+    if (missingMatIdx >= 0) {
+      const cnt = stage.items.filter(it => stageRowDiagnostics(it).missing.material).length;
+      blockers.push({
+        id: 'material',
+        label: '缺少加工材料：还有 ' + cnt + ' 件加工件未填写材料',
+        focusSelector: 'input[data-pc-stage-field="material"][data-index="' + missingMatIdx + '"]',
+      });
+    }
+    const missingBasicIdx = stage.items.findIndex(it => {
+      const m = stageRowDiagnostics(it).missing;
+      return m.name || m.unit || m.quantity || m.file;
+    });
+    if (missingBasicIdx >= 0) {
+      const m = stageRowDiagnostics(stage.items[missingBasicIdx]).missing;
+      const cnt = stage.items.filter(it => { const d = stageRowDiagnostics(it).missing; return d.name || d.unit || d.quantity || d.file; }).length;
+      const fieldName = m.name ? 'name' : m.quantity ? 'quantity' : m.unit ? 'unit' : 'name';
+      blockers.push({
+        id: 'basic',
+        label: '明细未填完整：还有 ' + cnt + ' 行缺少名称/数量/单位/图纸',
+        focusSelector: '[data-pc-stage-field="' + fieldName + '"][data-index="' + missingBasicIdx + '"]',
+      });
+    }
+    const titleInput = form?.elements?.namedItem('title');
+    const teamSelect = form?.elements?.namedItem('teamId');
+    const titleVal = (titleInput ? titleInput.value : stage.title || '').trim();
+    const teamVal = (teamSelect ? teamSelect.value : stage.teamId || '').trim();
+    const checkedChannel = form?.querySelector('input[name="procurementChannel"]:checked')?.value || stage.procurementChannel || '';
+    if (!titleVal) {
+      blockers.push({
+        id: 'title',
+        label: '未填写日期批次标题',
+        focusSelector: '#pc-batch-form [name="title"]',
+      });
+    }
+    if (!teamVal) {
+      blockers.push({
+        id: 'teamId',
+        label: '未选择所属车组',
+        focusSelector: '#pc-batch-form [name="teamId"]',
+      });
+    }
+    if (!['agency', 'public_account'].includes(checkedChannel)) {
+      blockers.push({
+        id: 'channel',
+        label: '未选择采购分支（走公司代理 / 走公账）',
+        focusSelector: '#pc-batch-form .pc-channel-picker',
+      });
+    }
+    return blockers;
   }
   function updateReviewActions() {
     const form = document.querySelector('#pc-batch-form');
@@ -337,24 +429,45 @@ export function createWorkbench(kit) {
     const start = form.querySelector('[data-pc="stage-review"]'), approve = form.querySelector('[value="submit"]');
     const save = form.querySelector('[value="save"]'), cartButton = form.querySelector('[data-pc="stage-to-cart"]');
     const status = form.querySelector('#pc-review-progress');
+    const checklist = form.querySelector('#pc-batch-checklist');
+    const blockers = collectBatchBlockers(form);
+    const hasMissingRows = blockers.some(b => ['tapping', 'material', 'basic'].includes(b.id));
     status.hidden = !total;
     status.textContent = '攻丝位置已确认 ' + (total-remaining) + ' / ' + total + ' 件';
     start.hidden = !remaining;
     start.disabled = importBusy;
     start.textContent = remaining === total ? '开始逐件标注' : '继续标注 · 剩余 ' + remaining + ' 件';
-    approve.hidden = Boolean(remaining);
-    approve.disabled = importBusy || Boolean(remaining) || !stage.items.length;
+    approve.hidden = !stage.items.length;
+    approve.disabled = importBusy || !stage.items.length || blockers.length > 0;
+    approve.title = blockers.length ? blockers.map(b => b.label).join('；') : '';
     save.formNoValidate = Boolean(remaining);
     save.textContent = remaining ? '暂存本页标注进度' : '保存整批草稿';
-    cartButton.disabled = importBusy || Boolean(remaining);
-    cartButton.title = remaining ? '逐件确认攻丝位置后可加入购物车' : '';
-  }
-  function stageIssues(item) {
-    if(!item.name.trim())return '请输入名称';
-    if(!item.unit.trim())return '请填写单位';
-    if(!Number.isInteger(Number(item.quantity))||Number(item.quantity)<1)return '数量须为正整数';
-    if(item.kind==='machining'&&!item.fileId&&!item.drawingFileId)return '缺少 STEP / DWG';
-    return '';
+    cartButton.disabled = importBusy || !stage.items.length || hasMissingRows;
+    cartButton.title = hasMissingRows ? blockers.filter(b => ['tapping', 'material', 'basic'].includes(b.id)).map(b => b.label).join('；') : '';
+    const titleEl = form.elements.namedItem('title');
+    const teamEl = form.elements.namedItem('teamId');
+    const channelEl = form.querySelector('.pc-channel-picker');
+    if (titleEl) titleEl.classList.toggle('pc-field-missing', Boolean(stage.items.length) && blockers.some(b => b.id === 'title'));
+    if (teamEl) teamEl.classList.toggle('pc-field-missing', Boolean(stage.items.length) && blockers.some(b => b.id === 'teamId'));
+    if (channelEl) channelEl.classList.toggle('pc-block-missing', Boolean(stage.items.length) && blockers.some(b => b.id === 'channel'));
+    if (checklist) {
+      if (!stage.items.length) {
+        checklist.hidden = true;
+        checklist.innerHTML = '';
+      } else if (blockers.length) {
+        checklist.hidden = false;
+        checklist.className = 'pc-blocker-box is-blocked';
+        checklist.innerHTML = '<div class="pc-blocker-head">' + icon('alert') + '<strong>还有 ' + blockers.length + ' 项未完成，暂不可提交：</strong></div><div class="pc-blocker-list">' + blockers.map(b =>
+          b.action
+            ? '<button type="button" class="pc-blocker-pill" data-pc="' + esc(b.action) + '">● ' + esc(b.label) + '</button>'
+            : '<button type="button" class="pc-blocker-pill" data-do="focus-blocker" data-target="' + esc(b.focusSelector) + '">● ' + esc(b.label) + '</button>'
+        ).join('') + '</div>';
+      } else {
+        checklist.hidden = false;
+        checklist.className = 'pc-blocker-box is-ready';
+        checklist.innerHTML = '<div class="pc-blocker-head">' + icon('check') + '<strong>攻丝、材料与采购分支已齐全，可直接整批提交。</strong></div>';
+      }
+    }
   }
   let stageStockTimer = null;
   let stageStockAbort = null;
@@ -462,26 +575,35 @@ export function createWorkbench(kit) {
   }
 
   function stagingRows() {
-    return stage.items.map((item,index)=>'<tr><td><input type="checkbox" data-pc-stage-select="'+index+'" aria-label="选择第 '+(index+1)+' 行"'+(stage.selected.has(index)?' checked':'')+'></td><td><button class="pc-row-index" data-pc="stage-preview" data-index="'+index+'" title="查看此物料">'+(index+1)+'</button></td><td><input data-pc-stage-field="name" data-index="'+index+'" aria-label="第 '+(index+1)+' 行名称" value="'+esc(item.name)+'"><div class="pc-cell-sub '+(stageIssues(item)?'pc-issue':'')+'">'+esc(stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'')+'</div><div data-stage-screw-key="'+esc(item._key || index)+'">'+renderStageScrewBadge(item)+'</div><div data-stage-stock-key="'+esc(item._key || index)+'">'+renderStageStockBadge(item._key || index)+'</div>'+partLink(item)+'</td><td><select data-pc-stage-field="category" data-index="'+index+'" aria-label="第 '+(index+1)+' 行类别">'+choices(categories,itemCategory(item))+'</select></td><td><input type="number" min="1" max="1000000" step="1" data-pc-stage-field="quantity" data-index="'+index+'" aria-label="第 '+(index+1)+' 行数量" value="'+item.quantity+'"></td><td><input data-pc-stage-field="unit" data-index="'+index+'" maxlength="32" aria-label="第 '+(index+1)+' 行单位" value="'+esc(item.unit)+'"></td><td><input data-pc-stage-field="spec" data-index="'+index+'" aria-label="第 '+(index+1)+' 行规格" value="'+esc(item.spec)+'"></td><td><input data-pc-stage-field="note" data-index="'+index+'" maxlength="1000" aria-label="第 '+(index+1)+' 行单件备注" placeholder="选填" value="'+esc(item.note)+'"></td><td><input data-pc-stage-field="material" data-index="'+index+'" aria-label="第 '+(index+1)+' 行材料" value="'+esc(item.material)+'"></td><td><input type="number" min="0" step="0.01" data-pc-stage-field="unitPriceCents" data-index="'+index+'" aria-label="第 '+(index+1)+' 行预算单价" value="'+(item.unitPriceCents?item.unitPriceCents/100:'')+'" placeholder="待核价"></td><td><input data-pc-stage-field="url" data-index="'+index+'" aria-label="第 '+(index+1)+' 行购买链接" placeholder="商品链接" value="'+esc(item.url)+'"></td><td>'+action('stage-remove','×','data-index="'+index+'" aria-label="移除第 '+(index+1)+' 行"')+'</td></tr>').join('');
+    return stage.items.map((item,index)=>{
+      const diag = stageRowDiagnostics(item);
+      const m = diag.missing;
+      const issueText = stageIssues(item);
+      const subText = issueText || [item._stepName, item._drawingName].filter(Boolean).join(' + ') || '';
+      const rowCls = diag.blocked ? ' class="pc-stage-row-blocked"' : '';
+      return '<tr data-stage-row="'+index+'"'+rowCls+'><td><input type="checkbox" data-pc-stage-select="'+index+'" aria-label="选择第 '+(index+1)+' 行"'+(stage.selected.has(index)?' checked':'')+'></td><td><button class="pc-row-index" data-pc="stage-preview" data-index="'+index+'" title="查看此物料">'+(index+1)+'</button></td><td><input class="'+(m.name?'pc-input-missing':'')+'" data-pc-stage-field="name" data-index="'+index+'" aria-label="第 '+(index+1)+' 行名称" value="'+esc(item.name)+'"><div class="pc-cell-sub '+(issueText?'pc-issue':'')+'">'+esc(subText)+'</div><div data-stage-screw-key="'+esc(item._key || index)+'">'+renderStageScrewBadge(item)+'</div><div data-stage-stock-key="'+esc(item._key || index)+'">'+renderStageStockBadge(item._key || index)+'</div>'+partLink(item)+'</td><td><select data-pc-stage-field="category" data-index="'+index+'" aria-label="第 '+(index+1)+' 行类别">'+choices(categories,itemCategory(item))+'</select></td><td><input class="'+(m.quantity?'pc-input-missing':'')+'" type="number" min="1" max="1000000" step="1" data-pc-stage-field="quantity" data-index="'+index+'" aria-label="第 '+(index+1)+' 行数量" value="'+item.quantity+'"></td><td><input class="'+(m.unit?'pc-input-missing':'')+'" data-pc-stage-field="unit" data-index="'+index+'" maxlength="32" aria-label="第 '+(index+1)+' 行单位" value="'+esc(item.unit)+'"></td><td><input data-pc-stage-field="spec" data-index="'+index+'" aria-label="第 '+(index+1)+' 行规格" value="'+esc(item.spec)+'"></td><td><input data-pc-stage-field="note" data-index="'+index+'" maxlength="1000" aria-label="第 '+(index+1)+' 行单件备注" placeholder="选填" value="'+esc(item.note)+'"></td><td><input class="'+(m.material?'pc-input-missing':'')+'" data-pc-stage-field="material" data-index="'+index+'" aria-label="第 '+(index+1)+' 行材料" placeholder="'+(isPart(item)?'必填（如 铝合金 6061）':'选填')+'" value="'+esc(item.material)+'"></td><td><input type="number" min="0" step="0.01" data-pc-stage-field="unitPriceCents" data-index="'+index+'" aria-label="第 '+(index+1)+' 行预算单价" value="'+(item.unitPriceCents?item.unitPriceCents/100:'')+'" placeholder="待核价"></td><td><input data-pc-stage-field="url" data-index="'+index+'" aria-label="第 '+(index+1)+' 行购买链接" placeholder="商品链接" value="'+esc(item.url)+'"></td><td>'+action('stage-remove','×','data-index="'+index+'" aria-label="移除第 '+(index+1)+' 行"')+'</td></tr>';
+    }).join('');
   }
   function stageTable() {
-    updateReviewActions();
-    if (!document.querySelector('#pc-stage-rows')) return;
+    if (!document.querySelector('#pc-stage-rows')) { updateReviewActions(); return; }
     document.querySelector('#pc-stage-count').textContent=stage.items.length+' 项';
     document.querySelector('#pc-stage-rows').innerHTML=stagingRows();
     document.querySelector('#pc-stage-empty').hidden=Boolean(stage.items.length);
     document.querySelector('#pc-stage-table').hidden=!stage.items.length;
     document.querySelector('#pc-stage-selected').textContent='已选 '+stage.selected.size+' 项';
-    document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';
+    const blockedCount = stage.items.filter(it => stageRowDiagnostics(it).blocked).length;
+    document.querySelector('#pc-stage-issues').textContent = blockedCount ? '待提交清单中有 ' + blockedCount + ' 行未处理完（红色/琥珀色高亮标出），补齐后即可提交。' : '';
     updateStageScrewDom();
     scheduleStageStockMatch();
+    updateReviewActions();
   }
   function importPage() {
     restoreStage();
     if (!stage.teamId && kit.defaultTeamId) stage.teamId = kit.defaultTeamId();
     dispose();
     const stepBtn = !kit.canUseMachining || kit.canUseMachining() ? '<a class="btn" href="#machining">单件 STEP 3D 标注</a>' : '';
-    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>导入 BOM 或 STEP / DWG</b><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-screw-summary" class="pc-screw-stage-banner" role="status" hidden></div><div id="pc-stage-stock-summary" class="pc-stock-stage-banner" role="status" hidden></div><div id="pc-stage-empty" class="empty"><h2>暂无待提交清单</h2></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+renderChannelPicker({ value: stage.procurementChannel || '', esc })+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted" id="pc-review-progress" role="status"></p><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">未选择物料</div></div></section></aside></div>';
+    const bulkMatOptions = ['铝合金 6061', '铝合金 7075', '碳纤维板', 'FR-4 玻纤板', '不锈钢 304', '45 号钢', 'POM 赛钢', '尼龙 PA12', '光敏树脂', 'PLA / PETG'].map(v => '<option value="' + esc(v) + '"></option>').join('');
+    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>导入 BOM 或 STEP / DWG</b><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+'<input id="pc-bulk-material" list="pc-bulk-material-list" placeholder="批量材料（如 铝合金 6061）" aria-label="批量材料"><datalist id="pc-bulk-material-list">'+bulkMatOptions+'</datalist>'+action('stage-apply-material','应用材料')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-screw-summary" class="pc-screw-stage-banner" role="status" hidden></div><div id="pc-stage-stock-summary" class="pc-stock-stage-banner" role="status" hidden></div><div id="pc-stage-empty" class="empty"><h2>暂无待提交清单</h2></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+renderChannelPicker({ value: stage.procurementChannel || '', esc })+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted" id="pc-review-progress" role="status"></p><div id="pc-batch-checklist" class="pc-blocker-box" role="status" aria-live="polite" hidden></div><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">未选择物料</div></div></section></aside></div>';
     stageTable();
   }
   function merge(items) { if(stage.items.length+items.length>1000)throw new Error('每批最多 1000 项，请先提交当前批次。');stage.items.push(...items.map(item=>({...item,_key:kit.toKey()}))); }
@@ -580,7 +702,14 @@ export function createWorkbench(kit) {
     if(command==='stage-select-stocked'){stage.selected=new Set(stage.items.map((it,idx)=>stageStockHits.get(String(it._key))?.hasStock?idx:-1).filter(idx=>idx>=0));stageTable();notify('已勾选 '+stage.selected.size+' 项已有库存的物料。');return;}
     if(command==='stage-remove'){stage.items.splice(Number(target.dataset.index),1);stage.selected.clear();stageTable();return;}
     if(command==='stage-remove-selected'){stage.items=stage.items.filter((_,index)=>!stage.selected.has(index));stage.selected.clear();stageTable();return;}
-    if(command==='stage-apply-category'||command==='stage-apply-quantity'){if(!stage.selected.size)throw new Error('请先勾选要批量修改的行。');const category=document.querySelector('#pc-bulk-category').value,quantity=Number(document.querySelector('#pc-bulk-quantity').value);if(command==='stage-apply-quantity'&&(!Number.isInteger(quantity)||quantity<1))throw new Error('数量须为正整数。');for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else { item.category=category; item._declaredCategory=category; }}stageTable();return;}
+    if(command==='stage-apply-category'||command==='stage-apply-quantity'||command==='stage-apply-material'){
+      if(!stage.selected.size)throw new Error('请先勾选要批量修改的行。');
+      const category=document.querySelector('#pc-bulk-category').value,quantity=Number(document.querySelector('#pc-bulk-quantity').value),material=(document.querySelector('#pc-bulk-material')?.value||'').trim();
+      if(command==='stage-apply-quantity'&&(!Number.isInteger(quantity)||quantity<1))throw new Error('数量须为正整数。');
+      if(command==='stage-apply-material'&&!material)throw new Error('请先输入或选择要批量应用的材料。');
+      for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else if(command==='stage-apply-material')item.material=material;else { item.category=category; item._declaredCategory=category; }}
+      storeStage();stageTable();return;
+    }
     if(command==='stage-preview'){dispose();inspectorAbort=new AbortController();return inlinePreview(stage.items[Number(target.dataset.index)],document.querySelector('#pc-stage-preview'));}
     if(command==='stage-to-cart'){if(pendingParts().length)throw Error('请先逐件确认攻丝位置。');const form=document.querySelector('#pc-batch-form'),value=payload(form),draft=kit.cart();if(draft.items.length+stage.items.length>1000)throw new Error('购物车最多 1000 项。');const nextNote=(value.notes||'').trim();let mergedNote=draft.notes||'';if(nextNote){const curNote=mergedNote.trim();if(!curNote)mergedNote=nextNote;else if(!curNote.split('\n').map(s=>s.trim()).includes(nextNote)){mergedNote=curNote+'\n'+nextNote;if(mergedNote.length>4000)throw new Error('合并后的整单申请说明超过 4000 字上限，请先精简后再并入购物车。');}}draft.items.push(...stage.items);if(!draft.title)draft.title=value.title;draft.notes=mergedNote;if(!draft.teamId)draft.teamId=value.teamId;if(!draft.procurementChannel && value.procurementChannel)draft.procurementChannel=value.procurementChannel;stage=blank();storeStage();kit.remember();kit.go('#cart');return;}
     if(command==='inspect') {const item=state.cache.get(target.dataset.id);return inspect(item.requestId,item.id);}
@@ -627,8 +756,32 @@ export function createWorkbench(kit) {
   document.addEventListener('click',event=>{if(event.target.closest('#pc-bulk-dialog'))handle(event).catch(error=>{if(error?.name!=='AbortError')notify(error.message,true);});});
   view.addEventListener('input',event=>{
     const el=event.target;
-    if(el.dataset.pcStageField){const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;if(field==='category')item._declaredCategory=el.value;item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;const hint=el.closest('tr')?.querySelector('.pc-cell-sub');if(hint){hint.textContent=stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'';hint.classList.toggle('pc-issue',Boolean(stageIssues(item)));}document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';if(['name','spec','material','category','note'].includes(field))updateStageScrewDom();if(['name','spec','material','category'].includes(field))scheduleStageStockMatch();}
-    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes','procurementChannel'].includes(el.name)){stage[el.name]=el.value;if(el.name==='teamId')updateStageScrewDom();}
+    if(el.dataset.pcStageField){
+      const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;
+      if(field==='category')item._declaredCategory=el.value;
+      item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;
+      const tr = el.closest('tr');
+      const diag = stageRowDiagnostics(item);
+      const issueText = stageIssues(item);
+      if (tr) {
+        tr.classList.toggle('pc-stage-row-blocked', diag.blocked);
+        for (const fKey of ['name', 'quantity', 'unit', 'material']) {
+          const inp = tr.querySelector('[data-pc-stage-field="' + fKey + '"]');
+          if (inp) inp.classList.toggle('pc-input-missing', Boolean(diag.missing[fKey]));
+        }
+        const hint = tr.querySelector('.pc-cell-sub');
+        if (hint) {
+          hint.textContent = issueText || [item._stepName, item._drawingName].filter(Boolean).join(' + ') || '';
+          hint.classList.toggle('pc-issue', Boolean(issueText));
+        }
+      }
+      const blockedCount = stage.items.filter(it => stageRowDiagnostics(it).blocked).length;
+      document.querySelector('#pc-stage-issues').textContent = blockedCount ? '待提交清单中有 ' + blockedCount + ' 行未处理完（红色/琥珀色高亮标出），补齐后即可提交。' : '';
+      if(['name','spec','material','category','note'].includes(field))updateStageScrewDom();
+      if(['name','spec','material','category'].includes(field))scheduleStageStockMatch();
+      updateReviewActions();
+    }
+    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes','procurementChannel'].includes(el.name)){stage[el.name]=el.value;if(el.name==='teamId')updateStageScrewDom();updateReviewActions();}
   });
   view.addEventListener('change',event=>{const el=event.target;
     if (el.form?.id === 'pc-filter' && (el.tagName === 'SELECT' || el.type === 'checkbox')) {
@@ -644,10 +797,11 @@ export function createWorkbench(kit) {
         lbl.classList.toggle('is-selected', Boolean(lbl.querySelector('input:checked')));
       }
       storeStage();
+      updateReviewActions();
       return;
     }
     if (el.dataset.pcStageField === 'process' || el.dataset.pcStageField === 'category') stageTable();
-    if (el.dataset.pcStageField || el.form?.id === 'pc-batch-form') { storeStage(); if (el.name === 'teamId') updateStageScrewDom(); }
+    if (el.dataset.pcStageField || el.form?.id === 'pc-batch-form') { storeStage(); if (el.name === 'teamId') updateStageScrewDom(); updateReviewActions(); }
     if(el.id==='pc-import-files'||el.id==='pc-import-folder'){importFiles(el.files);el.value='';}if(el.id==='pc-stage-all'){stage.selected=new Set(el.checked?stage.items.map((_,i)=>i):[]);stageTable();}if(el.dataset.pcStageSelect!==undefined){const index=Number(el.dataset.pcStageSelect);if(el.checked)stage.selected.add(index);else stage.selected.delete(index);document.querySelector('#pc-stage-selected').textContent='已选 '+stage.selected.size+' 项';}if(el.dataset.pcSelect){if(el.checked)state.selected.add(el.dataset.pcSelect);else state.selected.delete(el.dataset.pcSelect);document.querySelector('#pc-selection').outerHTML=selectionBar();}if(el.hasAttribute('data-pc-select-all')){for(const item of data.items){if(el.checked)state.selected.add(item.id);else state.selected.delete(item.id);}for(const box of view.querySelectorAll('[data-pc-select]'))box.checked=el.checked;document.querySelector('#pc-selection').outerHTML=selectionBar();}});
   view.addEventListener('submit',event=>{const form=event.target;if(form.id==='pc-filter'){event.preventDefault();const input=Object.fromEntries(new FormData(form));Object.assign(state,{q:input.q.trim(),state:input.state,requestKind:input.requestKind||'',procurementChannel:input.procurementChannel||'',applicant:input.applicant,mine:Boolean(input.mine),from:input.from,to:input.to,requestId:'',itemId:''});if(state.from||state.to)state.date='';resetSelection();rememberView();kit.render();}else if(form.id==='pc-batch-form'){event.preventDefault();const submitter=event.submitter,intent=submitter?.value;if(!submitter||submitter.hasAttribute('data-implicit-submit')||(intent!=='save'&&intent!=='submit'))return;submitBatch(form,intent==='submit',submitter).catch(error=>notify(error.message,true));}});
   view.addEventListener('dragover',event=>{if(event.target.closest('#pc-drop')){event.preventDefault();document.querySelector('#pc-drop').classList.add('dragging');}});
