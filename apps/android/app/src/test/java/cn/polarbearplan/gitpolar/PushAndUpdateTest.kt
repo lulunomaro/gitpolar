@@ -65,4 +65,11 @@ class PushAndUpdateTest {
         assertEquals("gitpolar-android-v1.0.3.apk", ApkUpdateProvider.normalizeApkName("gitpolar-android-v1.0.3.apk"))
         assertEquals("gitpolar-android-v1.0.3_bad.apk", ApkUpdateProvider.normalizeApkName("../1.0.3/bad"))
     }
+
+    @Test fun buildsDockPaddingScriptAndSettingsRoutes() {
+        assertTrue(PushPrefs.webDockPaddingScript(true).contains("setProperty('padding-bottom','88px','important')"))
+        assertTrue(PushPrefs.webDockPaddingScript(false).contains("removeProperty('padding-bottom')"))
+        assertEquals("https://work.polarbearplan.cn/#/settings", PushPrefs.settingsUrl("https://work.polarbearplan.cn/"))
+        assertEquals("http://10.24.4.208:4317/#/settings/app", PushPrefs.settingsUrl("http://10.24.4.208:4317", "app"))
+    }
 }

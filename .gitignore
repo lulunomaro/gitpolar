@@ -19,6 +19,8 @@ solidworks-addin/bin-native*/
 assets/gitpolar-original.png
 *.jks
 *.keystore
+**/.signing/
+.ds_cache/
 apps/android/local.properties
 apps/android/signing.properties
 apps/android/.gradle/

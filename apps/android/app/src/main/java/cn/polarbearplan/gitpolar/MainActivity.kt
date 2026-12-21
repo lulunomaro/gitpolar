@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity() {
                 put("versionName", UpdateChecker.installedVersionName(this@MainActivity))
                 put("versionCode", UpdateChecker.installedVersionCode(this@MainActivity))
                 put("baseUrl", baseUrl())
+                put("dockEnabled", PushPrefs.isDockEnabled(this@MainActivity))
                 put("bgPushEnabled", PushPrefs.isBackgroundPushEnabled(this@MainActivity))
                 put("notificationsEnabled", manager?.areNotificationsEnabled() == true)
                 put("pushConnected", GitpolarPushService.streamConnected)
@@ -143,6 +144,17 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun checkUpdate() {
             if (isAllowedOrigin()) runOnUiThread { checkForUpdate(true) }
+        }
+
+        @JavascriptInterface
+        fun setDockEnabled(enabled: Boolean) {
+            if (!isAllowedOrigin()) return
+            PushPrefs.setDockEnabled(this@MainActivity, enabled)
+            runOnUiThread {
+                applyDockVisibility(animated = true)
+                syncWebDockPadding(currentUrl(), enabled)
+                showToastBanner(if (enabled) "已开启底部 Dock 栏" else "已关闭底部 Dock 栏")
+            }
         }
 
         @JavascriptInterface
@@ -298,8 +310,14 @@ class MainActivity : AppCompatActivity() {
         dock.layoutParams = (dock.layoutParams as FrameLayout.LayoutParams).apply { width = min((availableWidth * .92f).toInt(), dp(420f)); leftMargin = 0; rightMargin = 0; bottomMargin = safeInsets.bottom + dp(10f); height = dp(62f); gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }
         toastBanner.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = safeInsets.top + dp(10f) }
         updateBanner?.let { view -> view.layoutParams = (view.layoutParams as FrameLayout.LayoutParams).apply { topMargin = safeInsets.top + dp(62f) } }
-        dock.alpha = if (imeVisible) 0f else dock.alpha.coerceAtLeast(.82f)
-        dock.isClickable = !imeVisible
+        if (!PushPrefs.isDockEnabled(this)) {
+            dock.visibility = View.GONE
+            dock.isClickable = false
+        } else if (panel == null) {
+            dock.visibility = View.VISIBLE
+            dock.alpha = if (imeVisible) 0f else dock.alpha.coerceAtLeast(.82f)
+            dock.isClickable = !imeVisible
+        }
     }
 
     private fun applySystemBarAppearance() {
@@ -394,11 +412,35 @@ class MainActivity : AppCompatActivity() {
     private fun addDock() {
         dock = GlassDockView(this, palette, { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) }, { togglePanel() })
         root.addView(dock, FrameLayout.LayoutParams(-1, dp(62f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        applyDockVisibility(animated = false)
         webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-            if (imeVisible) return@setOnScrollChangeListener
+            if (imeVisible || !PushPrefs.isDockEnabled(this) || panel != null) return@setOnScrollChangeListener
             if (scrollY > oldScrollY + dp(4f)) dock.animate().translationY(dp(5f).toFloat()).alpha(.88f).setDuration(180).start()
             else if (scrollY < oldScrollY || scrollY <= dp(4f)) dock.animate().translationY(0f).alpha(1f).setDuration(220).start()
         }
+    }
+    private fun applyDockVisibility(animated: Boolean = false) {
+        if (!::dock.isInitialized) return
+        val enabled = PushPrefs.isDockEnabled(this)
+        dock.animate().cancel()
+        if (!enabled) {
+            dock.visibility = View.GONE
+            dock.isClickable = false
+            dock.translationY = 0f
+            return
+        }
+        if (panel != null) {
+            dock.visibility = View.INVISIBLE
+            dock.alpha = 0f
+            dock.isClickable = false
+            return
+        }
+        dock.visibility = View.VISIBLE
+        dock.translationY = 0f
+        dock.isClickable = !imeVisible
+        val targetAlpha = if (imeVisible) 0f else 1f
+        if (animated) dock.animate().alpha(targetAlpha).setDuration(180).start()
+        else dock.alpha = targetAlpha
     }
     private fun resizeDockChildren() { dock.select(dockDestination, false) }
     private fun updateDockSelection(url: String) { updateDockSelection(DockDestination.fromUrl(url)) }
@@ -429,7 +471,7 @@ class MainActivity : AppCompatActivity() {
             { webView.reload() },
             { webView.clearCache(true); showToastBanner("缓存已清理") },
             { switchBaseUrl() },
-            { webView.loadUrl(baseUrl() + "/#/profile") },
+            { webView.loadUrl(PushPrefs.settingsUrl(baseUrl())) },
             {
                 val next = !PushPrefs.isBackgroundPushEnabled(this)
                 PushPrefs.setBackgroundPushEnabled(this, next)
@@ -451,7 +493,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(sheet, FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(12f) })
         MacMotion.springShowPanel(sheet)
     }
-    private fun closePanel() { val current = panel ?: return; val scrim = current.tag as? View; MacMotion.springHidePanel(current) { root.removeView(current); scrim?.let(root::removeView); panel = null; GlassSurface.blur(webView, false); dock.visibility = View.VISIBLE; dock.animate().alpha(1f).setDuration(180).start() } }
+    private fun closePanel() { val current = panel ?: return; val scrim = current.tag as? View; MacMotion.springHidePanel(current) { root.removeView(current); scrim?.let(root::removeView); panel = null; GlassSurface.blur(webView, false); applyDockVisibility(animated = true) } }
     private fun showLaunchCurtain() {
         val curtain = FrameLayout(this).apply { setBackgroundColor(if (palette.isDark) Color.argb(160, 9, 15, 29) else Color.argb(150, 235, 244, 255)) }
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(34f), dp(28f), dp(34f), dp(28f)); GlassSurface.apply(this, 30f); addView(ImageView(context).apply { setImageResource(R.drawable.ic_gitpolar); layoutParams = LinearLayout.LayoutParams(dp(58f), dp(58f)) }); addView(TextView(context).apply { text = "Gitpolar"; gravity = Gravity.CENTER; textSize = 25f; applyGlassText(palette); setPadding(0, dp(10f), 0, 0) }) }
@@ -459,10 +501,20 @@ class MainActivity : AppCompatActivity() {
         card.postDelayed({ card.animate().scaleX(1.05f).scaleY(1.05f).alpha(0f).setDuration(420).withEndAction { root.removeView(curtain) }.start(); curtain.animate().alpha(0f).setDuration(420).start() }, 650)
     }
     private fun scheduleUpdateCheck() { scope.launch { delay(1500); checkForUpdate(false) } }
+    private fun syncWebDockPadding(url: String, dockEnabled: Boolean = PushPrefs.isDockEnabled(this)) {
+        if (!::webView.isInitialized) return
+        val host = Uri.parse(url).host.orEmpty()
+        val baseHost = Uri.parse(baseUrl()).host.orEmpty()
+        if (host.isBlank() || !(host.equals(baseHost, true) || host in setOf("work.polarbearplan.cn", "10.24.4.208", "gitpolar.10-24-4-208.sslip.io"))) return
+        val paddingJs = PushPrefs.webDockPaddingScript(dockEnabled)
+        webView.evaluateJavascript("(function(){var b=document.body;if(!b)return;$paddingJs})();", null)
+    }
+
     private fun injectGlassCssIfAllowed(url: String) {
-        if (Uri.parse(url).host.orEmpty() != Uri.parse(baseUrl()).host) return
+        if (!Uri.parse(url).host.orEmpty().equals(Uri.parse(baseUrl()).host.orEmpty(), true)) return
         val theme = if (palette.isDark) "dark" else "light"
-        webView.evaluateJavascript("(function(){var h=document.documentElement;if(!h)return;h.dataset.theme='$theme';try{localStorage.setItem('theme','$theme')}catch(e){}var b=document.body;if(!b)return;b.style.setProperty('padding-bottom','88px','important');b.style.setProperty('scroll-behavior','smooth');b.style.setProperty('overscroll-behavior-y','contain');})();", null)
+        val paddingJs = PushPrefs.webDockPaddingScript(PushPrefs.isDockEnabled(this))
+        webView.evaluateJavascript("(function(){var h=document.documentElement;if(!h)return;h.dataset.theme='$theme';try{localStorage.setItem('theme','$theme')}catch(e){}var b=document.body;if(!b)return;${paddingJs}b.style.setProperty('scroll-behavior','smooth');b.style.setProperty('overscroll-behavior-y','contain');})();", null)
     }
 
     private fun syncAuthAndPushState(url: String) {
@@ -567,7 +619,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun hideOffline() { offlineCard?.let { root.removeView(it); offlineCard = null } }
     override fun onPause() { PushPrefs.isAppInForeground = false; CookieManager.getInstance().flush(); super.onPause() }
-    override fun onResume() { super.onResume(); PushPrefs.isAppInForeground = true; GitpolarPushService.clearUnreadNotifications(this); updateDockBadge(PushPrefs.getUnreadCount(this)); UpdateManager.resumePendingInstallIfPermitted(this); checkWebUpdate(); if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false) }
+    override fun onResume() { super.onResume(); PushPrefs.isAppInForeground = true; applyDockVisibility(animated = false); GitpolarPushService.clearUnreadNotifications(this); updateDockBadge(PushPrefs.getUnreadCount(this)); UpdateManager.resumePendingInstallIfPermitted(this); checkWebUpdate(); if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false) }
     override fun onDestroy() { runCatching { unregisterReceiver(unreadReceiver) }; scope.cancel(); webView.destroy(); super.onDestroy() }
 
     companion object {

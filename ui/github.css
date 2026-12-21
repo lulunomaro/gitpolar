@@ -3225,3 +3225,38 @@ body[data-ui-page='exams'].exam-focus-mode .gp-preset-switch {
     max-width: none;
   }
 }
+
+.gh-token-card {
+  padding: 16px;
+  margin-bottom: 16px;
+  display: grid;
+  gap: 12px;
+}
+.gh-token-minted {
+  border-color: var(--green, #1f883d);
+}
+.gh-token-minted strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gh-token-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gh-token-copy-row .form-input {
+  flex: 1 1 240px;
+}
+.gh-app-settings-actions {
+  padding: 16px;
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.gh-app-settings-actions .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

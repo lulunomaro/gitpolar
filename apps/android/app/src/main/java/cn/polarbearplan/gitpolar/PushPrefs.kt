@@ -9,6 +9,7 @@ object PushPrefs {
     private const val KEY_COOKIE = "session_cookie"
     private const val KEY_LOGGED_IN = "logged_in"
     private const val KEY_BG_PUSH_ENABLED = "bg_push_enabled"
+    private const val KEY_DOCK_ENABLED = "dock_enabled"
     private const val KEY_NOTIF_ASKED = "notif_perm_asked"
     private const val KEY_BOOTSTRAPPED = "cursors_bootstrapped"
     private const val KEY_LAST_NOTIF_ID = "last_notif_id"
@@ -74,6 +75,26 @@ object PushPrefs {
 
     fun setBackgroundPushEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_BG_PUSH_ENABLED, enabled).apply()
+    }
+
+    fun isDockEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DOCK_ENABLED, true)
+
+    fun setDockEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DOCK_ENABLED, enabled).apply()
+    }
+
+    fun webDockPaddingScript(dockEnabled: Boolean): String =
+        if (dockEnabled) {
+            "b.style.setProperty('padding-bottom','88px','important');"
+        } else {
+            "b.style.removeProperty('padding-bottom');"
+        }
+
+    fun settingsUrl(baseUrl: String, section: String = ""): String {
+        val cleanBase = baseUrl.trimEnd('/')
+        val cleanSection = section.trim('/')
+        return if (cleanSection.isEmpty()) "$cleanBase/#/settings" else "$cleanBase/#/settings/$cleanSection"
     }
 
     fun hasAskedNotificationPermission(context: Context): Boolean =

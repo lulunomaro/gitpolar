@@ -51,6 +51,7 @@ function avatar(name) {
 const links = [
   ['/#/workbench', 'home', '工作台'],
   ['/#/profile', 'person', '我的个人资料'],
+  ['/#/profile/stars', 'star', '我的收藏'],
   ['/issues/', 'issue-opened', 'Issue'],
   ['/tasks/', 'tasklist', '任务'],
   ['/#/pulls', 'git-pull-request', '合并请求'],
@@ -161,7 +162,7 @@ if (page !== 'root' && page !== 'login') {
   function drawMenus(options = {}) {
     const user = session?.user;
     const close = `<button class="gp-icon-button" type="button" data-shell-close aria-label="关闭菜单">${icon('x')}</button>`;
-    const navMarkup = `<header><a class="gp-brand" href="/#/"><img src="/assets/gitpolar-logo.png" width="32" height="32" alt=""><span>gitpolar</span></a>${close}</header><nav>${links.filter(([href]) => allowed(href)).map((l) => go(...l)).join('')}</nav><hr><nav>${go('/#/profile/stars','star','我的收藏')}${go('/#/settings/appearance','gear','外观')}</nav><footer>© 2026 gitpolar</footer>`;
+    const navMarkup = `<header><a class="gp-brand" href="/#/"><img src="/assets/gitpolar-logo.png" width="32" height="32" alt=""><span>gitpolar</span></a>${close}</header><nav>${links.filter(([href]) => allowed(href)).map((l) => go(...l)).join('')}</nav><hr><nav>${allowed('/#/settings') ? go('/#/settings','gear','设置') : ''}</nav><footer>© 2026 gitpolar</footer>`;
     if (navMarkup !== lastNavMarkup) {
       navigation.innerHTML = navMarkup;
       lastNavMarkup = navMarkup;
@@ -169,11 +170,10 @@ if (page !== 'root' && page !== 'login') {
     const accountMarkup = `<header><span class="gp-account-identity">${avatar(user?.username || 'polar-lab')}<span><strong>${esc(user?.name || user?.username || 'gitpolar')}</strong><small>${user ? '@' + esc(user.username) : '飞书登录'}</small></span></span>${close}</header><nav>${[
       ['/#/profile','person','我的个人资料'],
       ['/app/','download','下载 Android App'],
-      ...(session?.capabilities?.autoApproval ? [['/#/profile/auto-approval','shield-check','自动审批']] : []),
       ['/#/profile/repositories','repo','我的仓库'],
       ['/#/profile/stars','star','我的收藏'],
       ['/#/files','file','我的文件'],
-    ].filter(([href]) => allowed(href)).map((l) => go(...l)).join('')}</nav><hr><nav>${go('/#/settings/appearance','gear','外观')}${go('/#/settings/profile','person','设置')}${go('/#/settings/tokens','lock','个人访问令牌')}${allowed('/admin/') ? go('/admin/','gear','管理后台') : ''}</nav><hr><nav>${user ? `<button type="button" data-shell-logout>${icon('sign-out')}退出登录</button>` : go('/login/','person','使用飞书登录')}</nav><p class="gp-shell-error" role="status"></p>`;
+    ].filter(([href]) => allowed(href)).map((l) => go(...l)).join('')}</nav>${allowed('/admin/') ? `<hr><nav>${go('/admin/','gear','管理后台')}</nav>` : ''}<hr><nav>${user ? `<button type="button" data-shell-logout>${icon('sign-out')}退出登录</button>` : go('/login/','person','使用飞书登录')}</nav><p class="gp-shell-error" role="status"></p>`;
     if (accountMarkup !== lastAccountMarkup) {
       account.innerHTML = accountMarkup;
       lastAccountMarkup = accountMarkup;

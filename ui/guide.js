@@ -152,13 +152,13 @@ const topics = [
     links: [['打开个人文件', '/#/files']],
   },
   {
-    id: 'settings', title: '账号与外观', symbol: 'person',
-    intro: '从右上角头像进入自己的资料和显示设置。',
+    id: 'settings', title: '资料与设置', symbol: 'person',
+    intro: '从右上角进入个人资料，从左侧导航栏最下方进入系统设置。',
     steps: [
-      ['编辑资料', '打开「设置」中的个人资料，更新头像或简介。保存后可从「我的个人资料」查看效果。'],
-      ['调整界面', '在「外观」中选择 GitHub 或原版工作区，再选择浅色、深色或跟随系统。'],
+      ['编辑资料', '在「我的个人资料」点击「编辑个人资料」，更新头像或简介。'],
+      ['系统设置', '在左侧导航栏最下方点击「设置」，统一管理外观设置、开发者设置与自动审批。'],
     ],
-    links: [['个人资料设置', '/#/settings/profile'], ['外观设置', '/#/settings/appearance']],
+    links: [['我的个人资料', '/#/profile'], ['打开设置', '/#/settings']],
   },
   {
     id: 'notifications', title: '通知', symbol: 'inbox', team: true,

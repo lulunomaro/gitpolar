@@ -33,10 +33,10 @@ export function shellIcon(name) {
 
 export function allowedLink(href, session) {
   if (href === '/admin/') return Boolean(session?.capabilities?.adminConsole ?? (session?.user?.role === 'admin' && !session.user.personalOnly));
-  if (session?.user?.agency) return href === '/procurement/' || href.startsWith('/#/settings/');
+  if (session?.user?.agency) return href === '/procurement/' || href === '/#/settings' || href.startsWith('/#/settings/');
   if (!session?.user?.personalOnly) return true;
   if (['/procurement/', '/warehouse/'].includes(href)) return session.capabilities?.procurement;
-  return ['/#/workbench', '/#/profile', '/#/profile/repositories', '/#/profile/auto-approval', '/#/files', '/app/', '/links/', '/issues/', '/tasks/', '/exams/', '/homework/', '/dev-issues/', '/collab-docs/', '/notifications/'].includes(href) || href.startsWith('/#/settings/');
+  return ['/#/workbench', '/#/profile', '/#/profile/repositories', '/#/profile/stars', '/#/profile/edit', '/#/settings', '/#/files', '/app/', '/links/', '/issues/', '/tasks/', '/exams/', '/homework/', '/dev-issues/', '/collab-docs/', '/notifications/'].includes(href) || href.startsWith('/#/settings/');
 }
 
 export function isExcludedTransitionUrl(input) {

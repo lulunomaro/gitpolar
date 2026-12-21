@@ -1,11 +1,11 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$VersionName = '', [int]$VersionCode = 0)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $signingFile = Join-Path $root 'signing.properties'
 if (-not (Test-Path -LiteralPath $signingFile)) { throw 'Missing apps/android/signing.properties.' }
 $signingPropertiesText = Get-Content -LiteralPath $signingFile -Raw
-if ($signingPropertiesText -notmatch '(?m)^storeFile=C:/Users/lulu/\.gitpolar-android-signing/gitpolar-release\.jks\s*$') { throw 'The required persistent release keystore is not configured.' }
+if ($signingPropertiesText -notmatch '(?m)^storeFile=.+gitpolar-release\.jks\s*$') { throw 'The required persistent release keystore is not configured.' }
 $versionPath = Join-Path $root 'version.properties'
 $version = Get-Content -LiteralPath $versionPath -Raw | ConvertFrom-StringData
 if ($VersionName) { $version.VERSION_NAME = $VersionName }
@@ -28,7 +28,7 @@ try {
     apkPath = '/api/app/android/download'
     sha256 = $sha
     sizeBytes = (Get-Item -LiteralPath $target).Length
-    releaseNotes = @('合并后台实时通知服务（SSE 长连接 + 周期补漏 + 开机自启 + 桌面角标 + 厂商保活引导）', '升级线上更新：原子下载校验 X-Apk-SHA256 与清单摘要、拦截跨站重定向、强更不可跳过', '优化 macOS 液态玻璃 Dock 与控制中心（新增个人资料、通知保活入口、浅深色主题同步）', '恢复统一原签名密钥（与 v1.0.0–v1.0.2 一致），老版本可直接覆盖更新')
+    releaseNotes = @('新增独立「设置」模块（位于左侧导航栏最下方横线之下），统一管理外观设置、开发者设置、自动审批与应用设置', '新增底部悬浮 Dock 栏开关：可在「设置」中随时开启或关闭 Dock 栏，关闭后不再遮挡页面底部按钮', '同步优化控制中心「设置」快捷入口与个人资料瘦身，保留后台实时通知与 SHA-256 校验线上更新', '沿用原版签名证书，支持老版本直接覆盖升级')
     publishedAt = (Get-Date).ToUniversalTime().ToString('o')
     minSupportedVersionCode = 1
     mandatory = $false

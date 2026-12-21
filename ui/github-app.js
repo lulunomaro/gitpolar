@@ -4,6 +4,8 @@
     profileCache = new Map(),
     requestCache = new Map(),
     autoApprovalCache = new Map(),
+    tokenCache = new Map(),
+    lastCreatedToken = null,
     feed = 'all';
   const label = window.GitpolarLabel;
   const A = () => window.GitpolarAppearance;
@@ -168,17 +170,43 @@
       return null;
     }
   }
-  function profileAppControls(c) {
+  function dockToggleRow(c, info) {
+    const dockEnabled = info.dockEnabled !== false;
+    return `<div class="gh-aa-rule ${dockEnabled ? 'is-enabled' : ''}" data-setting="android-dock"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>底部悬浮 Dock 栏</h3><span class="gh-aa-badge is-scope">Android 客户端</span></div><p class="gh-aa-rule-desc">控制屏幕底部的悬浮液态玻璃导航栏。关闭后将彻底隐藏底部 Dock 栏并释放网页底部空间，可随时从左侧导航栏最下方「设置」重新开启。</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${dockEnabled ? 'true' : 'false'}" class="gh-switch ${dockEnabled ? 'is-on' : ''}" data-gh-action="app-toggle-dock"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${dockEnabled ? '已开启' : '已关闭'}</span></button></div></div>`;
+  }
+  function appSettingsPanel(c) {
     const info = readAndroidBridgeInfo();
-    if (!info) return '';
+    if (!info) {
+      return `<h1 class="gh-settings-title">应用与 Dock 栏</h1><p class="gh-aa-intro">底部悬浮 Dock 栏与后台实时通知设置仅在 Gitpolar Android 客户端内生效。</p><section class="gh-box gh-token-card"><p class="gh-aa-rule-desc">当前处于网页浏览器环境。你可下载并安装 Android 客户端，在客户端「设置」中自由开启或关闭底部悬浮 Dock 栏。</p><div><a class="button primary" href="/app/">${c.icon('download')}前往 Android 客户端下载页</a></div></section>`;
+    }
     const version = c.escape(info.versionName || '—');
     const pushStatus = c.escape(info.pushStatus || '未启用');
     const bgEnabled = Boolean(info.bgPushEnabled);
     const notifOk = Boolean(info.notificationsEnabled);
-    return `<section class="gh-app-controls" aria-label="Android 应用与通知"><div class="gh-app-controls-head"><strong>${c.icon('bell')}Android 应用</strong><span class="gh-aa-mini-pill ${info.pushConnected ? 'is-on' : 'is-pending'}">v${version}</span></div><p class="gh-app-status">${pushStatus}${notifOk ? '' : '（请在系统设置中开启通知权限）'}</p><div class="gh-app-controls-actions"><button type="button" class="button gh-full-width" data-gh-action="app-check-update">${c.icon('sync')}检查线上更新</button><button type="button" class="button gh-full-width" data-gh-action="app-toggle-push" aria-pressed="${bgEnabled}">${c.icon('bell')}${bgEnabled ? '关闭后台实时通知' : '开启后台实时通知'}</button><button type="button" class="button gh-full-width" data-gh-action="app-test-notify">${c.icon('inbox')}发送测试通知</button><button type="button" class="button gh-full-width" data-gh-action="app-open-notify-settings">${c.icon('gear')}通知权限与角标设置</button><button type="button" class="button gh-full-width" data-gh-action="app-open-keepalive">${c.icon('shield-check')}自启动与后台保活</button></div></section>`;
+    return `<h1 class="gh-settings-title">应用与 Dock 栏</h1><p class="gh-aa-intro">管理 Gitpolar Android 客户端（v${version}）的底部悬浮 Dock 栏、后台实时通知与线上更新。</p><section class="gh-box gh-aa-group"><div class="gh-aa-rule-list">${dockToggleRow(c, info)}<div class="gh-aa-rule ${bgEnabled ? 'is-enabled' : ''}"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>后台实时通知</h3><span class="gh-aa-badge ${info.pushConnected ? 'is-role' : 'is-pending'}">v${version}</span></div><p class="gh-aa-rule-desc">${pushStatus}${notifOk ? '' : '（请在系统设置中开启通知权限）'}</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${bgEnabled ? 'true' : 'false'}" aria-pressed="${bgEnabled ? 'true' : 'false'}" class="gh-switch ${bgEnabled ? 'is-on' : ''}" data-gh-action="app-toggle-push"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${bgEnabled ? '已开启' : '已关闭'}</span></button></div></div></div></section><section class="gh-box gh-app-settings-actions"><button type="button" class="button" data-gh-action="app-check-update">${c.icon('sync')}检查线上更新</button><button type="button" class="button" data-gh-action="app-test-notify">${c.icon('inbox')}发送测试通知</button><button type="button" class="button" data-gh-action="app-open-notify-settings">${c.icon('gear')}通知权限与角标设置</button><button type="button" class="button" data-gh-action="app-open-keepalive">${c.icon('shield-check')}自启动与后台保活</button></section>`;
+  }
+  function profileFormBody(c, p) {
+    return `<h1 class="gh-settings-title">公开资料</h1><div class="gh-profile-edit-layout"><form id="gh-profile-form" class="gh-profile-form">${[
+      ['name', p.feishuName ? '昵称' : '名称', 100, p.nickname ?? p.name],
+      ['bio', '个人简介', 160, p.bio],
+      ['company', '单位', 100, p.company],
+      ['location', '所在地', 100, p.location],
+      ['website', '网址', 240, p.website],
+    ]
+      .map(
+        ([name, label, max, value]) =>
+          `<label class="field">${label}${name === 'bio' ? `<textarea name="${name}" rows="3" maxlength="${max}">${c.escape(value)}</textarea>` : `<input name="${name}" value="${c.escape(value)}" maxlength="${max}">`}</label>`
+      )
+      .join(
+        ''
+      )}<p class="gh-form-note">${p.feishuName ? `飞书姓名：${c.escape(p.feishuName)} · ` : ''}Git 用户名：${c.escape(p.username)}。</p><button class="button primary" type="submit">更新个人资料</button><p id="gh-setting-feedback" role="status"></p></form><div class="gh-settings-avatar"><h2>头像</h2>${c.avatar(p.username)}${c.onServer ? '<label class="field">上传头像<input id="gh-avatar-upload" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="button" id="gh-avatar-reset">重置头像</button>' : ''}</div></div>`;
   }
   function profilePage(c, username, tab = 'overview') {
     current = c;
+    if (tab === 'auto-approval') {
+      location.replace('#/settings/auto-approval');
+      return '';
+    }
     username = username || c.session?.user?.username || 'polar-lab';
     const selectedYear = new URLSearchParams(location.hash.split('?')[1]).get('year');
     const profileKey = username + (selectedYear ? ':' + selectedYear : '');
@@ -188,24 +216,20 @@
     if (result.loading) return '<div class="gh-loading" role="status">正在加载个人资料…</div>';
     if (result.error) return panel(empty(c, '无法加载个人资料', result.error));
     const p = result.data;
+    if (tab === 'edit' && p.own) {
+      return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.avatar(p.username, 'large')}<div><strong>${c.escape(p.name || p.username)}</strong><span>编辑个人公开资料与头像</span></div><a class="button" href="#/profile">查看我的个人资料</a></header>${profileFormBody(c, p)}</div>`;
+    }
     const tabs = [
       ['overview', 'book', '概览', null],
       ['repositories', 'repo', '仓库', p.repositories.length],
       ['projects', 'project', '项目', null],
       ['packages','repo','软件包',p.packages?.length||null],
       ['stars', 'star', '收藏', p.starred.length],
-      ...(p.own && (p.canManageAutoApproval || tab === 'auto-approval')
-        ? [['auto-approval', 'shield-check', '自动审批', p.autoApprovalSummary?.enabledCount || null]]
-        : []),
     ];
     const profileRepos = c.repos.filter((r) => p.repositories.includes(r.name)),
       stars = c.repos.filter((r) => p.starred.includes(r.name));
     let content = '';
-    if (tab === 'auto-approval') {
-      content = p.own
-        ? autoApprovalPanel(c, { embeddedInProfile: true })
-        : panel(empty(c, '仅可管理本人的自动审批设置', '请前往你自己的个人资料页面管理自动审批。', 'shield-check'));
-    } else if (tab === 'repositories' || tab === 'stars') {
+    if (tab === 'repositories' || tab === 'stars') {
       const items = tab === 'repositories' ? profileRepos : stars;
       content = `<div class="gh-profile-repo-filters"><input class="form-input" id="gh-profile-repo-search" type="search" placeholder="查找仓库…" aria-label="在个人资料中查找仓库">${p.own && c.canContribute() && tab === 'repositories' ? `<button class="button primary" data-action="new-repo">${c.icon('repo')}新建</button>` : ''}</div><div id="gh-profile-repos">${items.length ? items.map((r) => `<article class="gh-profile-repo"><div><h2><a href="${c.repoHref(r.name)}">${c.escape(r.name)}</a><span class="label">内部可见</span></h2><p>${c.escape(r.description || '')}</p><small>${c.escape(label(r.language) || '文件')} · ${c.icon('star')} ${r.starCount || 0} · 更新于${c.escape(r.updated)}</small></div>${c.starButton(r)}</article>`).join('') : empty(c, tab === 'stars' ? '暂无收藏的仓库' : '暂无仓库', '')}</div>`;
     } else if (tab==='projects' || tab==='packages') {
@@ -241,11 +265,12 @@
             )
       }</section>`;
     }
-    return `<nav class="gh-profile-tabs" aria-label="个人资料导航"><div class="gh-profile-tabs-inner"><span class="gh-tab-spacer"></span>${tabs.map(([key, symbol, label, count]) => `<a href="${key === 'auto-approval' ? '#/profile/auto-approval' : profileHref(c, key === 'overview' ? '' : key, username) + (selectedYear ? '?year=' + encodeURIComponent(selectedYear) : '')}" ${key === tab ? 'aria-current="page"' : ''}>${c.icon(symbol)}${label}${count != null ? `<span class="count">${count}</span>` : ''}</a>`).join('')}</div></nav><div class="gh-profile-layout"><aside class="gh-profile-sidebar"><div class="gh-profile-avatar">${c.avatar(p.username)}</div><h1><strong>${c.escape(p.name)}</strong><span>${c.escape(p.username)}</span></h1>${p.nickname && p.nickname !== p.name ? `<p class="gh-bio">昵称：${c.escape(p.nickname)}</p>` : ''}${p.bio ? `<p class="gh-bio">${c.escape(p.bio)}</p>` : ''}${p.own ? `<div class="gh-profile-actions"><a href="#/settings/profile" class="button gh-full-width">编辑个人资料</a>${p.canManageAutoApproval ? `<a href="#/profile/auto-approval" class="button gh-full-width gh-aa-profile-btn">${c.icon('shield-check')}<span>管理自动审批</span>${p.autoApprovalSummary?.enabledCount ? `<span class="gh-aa-mini-pill is-on">已开 ${p.autoApprovalSummary.enabledCount}</span>` : p.autoApprovalSummary?.pendingCount ? `<span class="gh-aa-mini-pill is-pending">待审 ${p.autoApprovalSummary.pendingCount}</span>` : ''}</a>` : ''}<a href="/app/" class="button gh-full-width gh-aa-profile-btn">${c.icon('download')}<span>下载 Android App</span></a></div>${profileAppControls(c)}` : `<button class="button gh-full-width" data-gh-action="follow" data-username="${c.escape(username)}" aria-pressed="${Boolean(p.isFollowing)}">${p.isFollowing ? '取消关注' : '关注'}</button>`}<div class="gh-follow-counts">${c.icon('person')}<a href="${profileHref(c, 'followers', username)}"><strong>${p.followers}</strong> 位关注者</a> · <a href="${profileHref(c, 'following', username)}">关注了 <strong>${p.following}</strong> 人</a></div><ul class="gh-profile-meta">${p.company ? `<li>${c.icon('repo')}${c.escape(p.company)}</li>` : ''}${p.location ? `<li>${c.icon('globe')}${c.escape(p.location)}</li>` : ''}${p.website ? `<li>${c.icon('link')}<a href="${c.escape(p.website)}" rel="noreferrer" target="_blank">${c.escape(p.website.replace(/^https?:\/\//, ''))}</a></li>` : ''}<li>${c.icon('history')}加入于 ${new Date(p.createdAt).toLocaleDateString('zh-CN')}</li></ul><section class="gh-profile-organizations"><h2>组织</h2><a href="#/repos">${c.avatar(c.session?.namespace || 'polar-lab', 'large org')}<span>${c.escape(c.session?.namespace || 'polar-lab')}</span></a></section></aside><main class="gh-profile-main">${content}</main></div>`;
+    return `<nav class="gh-profile-tabs" aria-label="个人资料导航"><div class="gh-profile-tabs-inner"><span class="gh-tab-spacer"></span>${tabs.map(([key, symbol, label, count]) => `<a href="${profileHref(c, key === 'overview' ? '' : key, username) + (selectedYear ? '?year=' + encodeURIComponent(selectedYear) : '')}" ${key === tab ? 'aria-current="page"' : ''}>${c.icon(symbol)}${label}${count != null ? `<span class="count">${count}</span>` : ''}</a>`).join('')}</div></nav><div class="gh-profile-layout"><aside class="gh-profile-sidebar"><div class="gh-profile-avatar">${c.avatar(p.username)}</div><h1><strong>${c.escape(p.name)}</strong><span>${c.escape(p.username)}</span></h1>${p.nickname && p.nickname !== p.name ? `<p class="gh-bio">昵称：${c.escape(p.nickname)}</p>` : ''}${p.bio ? `<p class="gh-bio">${c.escape(p.bio)}</p>` : ''}${p.own ? `<div class="gh-profile-actions"><a href="#/profile/edit" class="button gh-full-width">编辑个人资料</a><a href="/app/" class="button gh-full-width gh-aa-profile-btn">${c.icon('download')}<span>下载 Android App</span></a></div>` : `<button class="button gh-full-width" data-gh-action="follow" data-username="${c.escape(username)}" aria-pressed="${Boolean(p.isFollowing)}">${p.isFollowing ? '取消关注' : '关注'}</button>`}<div class="gh-follow-counts">${c.icon('person')}<a href="${profileHref(c, 'followers', username)}"><strong>${p.followers}</strong> 位关注者</a> · <a href="${profileHref(c, 'following', username)}">关注了 <strong>${p.following}</strong> 人</a></div><ul class="gh-profile-meta">${p.company ? `<li>${c.icon('repo')}${c.escape(p.company)}</li>` : ''}${p.location ? `<li>${c.icon('globe')}${c.escape(p.location)}</li>` : ''}${p.website ? `<li>${c.icon('link')}<a href="${c.escape(p.website)}" rel="noreferrer" target="_blank">${c.escape(p.website.replace(/^https?:\/\//, ''))}</a></li>` : ''}<li>${c.icon('history')}加入于 ${new Date(p.createdAt).toLocaleDateString('zh-CN')}</li></ul><section class="gh-profile-organizations"><h2>组织</h2><a href="#/repos">${c.avatar(c.session?.namespace || 'polar-lab', 'large org')}<span>${c.escape(c.session?.namespace || 'polar-lab')}</span></a></section></aside><main class="gh-profile-main">${content}</main></div>`;
   }
   function appearanceSettings(c) {
     const mode = A().current;
-    return `<h1 class="gh-settings-title">外观</h1><h2 class="gh-setting-section">界面预设</h2><div class="gh-preset-options">${[
+    const appInfo = readAndroidBridgeInfo();
+    return `<h1 class="gh-settings-title">外观设置</h1><h2 class="gh-setting-section">界面预设</h2><div class="gh-preset-options">${[
       ['workspace', '原版工作区'],
       ['github', 'GitHub'],
     ]
@@ -264,7 +289,7 @@
         ([id, label]) =>
           `<button class="gh-color-choice color-${id}" data-gh-action="color" data-mode="${id}" aria-pressed="${mode.colorMode === id}"><span><i></i><b></b><b></b></span><strong>${label}</strong></button>`
       )
-      .join('')}</div><p id="gh-setting-feedback" class="gh-setting-feedback" role="status"></p>`;
+      .join('')}</div>${appInfo ? `<h2 class="gh-setting-section">客户端导航栏</h2><section class="gh-box gh-aa-group"><div class="gh-aa-rule-list">${dockToggleRow(c, appInfo)}</div></section>` : ''}<p id="gh-setting-feedback" class="gh-setting-feedback" role="status"></p>`;
   }
   function autoApprovalPanel(c, { embeddedInProfile = false } = {}) {
     if (!c.onServer) {
@@ -298,53 +323,58 @@
 
     return `<section class="gh-aa-wrap">${heading}${toolbar}${groupsHtml}<p id="gh-aa-feedback" class="gh-setting-feedback" role="status"></p></section>`;
   }
-  function profileSettings(c) {
-    const username = c.session?.user?.username || 'polar-lab',
-      result = c.onServer
-        ? loadCached(c, username, 'profiles/' + username, profileCache)
-        : { data: demoProfile(c, username) };
-    if (result.loading) return '<p>正在加载个人资料…</p>';
-    if (result.error) return empty(c, '无法加载个人资料', result.error);
-    const p = result.data;
-    const aaCallout = p.own && p.canManageAutoApproval
-      ? `<section class="gh-box gh-aa-callout"><div><h2>${c.icon('shield-check')}自动审批管理</h2><p>你当前拥有 <strong>${p.autoApprovalSummary?.totalCount || 0}</strong> 项审批权限，已开启 <strong>${p.autoApprovalSummary?.enabledCount || 0}</strong> 项自动审批${p.autoApprovalSummary?.pendingCount ? `（当前待审批 ${p.autoApprovalSummary.pendingCount} 项）` : ''}。</p></div><a class="button primary" href="#/settings/auto-approval">统一管理自动审批</a></section>`
+  function developerSettings(c) {
+    const username = c.session?.user?.username || 'polar-lab';
+    if (!c.onServer || !c.session?.user) {
+      return `<h1 class="gh-settings-title">开发者设置</h1>${panel(empty(c, '演示模式不支持访问令牌', '请连接服务器并登录后在设置中管理个人访问令牌。', 'lock'))}`;
+    }
+    const cacheKey = String(c.session.user.id || 'me');
+    const result = loadCached(c, cacheKey, 'tokens', tokenCache);
+    const createdBanner = lastCreatedToken
+      ? `<section class="gh-box gh-token-card gh-token-minted"><div><strong>${c.icon('check-circle')}新访问令牌已生成</strong><p class="gh-aa-rule-desc">请立即复制并妥善保存此访问令牌，离开或刷新页面后将不再显示明文。</p></div><div class="gh-token-copy-row"><input class="form-input mono" id="gh-new-token-value" readonly value="${c.escape(lastCreatedToken)}" aria-label="新访问令牌"><button type="button" class="button" data-gh-action="copy-token">${c.icon('copy')}复制令牌</button></div></section>`
       : '';
-    return `<h1 class="gh-settings-title">公开资料</h1><div class="gh-profile-edit-layout"><form id="gh-profile-form" class="gh-profile-form">${[
-      ['name', p.feishuName ? '昵称' : '名称', 100, p.nickname ?? p.name],
-      ['bio', '个人简介', 160, p.bio],
-      ['company', '单位', 100, p.company],
-      ['location', '所在地', 100, p.location],
-      ['website', '网址', 240, p.website],
-    ]
-      .map(
-        ([name, label, max, value]) =>
-          `<label class="field">${label}${name === 'bio' ? `<textarea name="${name}" rows="3" maxlength="${max}">${c.escape(value)}</textarea>` : `<input name="${name}" value="${c.escape(value)}" maxlength="${max}">`}</label>`
-      )
-      .join(
-        ''
-      )}<p class="gh-form-note">${p.feishuName ? `飞书姓名：${c.escape(p.feishuName)} · ` : ''}Git 用户名：${c.escape(p.username)}。</p><button class="button primary" type="submit">更新个人资料</button><p id="gh-setting-feedback" role="status"></p></form><div class="gh-settings-avatar"><h2>头像</h2>${c.avatar(username)}${c.onServer?'<label class="field">上传头像<input id="gh-avatar-upload" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="button" id="gh-avatar-reset">重置头像</button>':''}</div></div>${aaCallout}`;
+    const tokensList = result.loading
+      ? '<div class="gh-loading" role="status">正在加载访问令牌…</div>'
+      : result.error
+        ? panel(empty(c, '无法加载访问令牌', result.error, 'lock'))
+        : (result.data?.tokens?.length
+            ? `<section class="gh-box gh-aa-group"><header class="gh-aa-group-head"><div><h2>${c.icon('lock')}已生成的个人访问令牌<span class="count">${result.data.tokens.length}</span></h2><p>用于 Git HTTPS 克隆推送与 API 认证，不再使用的令牌请及时撤销。</p></div></header><div class="gh-aa-rule-list">${result.data.tokens.map((t) => `<div class="gh-aa-rule"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>${c.escape(t.name)}</h3></div><p class="gh-aa-rule-desc">创建于 ${c.escape(c.relativeTime ? c.relativeTime(t.created_at) : t.created_at)}</p></div><div class="gh-aa-rule-ctrl"><button type="button" class="button small" data-gh-action="revoke-token" data-token-id="${c.escape(t.id)}">撤销</button></div></div>`).join('')}</div></section>`
+            : panel(empty(c, '暂无已生成的个人访问令牌', '可在上方输入名称生成你的第一个 Git 个人访问令牌。', 'lock')));
+    return `<h1 class="gh-settings-title">开发者设置</h1><p class="gh-aa-intro">生成并管理用于 Git HTTPS 克隆推送及 API 访问的个人访问令牌。你的 Git 用户名：<strong>${c.escape(username)}</strong>。</p>${createdBanner}<form id="gh-token-form" class="gh-box gh-token-card"><label class="field">新建个人访问令牌（名称）<input class="form-input" name="name" required maxlength="100" placeholder="例如：主力工作站 / CI 脚本"></label><div><button class="button primary" type="submit">${c.icon('lock')}生成访问令牌</button></div></form>${tokensList}`;
   }
-  function settings(c, section = 'profile') {
+  function settings(c, section = 'appearance') {
     current = c;
-    const canAutoApprove = Boolean(c.session?.capabilities?.autoApproval && !c.session?.user?.personalOnly);
+    if (section === 'profile') {
+      location.replace('#/profile/edit');
+      return '';
+    }
+    const isAgency = Boolean(c.session?.user?.agency);
+    const inAndroidApp = Boolean(readAndroidBridgeInfo());
     const options = [
-      ['profile', 'person', '公开资料'],
-      ...(canAutoApprove || section === 'auto-approval' ? [['auto-approval', 'shield-check', '自动审批']] : []),
-      ['appearance', 'gear', '外观'],
-      ['notifications', 'inbox', '通知'],
-      ['tokens', 'lock', '开发者设置'],
+      ['appearance', 'gear', '外观设置'],
+      ...(!isAgency
+        ? [
+            ['tokens', 'lock', '开发者设置'],
+            ['auto-approval', 'shield-check', '自动审批'],
+            ['notifications', 'inbox', '通知设置'],
+          ]
+        : []),
+      ...(inAndroidApp || section === 'app' ? [['app', 'sliders', '应用与 Dock 栏']] : []),
     ];
+    const activeSection = options.some(([key]) => key === section) ? section : 'appearance';
     const content =
-      section === 'appearance'
+      activeSection === 'appearance'
         ? appearanceSettings(c)
-        : section === 'auto-approval'
+        : activeSection === 'auto-approval'
           ? autoApprovalPanel(c, { embeddedInProfile: false })
-        : section === 'profile'
-          ? profileSettings(c)
-          : section === 'tokens'
-            ? `<h1 class="gh-settings-title">个人访问令牌</h1><button class="button" data-action="access-tokens">管理访问令牌</button>`
-            : c.onServer && canTeam(c)?`${window.GitpolarCollab.inbox(c,true)} <a class="button primary" href="/notifications/">打开通知中心</a>`:`<h1 class="gh-settings-title">通知</h1><a class="button primary" href="/notifications/">打开通知中心</a>`;
-    return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.avatar(c.session?.user?.username || 'polar-lab', 'large')}<div><strong>${c.escape(c.session?.user?.name || c.session?.user?.username || 'polar-lab')}</strong></div><a class="button" href="${profileHref(c)}">查看我的个人资料</a></header><div class="gh-settings-layout"><aside><nav>${options.map(([key, sym, label]) => `<a href="#/settings/${key}" ${section === key ? 'aria-current="page"' : ''}>${c.icon(sym)}${label}</a>`).join('')}</nav></aside><main>${content}</main></div></div>`;
+          : activeSection === 'tokens'
+            ? developerSettings(c)
+            : activeSection === 'app'
+              ? appSettingsPanel(c)
+              : c.onServer && canTeam(c)
+                ? `${window.GitpolarCollab.inbox(c, true)} <a class="button primary" href="/notifications/">打开通知中心</a>`
+                : `<h1 class="gh-settings-title">通知设置</h1><a class="button primary" href="/notifications/">打开通知中心</a>`;
+    return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.icon('gear', 24)}<div><strong>设置</strong><span>统一管理外观设置、开发者设置、自动审批${inAndroidApp ? '与应用 Dock 栏' : ''}</span></div></header><div class="gh-settings-layout"><aside><nav>${options.map(([key, sym, label]) => `<a href="#/settings/${key}" ${activeSection === key ? 'aria-current="page"' : ''}>${c.icon(sym)}${label}</a>`).join('')}</nav></aside><main>${content}</main></div></div>`;
   }
   const queryFields = [
     ['is', '类型', {issue:'问题', pr:'合并请求', open:'未关闭', closed:'已关闭', merged:'已合并'}],
@@ -500,10 +530,20 @@
         autoApprovalCache.clear();
         profileCache.clear();
         c.rerender();
+      } else if (action === 'app-toggle-dock') {
+        if (typeof window.GitpolarAndroid?.setDockEnabled !== 'function') {
+          c.notify('当前客户端版本暂不支持隐藏 Dock 栏，请先点击「检查线上更新」升级至最新版。');
+        } else {
+          const nextEnabled = b.getAttribute('aria-checked') !== 'true';
+          window.GitpolarAndroid.setDockEnabled(nextEnabled);
+          c.rerender();
+          c.notify(nextEnabled ? '已开启底部 Dock 栏。' : '已关闭底部 Dock 栏。');
+        }
       } else if (action === 'app-check-update') {
         window.GitpolarAndroid?.checkUpdate?.();
       } else if (action === 'app-toggle-push') {
-        const nextEnabled = b.getAttribute('aria-pressed') !== 'true';
+        const cur = b.getAttribute('aria-checked') ?? b.getAttribute('aria-pressed');
+        const nextEnabled = cur !== 'true';
         window.GitpolarAndroid?.setBgPushEnabled?.(nextEnabled);
         c.rerender();
         c.notify(nextEnabled ? '已开启后台实时通知。' : '已关闭后台实时通知。');
@@ -514,6 +554,17 @@
         window.GitpolarAndroid?.openNotificationSettings?.();
       } else if (action === 'app-open-keepalive') {
         window.GitpolarAndroid?.openKeepAliveSettings?.();
+      } else if (action === 'copy-token') {
+        const val = document.querySelector('#gh-new-token-value')?.value || lastCreatedToken || '';
+        if (val) {
+          if (c.copyText) c.copyText(val);
+          else navigator.clipboard?.writeText(val).then(() => c.notify('令牌已复制到剪贴板。'));
+        }
+      } else if (action === 'revoke-token') {
+        await c.api('tokens/' + encodeURIComponent(b.dataset.tokenId), { method: 'DELETE' });
+        tokenCache.clear();
+        c.rerender();
+        c.notify('访问令牌已撤销。');
       }
     } catch (err) {
       c.notify(err.message);
@@ -544,6 +595,27 @@
         autoApprovalCache.set(String(c.session?.user?.id || 'me'), { data });
         c.rerender();
         c.notify('自动审批备注已保存。');
+      } catch (err) {
+        c.notify(err.message);
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
+    if (e.target.id === 'gh-token-form' && current) {
+      e.preventDefault();
+      const form = e.target,
+        c = current,
+        button = form.querySelector('[type=submit]');
+      const name = String(new FormData(form).get('name') ?? '').trim();
+      if (!name) return;
+      button.disabled = true;
+      try {
+        const data = await c.api('tokens', { method: 'POST', body: { name } });
+        lastCreatedToken = data.token || null;
+        tokenCache.clear();
+        c.rerender();
+        c.notify('个人访问令牌已生成，请立即复制保存。');
       } catch (err) {
         c.notify(err.message);
       } finally {
@@ -627,6 +699,8 @@
       profileCache.clear();
       requestCache.clear();
       autoApprovalCache.clear();
+      tokenCache.clear();
+      lastCreatedToken = null;
     },
   };
 })();

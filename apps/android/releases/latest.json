@@ -1,17 +1,17 @@
 {
-  "versionCode": 5,
-  "versionName": "1.0.4",
-  "apkFile": "gitpolar-android-v1.0.4.apk",
-  "apkPath": "/api/app/android/download",
-  "sha256": "9545b95eaaa1445fe471c2447c8543a64b4307302a16ff5fd70224a0e1eec2af",
-  "sizeBytes": 5357433,
-  "releaseNotes": [
-    "合并后台实时通知服务（SSE 长连接 + 周期补漏 + 开机自启 + 桌面角标 + 厂商保活引导）",
-    "升级线上更新：原子下载校验 X-Apk-SHA256 与清单摘要、拦截跨站重定向、强更不可跳过",
-    "优化 macOS 液态玻璃 Dock 与控制中心（新增个人资料、通知保活入口、浅深色主题同步）",
-    "恢复统一原签名密钥（与 v1.0.0–v1.0.2 一致），老版本可直接覆盖更新"
-  ],
-  "publishedAt": "2026-12-19T12:45:22.2705756Z",
-  "minSupportedVersionCode": 1,
-  "mandatory": false
+    "versionCode":  6,
+    "versionName":  "1.0.5",
+    "apkFile":  "gitpolar-android-v1.0.5.apk",
+    "apkPath":  "/api/app/android/download",
+    "sha256":  "712428733e5b18131decde83a81495fa19df2002416699670039f3917ce48761",
+    "sizeBytes":  5358405,
+    "releaseNotes":  [
+                         "新增独立「设置」模块（位于左侧导航栏最下方横线之下），统一管理外观设置、开发者设置、自动审批与应用设置",
+                         "新增底部悬浮 Dock 栏开关：可在「设置」中随时开启或关闭 Dock 栏，关闭后不再遮挡页面底部按钮",
+                         "同步优化控制中心「设置」快捷入口与个人资料瘦身，保留后台实时通知与 SHA-256 校验线上更新",
+                         "沿用原版签名证书，支持老版本直接覆盖升级"
+                     ],
+    "publishedAt":  "2026-12-21T10:03:18.3374857Z",
+    "minSupportedVersionCode":  1,
+    "mandatory":  false
 }

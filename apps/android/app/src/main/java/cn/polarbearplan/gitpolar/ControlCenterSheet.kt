@@ -21,7 +21,7 @@ class ControlCenterSheet(
     private val onRefresh: () -> Unit,
     private val onClear: () -> Unit,
     private val onSwitchNetwork: () -> Unit,
-    private val onProfile: () -> Unit,
+    private val onSettings: () -> Unit,
     private val onPushToggle: () -> Unit,
     private val onPushSettings: () -> Unit,
     private val onUpdate: () -> Unit,
@@ -75,7 +75,7 @@ class ControlCenterSheet(
             Triple(R.drawable.ic_nav_home, "工作台", "主览与待办") to { onNavigate(DockDestination.WORKBENCH) },
             Triple(R.drawable.ic_nav_camera, "AI 入库", "拍照识碳板") to { onNavigate(DockDestination.WAREHOUSE) },
             Triple(R.drawable.ic_nav_box, "采购单", "进度与审批") to { onNavigate(DockDestination.PROCUREMENT) },
-            Triple(R.drawable.ic_nav_home, "个人资料", "账号与 App 设置") to { onProfile() },
+            Triple(R.drawable.ic_nav_sliders, "设置", "外观、审批与 Dock") to { onSettings() },
         )
         data.chunked(2).forEachIndexed { rowIndex, rowData ->
             addView(LinearLayout(activity).apply {

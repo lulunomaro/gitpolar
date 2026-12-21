@@ -238,7 +238,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
   function liveAccount() {
     if (session?.user && window.GitpolarGithub?.isGithub()) {
       const user=session.user;
-      openDialog(user.name || user.username, `<div class="account-menu gh-account-menu"><p>当前登录账号 <strong>${escape(user.name || user.username)}</strong></p><a href="#/profile">${icon('person')}我的个人资料</a><a href="/app/">${icon('download')}下载 Android App</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<a href="#/profile/repositories">${icon('repo')}我的仓库</a><a href="#/profile/stars">${icon('star')}我的收藏</a><a href="#/files">${icon('file')}我的文件</a><hr><a href="#/settings/appearance">${icon('gear')}外观</a><a href="#/settings/profile">${icon('person')}设置</a><button data-action="access-tokens">${icon('lock')}个人访问令牌</button>${canOpenAdmin()?`<a href="/admin/">${icon('gear')}管理后台</a>`:''}<hr><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
+      openDialog(user.name || user.username, `<div class="account-menu gh-account-menu"><p>当前登录账号 <strong>${escape(user.name || user.username)}</strong></p><a href="#/profile">${icon('person')}我的个人资料</a><a href="/app/">${icon('download')}下载 Android App</a><a href="#/profile/repositories">${icon('repo')}我的仓库</a><a href="#/profile/stars">${icon('star')}我的收藏</a><a href="#/files">${icon('file')}我的文件</a>${canOpenAdmin()?`<hr><a href="/admin/">${icon('gear')}管理后台</a>`:''}<hr><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
       dialog.querySelector('#dialog-title').innerHTML=`<span class="gh-account-identity">${avatar(user.username,'large')}<span><strong>${escape(user.name || user.username)}</strong><small>@${escape(user.username)}</small></span></span>`;
       document.querySelector('.account-trigger').setAttribute('aria-expanded','true');
       return;
@@ -249,7 +249,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
       openDialog(session.user.name || session.user.username, `<div class="account-menu"><a href="/app/">${icon('download')}下载 Android App</a><button data-action="logout">${icon('sign-out')}退出登录</button></div>`, 'is-account-menu');
       return;
     }
-    openDialog(session.user.name || session.user.username,`<div class="account-menu"><a href="#/settings/appearance">${icon('gear')}界面预设</a><a href="#/profile">${icon('person')}个人主页</a><a href="/app/">${icon('download')}下载 Android App</a>${canManageAutoApproval()?`<a href="#/profile/auto-approval">${icon('shield-check')}自动审批</a>`:''}<p>当前登录账号 <strong>${escape(session.user.name || session.user.username)}</strong><br><small>${escape(labelFor(session.user.role))} · ${escape(session.namespace)}</small></p>${session.feishuLoginUrl&&session.authProvider!=='feishu'?`<button data-action="feishu-link">${icon('link')}${session.feishuLinked?'飞书账号已绑定':'绑定飞书账号'}</button>`:''}<button data-action="access-tokens">${icon('key' in OCTICONS ? 'key' : 'lock')}Git 访问令牌</button>${canOpenAdmin()?`<button data-action="admin">${icon('gear')}管理后台</button>`:''}<button data-action="theme">${icon(theme==='light'?'moon':'sun')}外观：${theme==='light'?'浅色':'深色'}</button><button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
+    openDialog(session.user.name || session.user.username,`<div class="account-menu"><a href="#/profile">${icon('person')}个人主页</a><a href="/app/">${icon('download')}下载 Android App</a><p>当前登录账号 <strong>${escape(session.user.name || session.user.username)}</strong><br><small>${escape(labelFor(session.user.role))} · ${escape(session.namespace)}</small></p>${session.feishuLoginUrl&&session.authProvider!=='feishu'?`<button data-action="feishu-link">${icon('link')}${session.feishuLinked?'飞书账号已绑定':'绑定飞书账号'}</button>`:''}${canOpenAdmin()?`<button data-action="admin">${icon('gear')}管理后台</button>`:''}<button data-action="logout">${icon('sign-out')}退出登录</button></div>`,'is-account-menu');
   }
   async function tokenMenu() {
     try {
@@ -666,9 +666,11 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
     }).join('');
     const purchasing = onServer && session?.user ? `<a href="/tasks/">${icon('tasklist')}任务</a><a href="/exams/">${icon('shield-check')}在线考试</a><a href="/homework/">${icon('pencil')}作业</a><a href="/dev-issues/">${icon('light-bulb')}开发问题汇总</a><a href="/notifications/">${icon('inbox')}通知</a><a href="/procurement/">${icon('project')}采购</a><a href="/warehouse/">${icon('inbox')}入库管理</a>` : '';
     const tools = onServer && !session?.user?.personalOnly ? `<a href="/albums/">${icon('book')}活动相册</a><a href="/firmware/">${icon('terminal')}上位机</a>${canOpenAdmin() ? `<a href="/admin/">${icon('gear')}管理后台</a>` : ''}` : '';
-    const personalLinks = `<a href="#/profile">${icon('person')}我的个人资料</a><a href="#/files">${icon('file')}个人文件</a><a href="#/settings/appearance">${icon('gear')}外观</a>`;
+    const personalLinks = `<a href="#/profile">${icon('person')}我的个人资料</a><a href="#/files">${icon('file')}个人文件</a>`;
     const utilities = onServer ? (session?.user?.personalOnly ? '' : `<a href="/serial/">${icon('graph')}standrobot串口</a>`) + `<a href="/links/">${icon('globe')}网址导航</a>` : '';
     document.querySelectorAll('.workspace-nav, .drawer-nav').forEach(nav => updateNavMarkup(nav, links + personalLinks + purchasing + tools + utilities));
+    const settingsLink = `<a href="#/settings"${page === 'settings' ? ' aria-current="page"' : ''}>${icon('gear')}设置</a>`;
+    document.querySelectorAll('.workspace-settings-nav, .drawer-settings-nav').forEach(nav => updateNavMarkup(nav, settingsLink));
     renderWorkspaceTabs?.(document.querySelector('.gp-workspace-tabs'), '/#/' + page, session);
     const topNav = document.querySelector('#top-nav');
     topNav.hidden = !repo;
@@ -688,7 +690,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
       : `<span>${({profile:'个人资料',users:route().parts[1],settings:'设置',files:'个人文件'})[page] || (github && page==='home'?'工作台':pages.find(p => p[0] === page)?.[1] ?? '工作台')}</span>`);
   }
   function githubContext() {
-    return {canContribute,canWriteRepo,repoNamePattern:namePattern,repoNameHint,repos,tickets,codePulls,refresh:refreshLive,session,workbench,activity,pinned,api,onServer,avatar,icon,escape,repoHref,starButton,personalFiles,openDialog,notify,hash:location.hash,rerender:render};
+    return {canContribute,canWriteRepo,repoNamePattern:namePattern,repoNameHint,repos,tickets,codePulls,refresh:refreshLive,session,workbench,activity,pinned,api,onServer,avatar,icon,escape,repoHref,starButton,personalFiles,openDialog,notify,hash:location.hash,rerender:render,relativeTime,copyText};
   }
   function render() {
     repositoryNavigation.dispose();
@@ -720,7 +722,9 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
     if(onServer && page==='notifications'){location.replace('/notifications/');return;}
     if (gh && (page==='settings'||page==='profile'||page==='users'||page==='files'||gh.isGithub()&&(page==='home'||page==='pulls'))) {
       view.className='view gh-view'+(page==='settings'?' is-settings':'');
-      if(page==='settings')view.innerHTML=gh.settings(context,name||'profile');
+      if(page==='profile'&&name==='auto-approval'){location.replace('#/settings/auto-approval');return;}
+      if(page==='settings'&&name==='profile'){location.replace('#/profile/edit');return;}
+      if(page==='settings')view.innerHTML=gh.settings(context,name||'appearance');
       else if(page==='profile'||page==='users')view.innerHTML=gh.profilePage(context,page==='users'?name:undefined,page==='users'?(parts[2]||'overview'):(name||'overview'));
       else if(page==='files')view.innerHTML=gh.files(context);
       else if(page==='pulls')view.innerHTML=gh.pullPage(context);
@@ -1130,7 +1134,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
     const scope = dialog.searchScope;
     const needle = query.trim().toLowerCase();
     const entries = scope ? (scope.files || filesFor(scope.repo, scope.branch)).map(f => ({ title: f.path, meta: scope.repo.name, href: repoHref(scope.repo.name, 'code', scope.branch, f.path), icon: 'file' })) : [
-      ...(onServer && session?.user ? [{title:'我的仓库', meta:'Your repositories', href:'#/profile/repositories', icon:'person'}] : []),
+      ...(onServer && session?.user ? [{title:'我的仓库', meta:'Your repositories', href:'#/profile/repositories', icon:'person'},{title:'设置', meta:'外观设置 · 开发者设置 · 自动审批', href:'#/settings', icon:'gear'}] : []),
       ...repos.map(r => ({ title: `${namespaceLabel()}/${r.name}`, meta: r.description, href: repoHref(r.name), icon: 'repo' })),
       ...(needle && onServer ? codePulls.map(p=>({title:p.title,meta:p.repo+' #'+p.number,href:repoHref(p.repo,'pulls')+'/'+p.number,icon:'git-pull-request'})) : []),
       ...(needle ? tickets.map(t => ({ title: t.title, meta: `${t.repo} #${t.id}`, href: ticketHref(t), icon: t.kind === 'issues' ? 'issue-opened' : 'git-pull-request' })) : []),
@@ -1226,7 +1230,7 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
     if(onServer) return liveAccount();
     openDialog(session?.user ? session.user.login : '我的账号', `<div class="account-menu"><p>${session?.user ? `当前登录账号 <strong>${escape(session.user.login)}</strong>` : '你正在浏览本地工作区预览。'}</p>
       ${session?.user ? `<a class="search-hit" href="#/profile/repositories">${icon('person')}我的仓库</a>` : `<button data-action="login">${icon('mark-github')}使用 GitHub 登录</button>`}
-      <button data-action="theme">${icon(theme === 'light' ? 'moon' : 'sun')}外观：${theme === 'light' ? '浅色' : '深色'} ${icon('chevron-right')}</button>
+      <a class="search-hit" href="#/settings">${icon('gear')}设置 ${icon('chevron-right')}</a>
       ${session?.user ? `<button data-action="logout">${icon('sign-out')}退出登录</button>` : ''}</div>`, 'is-account-menu');
   }
   async function loadSession() {

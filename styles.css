@@ -322,10 +322,12 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .drawer[open] { display: flex; flex-direction: column; }
 .drawer::backdrop, #dialog::backdrop { background: #1f232866; }
 .drawer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.drawer-nav { display: grid; gap: 3px; }
-.drawer-nav a, #pinned-nav a { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-radius: 6px; color: var(--text); }
-.drawer-nav a:hover, #pinned-nav a:hover { background: var(--hover); text-decoration: none; }
-.drawer-nav a .icon { color: var(--muted); }
+.drawer-nav, .drawer-settings-nav { display: grid; gap: 3px; }
+.drawer-nav a, .drawer-settings-nav a, #pinned-nav a { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-radius: 6px; color: var(--text); }
+.drawer-nav a:hover, .drawer-settings-nav a:hover, #pinned-nav a:hover { background: var(--hover); text-decoration: none; }
+.drawer-nav a[aria-current="page"], .drawer-settings-nav a[aria-current="page"] { background: var(--hover); font-weight: 600; }
+.drawer-nav a .icon, .drawer-settings-nav a .icon { color: var(--muted); }
+.drawer-divider { border: 0; border-top: 1px solid var(--line); margin: 14px 0 10px; }
 .drawer-section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 16px; }
 .drawer-section .section-head { margin-bottom: 6px; padding-inline: 8px; }
 .drawer-section h2 { color: var(--muted); font-size: 12px; }
@@ -796,15 +798,16 @@ html.gp-android-app #dialog[open] { max-height: calc(100dvh - 104px); margin-top
   .workspace-rail { position: fixed; inset: 0 auto 0 0; z-index: 5; display: flex; width: 156px; flex-direction: column; overflow-y: auto; padding: 0 8px 8px; background: var(--rail-bg); color: rgba(255,255,255,.92); }
   .rail-brand { display: flex; align-items: center; gap: 9px; min-height: 56px; padding: 4px; font-size: 16px; color: inherit; }
   .rail-brand img { border-radius: 9px; }
-  .rail-brand:hover, .workspace-nav a:hover { text-decoration: none; }
-  .rail-search, .workspace-nav a, .rail-tools button { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 5px 10px; border: 0; border-radius: 8px; color: inherit; background: transparent; text-align: left; }
+  .rail-brand:hover, .workspace-nav a:hover, .workspace-settings-nav a:hover { text-decoration: none; }
+  .rail-search, .workspace-nav a, .workspace-settings-nav a, .rail-tools button { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 5px 10px; border: 0; border-radius: 8px; color: inherit; background: transparent; text-align: left; }
   .rail-search { width: 100%; background: rgba(0,0,0,.14); color: #f1f3f8; }
   .rail-search kbd { margin-left: auto; border-color: #ffffff40; color: #e7e9ef; }
-  .workspace-nav, .rail-tools { display: grid; gap: 4px; }
+  .workspace-nav, .workspace-settings-nav, .rail-tools { display: grid; gap: 4px; }
   .workspace-nav { margin-top: 12px; }
   .rail-tools { margin-top: auto; padding-top: 16px; }
-  .workspace-nav a[aria-current="page"] { background: rgba(255,255,255,.20); font-weight: 600; }
-  .workspace-nav a:hover, .rail-tools button:hover { background: rgba(255,255,255,.13); }
+  .workspace-nav a[aria-current="page"], .workspace-settings-nav a[aria-current="page"] { background: rgba(255,255,255,.20); font-weight: 600; }
+  .workspace-nav a:hover, .workspace-settings-nav a:hover, .rail-tools button:hover { background: rgba(255,255,255,.13); }
+  .rail-divider { border: 0; border-top: 1px solid rgba(255,255,255,.16); margin: 8px 0 4px; }
   .workspace-frame { min-height: 100dvh; margin-left: 156px; padding: 6px 6px 6px 0; background: var(--frame-bg); }
   .workspace-frame .site-header { border-radius: 5px 5px 0 0; }
   .workspace-frame .topbar { min-height: 48px; padding: 6px 16px; }

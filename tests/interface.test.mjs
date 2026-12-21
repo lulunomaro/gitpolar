@@ -193,9 +193,125 @@ test('cross-page navigation direction and session cache isolation follow workspa
     await new Promise((r) => setTimeout(r, 275));
     listeners.get('pointerdown')({ target: fakeDialog, clientX: 50, clientY: 50 });
     assert.equal(nav.isDialogBackdropClick(fakeDialog, { target: fakeDialog, detail: 1, clientX: 50, clientY: 50 }), true);
+
+    // 5. Settings is NOT in top workspaceLinks, and allowedLink permits /#/settings across roles
+    assert.equal(nav.workspaceLinks.some(([href, , title]) => href.includes('settings') || title === '设置'), false);
+    assert.equal(nav.allowedLink('/#/settings', { user: { role: 'writer', personalOnly: false } }), true);
+    assert.equal(nav.allowedLink('/#/settings', { user: { role: 'reader', personalOnly: true } }), true);
+    assert.equal(nav.allowedLink('/#/settings', { user: { role: 'reader', personalOnly: true, agency: true } }), true);
   } finally {
     if (prevLocation) Object.defineProperty(globalThis, 'location', prevLocation); else delete globalThis.location;
     if (prevSession) Object.defineProperty(globalThis, 'sessionStorage', prevSession); else delete globalThis.sessionStorage;
     if (prevLocal) Object.defineProperty(globalThis, 'localStorage', prevLocal); else delete globalThis.localStorage;
   }
+});
+
+test('standalone Settings sits below left-drawer bottom hr, strips profile items, and toggles Android Dock', async () => {
+  const vm = await import('node:vm');
+  const [indexHtml, shellJs, githubAppJs] = await Promise.all([
+    readFile(new URL('index.html', root), 'utf8'),
+    readFile(new URL('ui/shell.js', root), 'utf8'),
+    readFile(new URL('ui/github-app.js', root), 'utf8'),
+  ]);
+
+  // Left navigation drawer bottom <hr> placement on root index.html & subpage ui/shell.js
+  assert.match(indexHtml, /<hr class="rail-divider">\s*<nav class="workspace-settings-nav"[^>]*><a href="#\/settings">/);
+  assert.match(indexHtml, /<hr class="drawer-divider">\s*<nav class="drawer-settings-nav"[^>]*><a href="#\/settings">/);
+  assert.match(shellJs, /<hr><nav>\$\{allowed\('\/#\/settings'\)\s*\?\s*go\('\/#\/settings','gear','设置'\)\s*:\s*''\}<\/nav><footer>/);
+  assert.equal(shellJs.includes("'/#' + '/profile/auto-approval'") || shellJs.includes("'/#/profile/auto-approval'"), false);
+
+  // Execute ui/github-app.js in an isolated VM context and test rendering + Dock switch handler
+  const docListeners = new Map();
+  let dockEnabled = true;
+  const toasts = [];
+  let rerenders = 0;
+  const sandbox = {
+    URLSearchParams,
+    location: { hash: '#/settings', replace(next) { this.hash = next; } },
+    navigator: {},
+    document: {
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    },
+    window: {
+      GitpolarLabel: (x) => x,
+      GitpolarAppearance: { current: { preset: 'github', colorMode: 'light' }, async save() {} },
+      GitpolarCollab: { inbox: () => '<div>inbox</div>' },
+      GitpolarAndroid: {
+        getInfo: () => JSON.stringify({
+          versionName: '1.0.5',
+          versionCode: 6,
+          dockEnabled,
+          bgPushEnabled: true,
+          notificationsEnabled: true,
+          pushConnected: true,
+          pushStatus: 'SSE 已连接',
+        }),
+        setDockEnabled(next) { dockEnabled = Boolean(next); },
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(githubAppJs, sandbox);
+  const gh = sandbox.window.GitpolarGithub;
+  assert.ok(gh);
+
+  const ctx = {
+    onServer: false,
+    session: { namespace: 'polar-lab', user: { id: 1, username: 'polar', name: 'Polar', personalOnly: false }, capabilities: { autoApproval: true } },
+    repos: [],
+    tickets: [],
+    codePulls: [],
+    pinned: [],
+    icon: (name) => `<i data-i="${name}"></i>`,
+    avatar: (u) => `<span>${u}</span>`,
+    escape: (v) => String(v ?? ''),
+    repoHref: (r) => `#/repos/${r}`,
+    starButton: () => '',
+    canContribute: () => true,
+    notify: (msg) => toasts.push(msg),
+    rerender: () => { rerenders++; },
+  };
+
+  // 1. Personal Profile (#/profile) no longer contains 自动审批, 外观设置, 开发者设置, or Android controls
+  const profileHtml = gh.profilePage(ctx, 'polar', 'overview');
+  assert.equal(profileHtml.includes('自动审批'), false);
+  assert.equal(profileHtml.includes('app-toggle-push'), false);
+  assert.equal(profileHtml.includes('href="#/profile/edit"'), true);
+
+  // 2. Personal Profile edit (#/profile/edit) renders profile form without auto-approval callout
+  const profileEditHtml = gh.profilePage(ctx, 'polar', 'edit');
+  assert.equal(profileEditHtml.includes('id="gh-profile-form"'), true);
+  assert.equal(profileEditHtml.includes('gh-aa-callout'), false);
+
+  // 3. Standalone Settings (#/settings) consolidates 外观设置, 开发者设置, 自动审批, and 应用与 Dock 栏
+  const settingsHtml = gh.settings(ctx, 'appearance');
+  assert.equal(settingsHtml.includes('外观设置'), true);
+  assert.equal(settingsHtml.includes('开发者设置'), true);
+  assert.equal(settingsHtml.includes('自动审批'), true);
+  assert.equal(settingsHtml.includes('应用与 Dock 栏'), true);
+  assert.equal(settingsHtml.includes('data-gh-action="app-toggle-dock"'), true);
+  assert.equal(settingsHtml.includes('aria-checked="true"'), true);
+
+  // 4. Clicking app-toggle-dock toggles native window.GitpolarAndroid.setDockEnabled(false) and updates state
+  const appPanelBefore = gh.settings(ctx, 'app');
+  assert.match(appPanelBefore, /aria-checked="true"[^>]*data-gh-action="app-toggle-dock"/);
+  const fakeSwitchBtn = {
+    dataset: { ghAction: 'app-toggle-dock' },
+    disabled: false,
+    getAttribute(k) { return k === 'aria-checked' ? (dockEnabled ? 'true' : 'false') : null; },
+    closest(sel) { return sel === '[data-gh-action]' ? this : null; },
+  };
+  for (const handler of docListeners.get('click') || []) {
+    await handler({ target: fakeSwitchBtn });
+  }
+  assert.equal(dockEnabled, false);
+  assert.ok(rerenders >= 1);
+  assert.ok(toasts.some((m) => m.includes('已关闭底部 Dock 栏')));
+  const appPanelAfter = gh.settings(ctx, 'app');
+  assert.match(appPanelAfter, /aria-checked="false"[^>]*data-gh-action="app-toggle-dock"/);
 });
