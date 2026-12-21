@@ -92,6 +92,22 @@ export class WarehouseAiError extends Error {
   }
 }
 
+function parseModelJson(text) {
+  const rawText = String(text || '').trim();
+  if (!rawText) return null;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(rawText)?.[1]?.trim() || rawText.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  try {
+    return JSON.parse(fenced);
+  } catch {
+    const start = fenced.indexOf('{');
+    const end = fenced.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(fenced.slice(start, end + 1));
+    }
+    throw new SyntaxError('No JSON object found');
+  }
+}
+
 async function callModel(photo, {pages, refs}, config, mode, pending, received, signal) {
   const refById = new Map(refs.flatMap(r => r.itemIds.map(id => [id,r.ref])));
   const catalog = pending.filter(r => refById.has(r.id)).concat(
@@ -113,8 +129,8 @@ async function callModel(photo, {pages, refs}, config, mode, pending, received, 
     {type:'text', text:JSON.stringify(userPayload)},
     image(photo.toString('base64')), ...pages.map(image),
   ];
-  const timeout = AbortSignal.timeout(180000);
-  const maxTokens = envNumber('WAREHOUSE_AI_MAX_TOKENS',8192,1024,32768);
+  const timeout = AbortSignal.timeout(240000);
+  const maxTokens = envNumber('WAREHOUSE_AI_MAX_TOKENS',32768,2048,65536);
   const reasoningEffort = String(process.env.WAREHOUSE_AI_REASONING_EFFORT || 'max').trim();
   const bodyPayload = {model:config.model, temperature:0.1, max_tokens:maxTokens,
     messages:[{role:'system',content:prompt},{role:'user',content}]};
@@ -137,12 +153,23 @@ async function callModel(photo, {pages, refs}, config, mode, pending, received, 
   let choice, raw;
   try {
     choice = (await response.json())?.choices?.[0];
-    raw = JSON.parse(choice?.message?.content?.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
+    raw = parseModelJson(choice?.message?.content);
   } catch {
-    throw new WarehouseAiError(502,'上游返回的识别结果无法解析。',{retryable:true});
+    const finishReason = choice?.finish_reason || '';
+    const contentLen = String(choice?.message?.content || '').length;
+    const reasoningLen = String(choice?.message?.reasoning_content || '').length;
+    console.warn(`[warehouse-ai] unparseable response finish_reason=${finishReason} contentLen=${contentLen} reasoningLen=${reasoningLen} maxTokens=${maxTokens}`);
+    throw new WarehouseAiError(502,
+      finishReason === 'length' ? '上游识别输出达到 token 上限被截断，稍后重试。' : '上游返回的识别结果无法解析。',
+      {retryable:true});
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || choice.finish_reason === 'length')
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || choice.finish_reason === 'length') {
+    const finishReason = choice?.finish_reason || '';
+    const contentLen = String(choice?.message?.content || '').length;
+    const reasoningLen = String(choice?.message?.reasoning_content || '').length;
+    console.warn(`[warehouse-ai] incomplete response finish_reason=${finishReason} contentLen=${contentLen} reasoningLen=${reasoningLen} maxTokens=${maxTokens}`);
     throw new WarehouseAiError(502,'上游返回的识别结果不完整。',{retryable:true});
+  }
   return raw;
 }
 
