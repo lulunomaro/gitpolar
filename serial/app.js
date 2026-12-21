@@ -145,6 +145,9 @@
         signalDsrValue: document.getElementById('signal-dsr-value'),
         signalDcdValue: document.getElementById('signal-dcd-value'),
         signalRiValue: document.getElementById('signal-ri-value'),
+        mcpBridgeField: document.getElementById('mcp-bridge-field'),
+        mcpBridgeShare: document.getElementById('mcp-bridge-share'),
+        mcpBridgeAllowTx: document.getElementById('mcp-bridge-allow-tx'),
         advancedPanel: document.getElementById('advanced-panel'),
         rxDisplayMode: document.getElementById('rx-display-mode'),
         textEncoding: document.getElementById('text-encoding'),
@@ -304,7 +307,9 @@
           appendTimestamp: true,
           sendMode: 'ascii',
           newlineMode: 'rn',
-          appendNewline: true
+          appendNewline: true,
+          mcpShare: true,
+          mcpAllowTx: true
         },
         sendDraft: {
           text: '',
@@ -516,6 +521,7 @@
         invalidateDerivedCaches();
         if (state.activeTimelineId === 'realtime') scheduleRefresh();
         requestAnimationFrame(forceTerminalToLatest);
+        notifyMcpBridgeHistoryCleared();
       }
 
       function trimRealtimeRawChunks() {
@@ -1476,6 +1482,8 @@
         state.settings.sendMode = refs.sendMode?.checked ? 'hex' : 'ascii';
         state.settings.newlineMode = refs.newlineMode?.value || state.settings.newlineMode;
         state.settings.appendNewline = Boolean(refs.appendNewline?.checked);
+        if (refs.mcpBridgeShare) state.settings.mcpShare = Boolean(refs.mcpBridgeShare.checked);
+        if (refs.mcpBridgeAllowTx) state.settings.mcpAllowTx = Boolean(refs.mcpBridgeAllowTx.checked);
       }
 
       function buildPayloadFrame(payload, sendOptions = state.settings) {
@@ -2362,6 +2370,7 @@
           extensionButtons: true,
           extensionPanel: true
         });
+        scheduleMcpBridgeSync(320);
       }
 
       function buildEvent(direction, bytes, displayText, extra = {}) {
@@ -2626,10 +2635,12 @@
           extensionButtons: true,
           extensionPanel: true
         });
+        scheduleMcpBridgeSync(260);
         return event;
       }
 
       function updateSerialStatus() {
+        scheduleMcpBridgeSync(120);
         refs.serialStatusDot.className = `status-dot ${state.serial.connected ? 'connected' : (state.serial.supported ? 'warn' : 'offline')}`;
         refs.serialStatusText.textContent = state.serial.connected
           ? '串口已连接'
@@ -3562,7 +3573,7 @@
         try {
           const { bytes, displayText } = buildPayloadFrame(payload, sendOptions);
           const { onCapturedEvent, ...metadataFields } = metadataExtra && typeof metadataExtra === 'object' ? metadataExtra : {};
-          const isManual = source === 'manual';
+          const isManual = source === 'manual' || source === 'mcp';
           if (!isManual && state.serial.sendBusy) {
             return false;
           }
@@ -8860,7 +8871,9 @@
           appendTimestamp: typeof source.appendTimestamp === 'boolean' ? source.appendTimestamp : state.settings.appendTimestamp,
           sendMode: source.sendMode === 'hex' ? 'hex' : 'ascii',
           newlineMode: ['r', 'n', 'rn'].includes(source.newlineMode) ? source.newlineMode : state.settings.newlineMode,
-          appendNewline: typeof source.appendNewline === 'boolean' ? source.appendNewline : state.settings.appendNewline
+          appendNewline: typeof source.appendNewline === 'boolean' ? source.appendNewline : state.settings.appendNewline,
+          mcpShare: typeof source.mcpShare === 'boolean' ? source.mcpShare : state.settings.mcpShare !== false,
+          mcpAllowTx: typeof source.mcpAllowTx === 'boolean' ? source.mcpAllowTx : state.settings.mcpAllowTx !== false
         };
       }
 
@@ -8963,6 +8976,11 @@
         if (refs.sendMode) refs.sendMode.checked = state.settings.sendMode === 'hex';
         if (refs.newlineMode) refs.newlineMode.value = state.settings.newlineMode;
         if (refs.appendNewline) refs.appendNewline.checked = state.settings.appendNewline;
+        if (refs.mcpBridgeShare) refs.mcpBridgeShare.checked = state.settings.mcpShare !== false;
+        if (refs.mcpBridgeAllowTx) {
+          refs.mcpBridgeAllowTx.checked = state.settings.mcpAllowTx !== false;
+          refs.mcpBridgeAllowTx.disabled = state.settings.mcpShare === false;
+        }
         if (refs.autoSendInterval) refs.autoSendInterval.value = String(state.autoSend.intervalMs);
         syncSendInputModeUI();
         syncParserInputs();
@@ -9053,7 +9071,9 @@
             appendTimestamp: true,
             sendMode: 'ascii',
             newlineMode: 'rn',
-            appendNewline: true
+            appendNewline: true,
+            mcpShare: true,
+            mcpAllowTx: true
           },
           parser: {
             mode: 'robot',
@@ -10878,7 +10898,288 @@
         requestAnimationFrame(() => requestAnimationFrame(forceTerminalToLatest));
       }
 
+      const mcpBridge = {
+        ready: false,
+        sessionId: 'srw-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36),
+        syncedEventIds: new Set(),
+        completedCommands: [],
+        pendingClear: false,
+        inFlight: false,
+        queuedImmediate: false,
+        debounceTimer: 0,
+        heartbeatTimer: 0,
+        lastConnState: null,
+      };
+
+      function formatBytesToHex(bytes, maxBytes = 256) {
+        if (!bytes || !bytes.length) return '';
+        const slice = bytes.length > maxBytes ? bytes.slice(0, maxBytes) : bytes;
+        const out = [];
+        for (let i = 0; i < slice.length; i += 1) {
+          out.push((slice[i] & 0xff).toString(16).toUpperCase().padStart(2, '0'));
+        }
+        return out.join(' ');
+      }
+
+      function buildMcpTelemetrySnapshot() {
+        const out = {};
+        const robot = state.derivedRuntime?.robot;
+        if (robot && (robot.valid > 0 || robot.crc8Errors > 0 || robot.crc16Errors > 0)) {
+          const packets = {};
+          for (const [group, pkt] of Object.entries(robot.latestPackets || {})) {
+            if (pkt && pkt.values) {
+              packets[group] = {
+                id: pkt.id,
+                deviceTimestamp: pkt.deviceTimestamp,
+                values: { ...pkt.values },
+              };
+            }
+          }
+          out.robot = {
+            validFrames: robot.valid,
+            crc8Errors: robot.crc8Errors,
+            crc16Errors: robot.crc16Errors,
+            payloadErrors: robot.payloadErrors,
+            unknownIds: robot.unknown,
+            lastFrameId: robot.lastId,
+            deviceTimestamp: robot.deviceTimestamp,
+            imu: robot.imu ? {
+              deviceTimestamp: robot.imu.deviceTimestamp,
+              values: { ...(robot.imu.values || {}) },
+            } : null,
+            latestPackets: packets,
+          };
+        }
+        if (Array.isArray(state.derived?.resultCards) && state.derived.resultCards.length) {
+          out.parsedCards = state.derived.resultCards.slice(0, 48).map((c) => ({
+            key: String(c?.label || c?.key || ''),
+            value: c?.value,
+          }));
+        }
+        const chunks = state.session.rawChunks || [];
+        let tailBytes = [];
+        for (let i = chunks.length - 1; i >= 0 && tailBytes.length < 64; i -= 1) {
+          if (chunks[i]?.direction === 'rx' && Array.isArray(chunks[i].bytes) && chunks[i].bytes.length) {
+            const need = 64 - tailBytes.length;
+            const take = chunks[i].bytes.slice(-need);
+            tailBytes = take.concat(tailBytes);
+          }
+        }
+        if (tailBytes.length) {
+          out.rawRxTailHex = formatBytesToHex(tailBytes, 64);
+        }
+        return Object.keys(out).length ? out : null;
+      }
+
+      function collectUnsyncedMcpLines() {
+        const live = state.session.liveEvents || [];
+        const activeEvt = state.serial.rxActiveEvent;
+        const activeIdSet = new Set(live.map((e) => e.id));
+        for (const id of [...mcpBridge.syncedEventIds]) {
+          if (!activeIdSet.has(id)) mcpBridge.syncedEventIds.delete(id);
+        }
+        const batch = [];
+        for (let i = 0; i < live.length; i += 1) {
+          const evt = live[i];
+          if (!evt || evt === activeEvt || mcpBridge.syncedEventIds.has(evt.id)) continue;
+          const dir = evt.direction === 'tx' ? 'tx' : (evt.direction === 'rx' ? 'rx' : 'sys');
+          mcpBridge.syncedEventIds.add(evt.id);
+          batch.push({
+            direction: dir,
+            timestamp: Math.round(Number(evt.timestamp) || Date.now()),
+            text: String(evt.rawText ?? evt.text ?? '').slice(0, 2048),
+            hex: formatBytesToHex(evt.bytes, 512),
+            byteLength: Array.isArray(evt.bytes) ? evt.bytes.length : 0,
+          });
+        }
+        const partialRx = activeEvt
+          ? {
+              timestamp: Math.round(Number(activeEvt.timestamp) || Date.now()),
+              text: String(activeEvt.rawText ?? activeEvt.text ?? '').slice(0, 2048),
+              hex: formatBytesToHex(activeEvt.bytes, 512),
+              byteLength: Array.isArray(activeEvt.bytes) ? activeEvt.bytes.length : 0,
+            }
+          : null;
+        return { lines: batch.slice(-160), partialRx };
+      }
+
+      function notifyMcpBridgeHistoryCleared() {
+        mcpBridge.syncedEventIds.clear();
+        mcpBridge.pendingClear = true;
+        scheduleMcpBridgeSync(80);
+      }
+
+      function scheduleMcpBridgeSync(delayMs = 280) {
+        if (!mcpBridge.ready) return;
+        if (mcpBridge.debounceTimer) clearTimeout(mcpBridge.debounceTimer);
+        mcpBridge.debounceTimer = window.setTimeout(() => {
+          mcpBridge.debounceTimer = 0;
+          flushMcpBridgeSync();
+        }, Math.max(20, delayMs));
+      }
+
+      async function executeMcpSerialCommands(commands) {
+        if (!Array.isArray(commands) || !commands.length) return;
+        for (const cmd of commands) {
+          if (!cmd || !cmd.id) continue;
+          if (!state.settings.mcpShare || !state.settings.mcpAllowTx) {
+            mcpBridge.completedCommands.push({ id: cmd.id, ok: false, error: '网页端已关闭「允许 MCP 发送」。' });
+            continue;
+          }
+          if (!state.serial.connected || !state.serial.writer) {
+            mcpBridge.completedCommands.push({ id: cmd.id, ok: false, error: '网页串口当前未连接设备。' });
+            continue;
+          }
+          const sendOpts = {
+            ...state.settings,
+            sendMode: cmd.mode === 'hex' ? 'hex' : 'ascii',
+            appendNewline: typeof cmd.appendNewline === 'boolean' ? cmd.appendNewline : state.settings.appendNewline,
+            newlineMode: ['r', 'n', 'rn'].includes(cmd.newlineMode) ? cmd.newlineMode : state.settings.newlineMode,
+          };
+          let sentBytes = 0;
+          try {
+            const built = buildPayloadFrame(String(cmd.data ?? ''), sendOpts);
+            sentBytes = built.bytes?.length || 0;
+            const ok = await sendPayload(String(cmd.data ?? ''), 'mcp', sendOpts, { mcpCommandId: cmd.id });
+            if (ok) {
+              addSystemLog(`[MCP] AI 已向串口发送 ${sentBytes} B（${sendOpts.sendMode.toUpperCase()}）`, 'meta');
+              mcpBridge.completedCommands.push({ id: cmd.id, ok: true, sentBytes });
+            } else {
+              mcpBridge.completedCommands.push({ id: cmd.id, ok: false, error: '串口写入未完成。' });
+            }
+          } catch (err) {
+            mcpBridge.completedCommands.push({ id: cmd.id, ok: false, error: err?.message || '串口发送格式错误。' });
+          }
+        }
+        scheduleMcpBridgeSync(40);
+      }
+
+      async function flushMcpBridgeSync() {
+        if (!mcpBridge.ready) return;
+        if (mcpBridge.inFlight) {
+          mcpBridge.queuedImmediate = true;
+          return;
+        }
+        mcpBridge.inFlight = true;
+        try {
+          if (state.settings.mcpShare === false) {
+            mcpBridge.completedCommands = [];
+            await fetch('/api/serial/bridge/sync', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId: mcpBridge.sessionId, enabled: false }),
+            }).catch(() => {});
+            return;
+          }
+          const { lines, partialRx } = collectUnsyncedMcpLines();
+          const completed = mcpBridge.completedCommands.splice(0, mcpBridge.completedCommands.length);
+          const clearLines = mcpBridge.pendingClear;
+          mcpBridge.pendingClear = false;
+          const payload = {
+            sessionId: mcpBridge.sessionId,
+            enabled: true,
+            label: 'standrobot串口网页端',
+            connected: Boolean(state.serial.connected),
+            allowTx: state.settings.mcpAllowTx !== false,
+            parserMode: state.parserMode,
+            deviceInfo: {
+              vid: state.serial.deviceInfo?.vid || '-',
+              pid: state.serial.deviceInfo?.pid || '-',
+              description: state.serial.deviceInfo?.description || '',
+            },
+            settings: {
+              baudRate: Number(state.settings.baudRate) || 115200,
+              dataBits: state.settings.dataBits,
+              stopBits: state.settings.stopBits,
+              parity: state.settings.parity,
+              flowControl: state.settings.flowControl,
+              rxDisplayMode: state.settings.rxDisplayMode,
+              textEncoding: state.settings.textEncoding,
+              sendMode: state.settings.sendMode,
+              newlineMode: state.settings.newlineMode,
+              appendNewline: state.settings.appendNewline,
+            },
+            stats: {
+              rxBytes: state.session.rxBytes || 0,
+              txBytes: state.session.txBytes || 0,
+            },
+            clearLines,
+            lines,
+            partialRx,
+            telemetry: buildMcpTelemetrySnapshot(),
+            completedCommands: completed,
+          };
+          const res = await fetch('/api/serial/bridge/sync', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (Array.isArray(data?.pendingCommands) && data.pendingCommands.length) {
+              setTimeout(() => executeMcpSerialCommands(data.pendingCommands), 0);
+            }
+          }
+        } catch {}
+        finally {
+          mcpBridge.inFlight = false;
+          if (mcpBridge.queuedImmediate) {
+            mcpBridge.queuedImmediate = false;
+            scheduleMcpBridgeSync(60);
+          }
+        }
+      }
+
+      function refreshMcpBridgeTimer() {
+        if (mcpBridge.heartbeatTimer) {
+          clearInterval(mcpBridge.heartbeatTimer);
+          mcpBridge.heartbeatTimer = 0;
+        }
+        if (!mcpBridge.ready || state.settings.mcpShare === false) return;
+        const intervalMs = state.serial.connected ? 1000 : 12000;
+        mcpBridge.lastConnState = Boolean(state.serial.connected);
+        mcpBridge.heartbeatTimer = window.setInterval(() => {
+          if (Boolean(state.serial.connected) !== mcpBridge.lastConnState) {
+            refreshMcpBridgeTimer();
+          }
+          if (!state.serial.connected && document.visibilityState === 'hidden') return;
+          flushMcpBridgeSync();
+        }, intervalMs);
+      }
+
+      function initMcpBridgeForAuthenticatedUser() {
+        if (mcpBridge.ready) return;
+        mcpBridge.ready = true;
+        refs.mcpBridgeShare?.addEventListener('change', () => {
+          state.settings.mcpShare = Boolean(refs.mcpBridgeShare.checked);
+          if (refs.mcpBridgeAllowTx) refs.mcpBridgeAllowTx.disabled = !state.settings.mcpShare;
+          scheduleLocalPrefsSave();
+          refreshMcpBridgeTimer();
+          flushMcpBridgeSync();
+        });
+        refs.mcpBridgeAllowTx?.addEventListener('change', () => {
+          state.settings.mcpAllowTx = Boolean(refs.mcpBridgeAllowTx.checked);
+          scheduleLocalPrefsSave();
+          flushMcpBridgeSync();
+        });
+        refreshMcpBridgeTimer();
+        flushMcpBridgeSync();
+      }
+
       window.addEventListener('beforeunload', () => {
+        if (mcpBridge.ready) {
+          try {
+            fetch('/api/serial/bridge/close', {
+              method: 'POST',
+              credentials: 'same-origin',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId: mcpBridge.sessionId }),
+            }).catch(() => {});
+          } catch {}
+        }
         persistLocalPrefsNow();
         stopAutoSendTimer();
         if (state.serial.connected) {
@@ -11021,8 +11322,10 @@
               const teamNotice = document.getElementById('serial-team-notice');
               if (teamNotice) teamNotice.hidden = false;
               if (refs.connectBtn) refs.connectBtn.disabled = true;
+              if (refs.mcpBridgeField) refs.mcpBridgeField.hidden = true;
               return;
             }
+            initMcpBridgeForAuthenticatedUser();
             tryInitialSerialConnectPrompt();
           })
           .catch(() => {

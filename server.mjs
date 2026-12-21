@@ -27,6 +27,8 @@ const {closeNotificationStreams,notifyRepoChange}=await import('./backend/notifi
 const {shutdownFeishuCli}=await import('./backend/feishu-cli.mjs');
 const {handleAppReleaseRequest}=await import('./backend/app-releases.mjs');
 const {handleProcurementMcp}=await import('./backend/procurement-mcp.mjs');
+const {handleAppSyncMcp}=await import('./backend/app-sync.mjs');
+const {handleUserMcp}=await import('./backend/user-mcp.mjs');
 const runtimeStartedAt = new Date().toISOString();
 const applicationVersion = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8')).version;
 async function runtimeFingerprint() {
@@ -39,7 +41,7 @@ async function runtimeFingerprint() {
   for (const name of ['server.mjs', 'package.json', ...modules.map(name => 'backend/' + name)]) {
     digest.update(name).update('\0').update(await readFile(new URL(name, import.meta.url)));
   }
-  for (const name of ['index.html', 'app.js', 'styles.css', ...uiFiles]) {
+  for (const name of ['index.html', 'app.js', 'styles.css', 'config/app-sync-backlog.json', ...uiFiles]) {
     const abs = fileURLToPath(new URL(name, import.meta.url));
     if (existsSync(abs)) {
       digest.update(name).update('\0').update(await readFile(abs));
@@ -250,7 +252,9 @@ async function handle(req,res) {
     const handled=await handleAppReleaseRequest(req,res,path,runtimeBuild);
     if(handled)return;
   }
+  if(path==='/mcp'||path==='/mcp/')return handleUserMcp(req,res,{api,changed,events});
   if(path==='/mcp/procurement')return handleProcurementMcp(req,res);
+  if(path==='/mcp/dev-sync')return handleAppSyncMcp(req,res);
   if(path.startsWith('/api/'))return api(req,res,path,url.searchParams,changed,events);
   if(path==='/auth/logout'&&req.method==='POST')return api(req,res,'/api/logout',url.searchParams,changed,events);
   if(path==='/auth/feishu'&&req.method==='GET')return beginFeishu(req,res,url.searchParams);

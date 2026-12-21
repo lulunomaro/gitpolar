@@ -478,3 +478,23 @@ dialog::backdrop { background: #1f23285c; }
 .batch-result-list li { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); overflow-wrap: anywhere; }
 .batch-result-list li.is-error { border-color: var(--danger); color: var(--danger); }
 .batch-result-code { display: block; white-space: pre; overflow: auto; max-height: 180px; }
+
+/* App Unsynced Features & Dev-Sync MCP Admin Panel */
+.appsync-filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.appsync-summary { margin: 4px 0 6px; color: var(--muted); font-size: 12.5px; line-height: 1.5; max-width: 72ch; }
+.appsync-checklist { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; line-height: 1.5; }
+.appsync-prompt-code { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; display: block; }
+.appsync-dialog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.appsync-textarea-sm { min-height: 68px; }
+.appsync-textarea-md { min-height: 82px; }
+.appsync-textarea-lg { min-height: 108px; }
+.mcp-self-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--subtle); }
+.mcp-self-banner p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.mcp-scope-group-title { margin: 10px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.mcp-preset-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.mcp-legacy-details > summary { list-style: none; cursor: pointer; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; font-size: 14px; }
+.mcp-legacy-details > summary::-webkit-details-marker { display: none; }
+.mcp-legacy-details[open] > summary { border-bottom: 1px solid var(--faint); }
+@media (max-width: 620px) {
+  .appsync-dialog-grid { grid-template-columns: 1fr; }
+}

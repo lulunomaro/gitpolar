@@ -48,5 +48,9 @@ Git 客户端使用飞书账号下的 gitpolar 访问令牌。Basic 认证用户
 | DELETE /api/admin/users/ID/credentials | 撤销该用户全部会话与令牌 |
 | GET /api/admin/locks | 全局 LFS 锁 |
 | DELETE /api/admin/locks/ID | 项管强制释放锁并发送仓库更新事件 |
+| GET /api/admin/app-sync | 查看网页端已上线但尚未同步至 App 的功能清单与 `/mcp/dev-sync` 令牌/审计（严格仅限管理员） |
+| POST /api/admin/app-sync/features | 登记网页端未同步至 App 的功能契约 |
+| PATCH /api/admin/app-sync/features/ID | 更新 App 待同步状态、认领人或 API 契约 |
+| POST /api/admin/app-sync/tokens | 为团队开发者的 AI 签发专用 `gpd_mcp_` 远程协同令牌 |
 
-所有管理 API 在未登录时返回 401，非项管返回 403；Cookie 写操作校验 APP_ORIGIN。新成员通过飞书登录加入，采购团队与职责在 /procurement/#permissions 管理。
+所有管理 API 在未登录时返回 401，非项管返回 403；Cookie 写操作校验 APP_ORIGIN。新成员通过飞书登录加入，采购团队与职责在 /procurement/#permissions 管理。跨开发者 AI 协同约定见仓库根目录 `AGENTS.md` 与 `config/app-sync-backlog.json`。

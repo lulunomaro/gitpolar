@@ -1,0 +1,14 @@
+---
+description: Gitpolar 跨开发者 Web/App 待同步功能自动感知、认领实现与契约登记规则
+globs:
+alwaysApply: true
+---
+
+# Gitpolar Web/App 跨开发者 AI 同步规则
+
+1. 详细规范见仓库根目录 `AGENTS.md`，待同步功能结构化契约清单位于 `config/app-sync-backlog.json`，线上实时协同 MCP 端点为 `/mcp/dev-sync`（管理后台 `/admin/#app-sync` 仅对管理员展示）。
+2. 当处理 `apps/` 客户端开发、移动端适配或用户询问/要求同步 App 功能时：
+   - 必须**主动**先调用 `gitpolar-dev-sync` MCP 的 `dev_sync_list_features`（若未配置该 MCP 则直接读取 `config/app-sync-backlog.json`），查找 `status` 为 `pending_app` 或 `in_progress` 的条目；
+   - 开写前通过 `dev_sync_claim_feature` 认领防撞车，严格对照 `apiContract`、`webFiles` 与 `appSyncChecklist` 主动实现 App 同步并移除临时 `GitpolarAndroid` UA 屏蔽，完成后更新为 `synced`。
+3. 当升级网页端功能且要求「App 先不同步」时：
+   - 必须在同一提交内将接口契约与 App 待办步骤登记到 `config/app-sync-backlog.json`（若已配置 MCP 则同步调用 `dev_sync_register_feature`），严禁只记录在开发者本机私有 `.md` 中。

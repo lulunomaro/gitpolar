@@ -68,7 +68,7 @@ async function upload(req, res, userId, directory, path) {
 export async function workbenchApi(req, res, pathname, params) {
   if (!personalWorkspacesEnabled) fail(404, '个人工作区未启用。');
   const auth = authenticate(req, {includePersonal: true});
-  if (!auth || auth.token) fail(401, '请先登录自己的飞书账号。');
+  if (!auth || (auth.token && !auth.mcp)) fail(401, '请先登录自己的飞书账号。');
   if (req.method !== 'GET') requireOrigin(req);
   const {id: userId} = auth.user;
   if (req.headers['x-gitpolar-workspace'] && req.headers['x-gitpolar-workspace'] !== String(userId)) fail(409, '登录账号已切换，请重新打开工作台。');

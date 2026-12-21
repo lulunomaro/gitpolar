@@ -3292,3 +3292,133 @@ body[data-ui-page='exams'].exam-focus-mode .gp-preset-switch {
   font-weight: 600;
   color: var(--text);
 }
+
+.gh-mcp-guide-card {
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.gh-mcp-guide-body {
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+}
+.gh-mcp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gh-mcp-tab {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #d1d9e0);
+  background: var(--panel, #ffffff);
+  color: var(--muted, #59636e);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gh-mcp-tab.is-active {
+  border-color: var(--link, #0969da);
+  background: color-mix(in srgb, var(--link, #0969da) 10%, transparent);
+  color: var(--link, #0969da);
+}
+.gh-mcp-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #d1d9e0);
+  background: var(--muted-bg, #f6f8fa);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+.gh-mcp-snippet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gh-mcp-form-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.gh-mcp-form-head h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gh-mcp-form-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) minmax(180px, 1fr);
+  gap: 12px;
+}
+.gh-mcp-scope-groups {
+  display: grid;
+  gap: 12px;
+}
+.gh-mcp-scope-group {
+  border: 1px solid var(--line, #d1d9e0);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.gh-mcp-scope-group > h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted, #59636e);
+}
+.gh-mcp-scope-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+.gh-mcp-scope-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-muted, #e5e9ed);
+  border-radius: 6px;
+  cursor: pointer;
+  background: var(--panel, transparent);
+}
+.gh-mcp-scope-item.is-high-risk {
+  border-color: color-mix(in srgb, #bf8700 45%, var(--line, #d1d9e0));
+  background: color-mix(in srgb, #bf8700 5%, transparent);
+}
+.gh-mcp-scope-item input[type='checkbox'] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.gh-mcp-scope-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.gh-mcp-scope-title code {
+  font-size: 11px;
+  color: var(--muted, #59636e);
+}
+.gh-mcp-scope-item p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted, #59636e);
+}
+@media (max-width: 720px) {
+  .gh-mcp-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .gh-mcp-scope-list {
+    grid-template-columns: 1fr;
+  }
+}

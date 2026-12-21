@@ -11,6 +11,8 @@ import { notificationsApi, createNotification, disconnectUserNotificationStreams
 import { autoRun } from './ci.mjs';
 import { interfaceApi } from './interface.mjs';
 import { workbenchApi } from './workbench.mjs';
+import { serialBridgeApi } from './serial-bridge.mjs';
+import { userMcpSelfApi } from './user-mcp.mjs';
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -64,6 +66,7 @@ function rejectAgencyOutsideProcurement(req, pathname) {
   if (preserveRequireAuth) return;
   const allowed = pathname === '/api/session' || pathname === '/api/logout' || pathname === '/api/health'
     || pathname === '/api/login/agency' || pathname === '/api/me/appearance' || pathname.startsWith('/api/me/appearance/')
+    || pathname === '/api/me/mcp-tokens' || pathname.startsWith('/api/me/mcp-tokens/')
     || pathname === '/api/procurement' || pathname.startsWith('/api/procurement/');
   if (!allowed) fail(403, '公司代理账号仅可访问采购工作区。');
 }
@@ -78,8 +81,10 @@ export async function api(req,res,pathname,params,changed,events) {
   if(pathname==='/api/notifications'||pathname.startsWith('/api/notifications/')) return notificationsApi(req,res,pathname,params);
   if(pathname==='/api/inbox' && req.method==='PUT') { const user=account(req,res,true);return json(res,updateInbox(user,await body(req))); }
   if(pathname==='/api/inbox' || pathname==='/api/pulls') return globalCollab(req,res,pathname);
+  if(pathname==='/api/me/mcp-tokens' || pathname.startsWith('/api/me/mcp-tokens/')) return userMcpSelfApi(req,res,pathname);
   if(pathname.startsWith('/api/me/') || pathname.startsWith('/api/profiles/')) return interfaceApi(req,res,pathname,params);
   if(pathname === '/api/workbench' || pathname.startsWith('/api/workbench/')) return workbenchApi(req,res,pathname,params);
+  if(pathname === '/api/serial/bridge' || pathname.startsWith('/api/serial/bridge/')) return serialBridgeApi(req,res,pathname);
   if(pathname.startsWith('/api/feishu-cli/'))return feishuCliApi(req,res,pathname,params);
   if(pathname==='/api/warehouse' || pathname.startsWith('/api/warehouse/'))return receivingApi(req,res,pathname,params);
   if(pathname.startsWith('/api/procurement/feishu/'))return warehouseApi(req,res,pathname,params);

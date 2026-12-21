@@ -298,6 +298,25 @@
                 </div>
               </div>
             </div>
+            <div id="mcp-bridge-field" class="field span-4 signal-config-field">
+              <label>AI / MCP 串口桥接（仅限本人令牌）</label>
+              <div class="signal-config-grid">
+                <div class="signal-config-row signal-output-row primary">
+                  <label id="mcp-bridge-share-chip" class="toggle-row signal-chip" for="mcp-bridge-share" title="开启后，你本人在「设置 → AI / MCP 接入」生成的个人令牌可实时读取当前页面的串口接收日志与 StandardRobot++ 姿态/调试数据">
+                    <div>
+                      <div class="mini-label">共享给本人 MCP</div>
+                    </div>
+                    <input id="mcp-bridge-share" type="checkbox" checked>
+                  </label>
+                  <label id="mcp-bridge-tx-chip" class="toggle-row signal-chip" for="mcp-bridge-allow-tx" title="允许拥有「串口发送」权限的本人 MCP 令牌向当前已连接串口发送指令；测试真机电机时可随时关闭">
+                    <div>
+                      <div class="mini-label">允许 MCP 发送</div>
+                    </div>
+                    <input id="mcp-bridge-allow-tx" type="checkbox" checked>
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="advanced-panel" class="advanced-grid">

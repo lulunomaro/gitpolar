@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "description": "Gitpolar 网页端已上线但尚未同步至 App 端的功能契约清单（供跨开发者 AI 自动感知实现与 /admin/ 管理员后台展示）",
+  "features": [
+    {
+      "id": "exam-entry-window",
+      "module": "exams",
+      "moduleLabel": "在线考试",
+      "title": "发布考试准入时间段与硬截止强制收卷",
+      "status": "pending_app",
+      "priority": "high",
+      "summary": "网页端支持在发布与管理在线考试时选择具体日期+时间段（或勾选「不限准入时间」），限制考生点击「开始考试」的入场时间，并将窗口结束时刻作为整场考试（含笔试与实机阶段）的硬截止强制自动交卷时间。当前已按 GitpolarAndroid UA 在前端隐藏 App 内准入时间发布配置、禁用 App 端进入带准入窗口的考试，并在后端拦截 GitpolarAndroid UA 开考请求，暂未打包新 APK。",
+      "webVersionNote": "Web 已上线（exams 表新增 entry_start_at / entry_end_at 及自动收卷巡检）",
+      "targetAppVersion": "1.0.8",
+      "apiContract": "1. GET /api/exams 与 GET /api/exams/:examId 新增 serverNow 及考试字段 hasEntryWindow (boolean)、entryStartAt (ISO|null)、entryEndAt (ISO|null)、entryState ('unlimited'|'upcoming'|'open'|'closed')，myAttempt 与详情/心跳接口返回封顶后的 writtenDeadlineAt / practicalDeadlineAt 及 hardDeadlineAt；\n2. POST /api/exams/papers/:paperId/publish、POST /api/exams、PATCH /api/exams/:examId 接收 { unlimitedEntryTime: boolean, entryStartAt: ISO|null, entryEndAt: ISO|null }；\n3. POST /api/exams/:examId/start 在准入窗口外返回 403，且在到达 entryEndAt 时自动将未交卷的 written / practical 答卷硬截止强制交卷（status='submitted', event_type='auto_submitted_hard_deadline'）。",
+      "webFiles": [
+        "backend/exams.mjs",
+        "exams/app.js",
+        "exams/styles.css"
+      ],
+      "appSyncChecklist": [
+        "适配移动端与 App WebView 内准入日期时间段选择器（datetime-local）布局、软键盘与底部液态玻璃 Dock 栏避让",
+        "核验 App WebView 在带硬截止时间的笔试/实机阶段前后台切换、倒计时封顶与到点强制收卷体验",
+        "移除 exams/app.js（IS_GITPOLAR_ANDROID_APP）与 backend/exams.mjs（isGitpolarAndroidRequest）中针对 GitpolarAndroid UA 的临时准入屏蔽限制",
+        "升级 apps/android 版本号并发布新签名 APK（更新 apps/android/releases/latest.json），随后通过 /mcp/dev-sync 或本文件将状态更新为 synced"
+      ],
+      "addedBy": "cambridge-linker",
+      "createdAt": "2026-12-21T11:45:00.000Z",
+      "updatedAt": "2026-12-21T13:38:00.000Z"
+    },
+    {
+      "id": "workspace-mcp-serial-bridge",
+      "module": "mcp-serial",
+      "moduleLabel": "AI / MCP 与串口",
+      "title": "个人工作区 AI / MCP 接入与 standrobot串口 移动端 USB-OTG 桥接",
+      "status": "pending_app",
+      "priority": "medium",
+      "summary": "网页端已上线全员个人工作区 AI / MCP 接入（/#/settings/mcp 自助签发 gpu_mcp_ 令牌访问 POST /mcp，管理后台统一整合为 /admin/#mcp-tokens）以及 standrobot串口（/serial/）与个人 MCP 的实时双向串口桥接（/api/serial/bridge/*）。Android 客户端当前尚未同步原生适配：1) 原生控制中心（ControlCenterSheet.kt）设置入口副标题与快捷导航尚未体现 AI / MCP 接入；2) Android WebView 不支持桌面端 Web Serial API（navigator.serial），手机端尚未通过 Android 原生 UsbManager（USB-OTG 串口驱动）对接 /api/serial/bridge/sync 实现手机直连下位机供 AI 远程读写串口与姿态遥测。",
+      "webVersionNote": "Web 已上线（/mcp 全功能个人端点 + /api/me/mcp-tokens + /api/serial/bridge/* 实时桥接）",
+      "targetAppVersion": "1.0.8",
+      "apiContract": "1. 个人 MCP 自助接口：GET /api/me/mcp-tokens 返回 { endpointPath:'/mcp', endpointUrl, scopes, tokens, recentAudit }；POST /api/me/mcp-tokens { name, scopes, expiresInDays } 签发 gpu_mcp_ 令牌；PATCH/DELETE /api/me/mcp-tokens/:id 启停/改权/撤销；\n2. 串口实时桥接接口：POST /api/serial/bridge/sync 接收 { sessionId, label, connected, allowTx, parserMode, deviceInfo, settings, stats, clearHistory, lines:[{ id, dir, ts, text, hex }], partialRx, telemetry, completedCommandIds } 并返回 { ok:true, session, pendingCommands:[{ id, mode:'ascii'|'hex', payload, newlineMode, appendNewline }] }；POST /api/serial/bridge/disconnect { sessionId } 主动下线会话。",
+      "webFiles": [
+        "backend/user-mcp.mjs",
+        "backend/serial-bridge.mjs",
+        "ui/github-app.js",
+        "serial/app.js",
+        "serial/index.html"
+      ],
+      "appSyncChecklist": [
+        "核验 Android WebView 内「设置 → AI / MCP 接入」（/#/settings/mcp）令牌复制剪贴板回调、窄屏权限分组网格与底部透明液态玻璃 Dock 栏间距",
+        "更新 apps/android ControlCenterSheet.kt 设置磁贴副标题或快捷入口以涵盖 AI / MCP 接入引导",
+        "在 Android 客户端评估或接入原生 USB-OTG 串口（UsbManager CDC-ACM / CP210x / CH340）向 WebView /serial/ 或 /api/serial/bridge/sync 推送实时串口帧与消费 pendingCommands（若手机端暂不支持 USB-OTG 串口则在 App 内给出清晰桌面端引导提示）",
+        "完成适配与发版后将本条目状态更新为 synced"
+      ],
+      "addedBy": "cambridge-linker",
+      "createdAt": "2026-12-21T13:38:00.000Z",
+      "updatedAt": "2026-12-21T13:38:00.000Z"
+    }
+  ]
+}

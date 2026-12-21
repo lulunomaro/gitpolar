@@ -25,6 +25,18 @@ import {
   MCP_ENDPOINT_PATH, MCP_SCOPES, createProcurementMcpToken, deleteProcurementMcpToken,
   listEligibleMcpUsers, listProcurementMcpAudit, listProcurementMcpTokens, updateProcurementMcpToken,
 } from './procurement-mcp.mjs';
+import {
+  USER_MCP_ENDPOINT_PATH, USER_MCP_SCOPES,
+  adminCreateUserMcpToken, adminDeleteUserMcpToken, adminUpdateUserMcpToken,
+  listAllUserMcpAuditAdmin, listAllUserMcpTokensAdmin, listEligibleUserMcpAccountsAdmin,
+} from './user-mcp.mjs';
+import {
+  APP_SYNC_MCP_ENDPOINT_PATH, APP_SYNC_MCP_SCOPES,
+  createAppSyncMcpToken, deleteAppSyncFeature, deleteAppSyncMcpToken,
+  ensureRepoAppSyncLoaded, getAppSyncOverviewCounts, listAppSyncFeatures,
+  listAppSyncMcpAudit, listAppSyncMcpTokens, listEligibleAppSyncMcpUsers,
+  registerAppSyncFeature, updateAppSyncFeature, updateAppSyncMcpToken,
+} from './app-sync.mjs';
 import { procurementService } from './procurement.mjs';
 
 const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
@@ -331,6 +343,7 @@ function revokeCredentials(id) {
   try {
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
   disconnectUserNotificationStreams(id);
@@ -353,6 +366,8 @@ function userCounts() {
   return counts;
 }
 async function overview(refresh) {
+  if (refresh) ensureRepoAppSyncLoaded(true);
+  const appSyncSummary = getAppSyncOverviewCounts();
   const [{storage}, [gitVersion, gitLfsVersion],cliStatus] = await Promise.all([storageSnapshot(refresh), versions,feishuCliStatus()]);
   const counts = {
     ...userCounts(),
@@ -361,14 +376,19 @@ async function overview(refresh) {
     errorRepositories:count("SELECT count(*) AS n FROM repos WHERE status='error'"),
     locks:count('SELECT count(*) AS n FROM locks'),
     tokens:count('SELECT count(*) AS n FROM tokens'),
-    activeSessions:count('SELECT count(*) AS n FROM sessions WHERE expires>?', Date.now())
+    activeSessions:count('SELECT count(*) AS n FROM sessions WHERE expires>?', Date.now()),
+    unsyncedAppFeatures: appSyncSummary.unsyncedCount,
+    pendingAppFeatures: appSyncSummary.pendingCount,
+    inProgressAppFeatures: appSyncSummary.inProgressCount,
+    syncedAppFeatures: appSyncSummary.syncedCount,
   };
   const diagnostics = [
     {id:'git', status:gitVersion ? 'ok' : 'warning', title:'Git Smart HTTP', detail:gitVersion || 'Git 不可用。'},
     {id:'lfs', status:gitLfsVersion ? 'ok' : 'warning', title:'Git LFS', detail:gitLfsVersion || '请在 NAS 容器中安装 Git LFS。'},
     {id:'oauth', status:cliStatus.configured||feishuLoginConfigured ? 'ok' : 'warning', title:'飞书登录', detail:feishuLoginConfigured ? '已配置飞书网页登录。' : cliStatus.configured ? '飞书 CLI 扫码登录已就绪。' : '请在 NAS 上配置飞书网页登录凭据。'},
     {id:'repositories', status:counts.errorRepositories ? 'warning' : 'ok', title:'仓库创建', detail:counts.errorRepositories ? counts.errorRepositories + ' 条仓库创建记录需要检查。' : '没有创建失败的仓库记录。'},
-    {id:'storage', status:storage.warnings.length ? 'warning' : 'ok', title:'存储扫描', detail:storage.warnings.length ? '存储用量统计不完整，详情见存储警告。' : '已统计 Git、LFS 和 SQLite 的存储用量。'}
+    {id:'storage', status:storage.warnings.length ? 'warning' : 'ok', title:'存储扫描', detail:storage.warnings.length ? '存储用量统计不完整，详情见存储警告。' : '已统计 Git、LFS 和 SQLite 的存储用量。'},
+    {id:'app-sync', status:appSyncSummary.unsyncedCount > 0 ? 'warning' : 'ok', title:'App 待同步功能', detail:appSyncSummary.unsyncedCount > 0 ? `当前有 ${appSyncSummary.unsyncedCount} 项网页端功能尚未同步至 App${appSyncSummary.currentAndroidVersion ? '（当前线上 APK：v' + appSyncSummary.currentAndroidVersion + '）' : ''}。` : '所有网页端功能均已同步至 App。'},
   ];
   return {
     service:{name:'gitpolar',version,nodeVersion:process.version,platform:process.platform,uptimeSeconds:Math.floor(process.uptime())},
@@ -472,6 +492,59 @@ export async function adminApi(req,res,pathname,params,changed) {
       return json(res, {account:await updateAgencyAccount(id, value)});
     }
   }
+  if (pathname === '/api/admin/mcp-tokens' && req.method === 'GET') {
+    const mcpActor = requireAuth(req, res, false, true);
+    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理全站 MCP 令牌。');
+    const baseOrigin = requestOrigin();
+    return json(res, {
+      workspaceMcp: {
+        endpointPath: USER_MCP_ENDPOINT_PATH,
+        endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, baseOrigin).href,
+        scopes: USER_MCP_SCOPES,
+        users: listEligibleUserMcpAccountsAdmin(),
+        tokens: listAllUserMcpTokensAdmin(),
+        recentAudit: listAllUserMcpAuditAdmin(50),
+      },
+      procurementMcp: {
+        endpointPath: MCP_ENDPOINT_PATH,
+        endpointUrl: new URL(MCP_ENDPOINT_PATH, baseOrigin).href,
+        scopes: MCP_SCOPES,
+        teams: procurementService.teams(),
+        users: listEligibleMcpUsers(),
+        tokens: listProcurementMcpTokens(),
+        recentAudit: listProcurementMcpAudit(30),
+      },
+    });
+  }
+  if (pathname === '/api/admin/user-mcp-tokens' || /^\/api\/admin\/user-mcp-tokens\/[a-f0-9]{12,64}$/.test(pathname)) {
+    const mcpActor = requireAuth(req, res, !['GET', 'HEAD'].includes(req.method), true);
+    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理全站全功能 MCP 令牌。');
+    if (pathname === '/api/admin/user-mcp-tokens' && req.method === 'GET') {
+      return json(res, {
+        endpointPath: USER_MCP_ENDPOINT_PATH,
+        endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href,
+        scopes: USER_MCP_SCOPES,
+        users: listEligibleUserMcpAccountsAdmin(),
+        tokens: listAllUserMcpTokensAdmin(),
+        recentAudit: listAllUserMcpAuditAdmin(50),
+      });
+    }
+    if (pathname === '/api/admin/user-mcp-tokens' && req.method === 'POST') {
+      const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
+      const created = adminCreateUserMcpToken(value);
+      const mcpUrl = new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href;
+      return json(res, { ...created, mcpUrl }, 201);
+    }
+    const id = pathname.slice('/api/admin/user-mcp-tokens/'.length);
+    if (req.method === 'PATCH') {
+      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
+      return json(res, { tokenRecord: adminUpdateUserMcpToken(id, value) });
+    }
+    if (req.method === 'DELETE') {
+      return json(res, adminDeleteUserMcpToken(id));
+    }
+    fail(405, '不支持此请求方法。');
+  }
   if (pathname === '/api/admin/procurement-mcp-tokens' || /^\/api\/admin\/procurement-mcp-tokens\/[a-f0-9]{12,64}$/.test(pathname)) {
     const mcpActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
     if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理采购 MCP 令牌。');
@@ -504,6 +577,75 @@ export async function adminApi(req,res,pathname,params,changed) {
   }
   const actor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
   const refresh = params.get('refresh') === '1';
+  if (
+    pathname === '/api/admin/app-sync'
+    || pathname === '/api/admin/app-sync/features'
+    || /^\/api\/admin\/app-sync\/features\/[a-z0-9][a-z0-9._-]{1,79}$/i.test(pathname)
+    || pathname === '/api/admin/app-sync/tokens'
+    || /^\/api\/admin\/app-sync\/tokens\/[a-f0-9]{12,64}$/.test(pathname)
+  ) {
+    if (pathname === '/api/admin/app-sync' && req.method === 'GET') {
+      if (refresh) ensureRepoAppSyncLoaded(true);
+      return json(res, {
+        summary: getAppSyncOverviewCounts(),
+        features: listAppSyncFeatures({ includeSynced: true }),
+        mcp: {
+          endpointPath: APP_SYNC_MCP_ENDPOINT_PATH,
+          endpointUrl: new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href,
+          scopes: APP_SYNC_MCP_SCOPES,
+          users: listEligibleAppSyncMcpUsers(),
+          tokens: listAppSyncMcpTokens(),
+          recentAudit: listAppSyncMcpAudit(40),
+        },
+      });
+    }
+    if (pathname === '/api/admin/app-sync/features' && req.method === 'POST') {
+      const value = await values(req, [
+        'id', 'module', 'moduleLabel', 'title', 'status', 'priority',
+        'summary', 'webVersionNote', 'targetAppVersion', 'apiContract',
+        'webFiles', 'appSyncChecklist', 'upsert',
+      ]);
+      return json(res, {
+        feature: registerAppSyncFeature(value, { actorName: getUserDisplayName(actor), source: 'admin' }),
+      }, 201);
+    }
+    const featureMatch = pathname.match(/^\/api\/admin\/app-sync\/features\/([a-z0-9][a-z0-9._-]{1,79})$/i);
+    if (featureMatch) {
+      if (req.method === 'PATCH') {
+        const value = await values(req, [
+          'module', 'moduleLabel', 'title', 'status', 'priority',
+          'summary', 'webVersionNote', 'targetAppVersion', 'syncedAppVersion',
+          'apiContract', 'webFiles', 'appSyncChecklist',
+          'claimedBy', 'syncedBy', 'syncNote',
+        ]);
+        return json(res, {
+          feature: updateAppSyncFeature(featureMatch[1], value, { actorName: getUserDisplayName(actor) }),
+        });
+      }
+      if (req.method === 'DELETE') {
+        return json(res, deleteAppSyncFeature(featureMatch[1]));
+      }
+      fail(405, '不支持此请求方法。');
+    }
+    if (pathname === '/api/admin/app-sync/tokens' && req.method === 'POST') {
+      const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
+      const created = createAppSyncMcpToken({ ...value, createdBy: actor.id });
+      const mcpUrl = new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href;
+      return json(res, { ...created, mcpUrl }, 201);
+    }
+    const tokenMatch = pathname.match(/^\/api\/admin\/app-sync\/tokens\/([a-f0-9]{12,64})$/);
+    if (tokenMatch) {
+      if (req.method === 'PATCH') {
+        const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
+        return json(res, { tokenRecord: updateAppSyncMcpToken(tokenMatch[1], value) });
+      }
+      if (req.method === 'DELETE') {
+        return json(res, deleteAppSyncMcpToken(tokenMatch[1]));
+      }
+      fail(405, '不支持此请求方法。');
+    }
+    fail(405, '不支持此请求方法。');
+  }
   if (pathname === '/api/admin/overview' && req.method === 'GET') return json(res, await overview(refresh));
   if (pathname === '/api/admin/repositories' && req.method === 'GET') return json(res, await repositories(refresh));
   if (pathname === '/api/admin/super-admins') {
@@ -591,6 +733,7 @@ export async function adminApi(req,res,pathname,params,changed) {
         db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(encoded,id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       disconnectUserNotificationStreams(id);

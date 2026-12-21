@@ -114,6 +114,8 @@ db.exec(`
     show_score_after_submit INTEGER NOT NULL DEFAULT 1 CHECK(show_score_after_submit IN (0,1)),
     show_answer_after_grade INTEGER NOT NULL DEFAULT 0 CHECK(show_answer_after_grade IN (0,1)),
     allowed_languages_json TEXT NOT NULL DEFAULT '["c","python"]',
+    entry_start_at TEXT,
+    entry_end_at TEXT,
     created_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -271,6 +273,8 @@ db.exec(`
     show_score_after_submit INTEGER NOT NULL DEFAULT 1 CHECK(show_score_after_submit IN (0,1)),
     show_answer_after_grade INTEGER NOT NULL DEFAULT 0 CHECK(show_answer_after_grade IN (0,1)),
     allowed_languages_json TEXT NOT NULL DEFAULT '["c","python"]',
+    entry_start_at TEXT,
+    entry_end_at TEXT,
     created_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -310,6 +314,8 @@ db.exec(`
 `);
 
 ensureColumn('exams', 'paper_id', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('exams', 'entry_start_at', 'TEXT');
+ensureColumn('exams', 'entry_end_at', 'TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS exams_paper ON exams(paper_id)');
 ensureColumn('exam_attempts', 'review_status', "TEXT NOT NULL DEFAULT 'none' CHECK(review_status IN ('none','pending_approval','approved','rejected'))");
 ensureColumn('exam_attempts', 'review_approved_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
@@ -354,6 +360,75 @@ function roundScore(value) {
 function addMinutesIso(baseIso, minutes) {
   const baseMs = Date.parse(baseIso) || Date.now();
   return new Date(baseMs + Math.max(1, Number(minutes) || 1) * 60_000).toISOString();
+}
+
+function isGitpolarAndroidRequest(req) {
+  const ua = String(req?.headers?.['user-agent'] || '');
+  return /GitpolarAndroid\//i.test(ua);
+}
+
+function capDeadlineIso(stageDeadlineIso, hardDeadlineIso) {
+  if (!stageDeadlineIso) return hardDeadlineIso || null;
+  if (!hardDeadlineIso) return stageDeadlineIso;
+  const stageMs = Date.parse(stageDeadlineIso);
+  const hardMs = Date.parse(hardDeadlineIso);
+  if (!Number.isFinite(stageMs)) return hardDeadlineIso;
+  if (!Number.isFinite(hardMs)) return stageDeadlineIso;
+  return hardMs < stageMs ? new Date(hardMs).toISOString() : stageDeadlineIso;
+}
+
+function computeExamEntryState(examRow, nowMs = Date.now()) {
+  const startIso = examRow?.entry_start_at || null;
+  const endIso = examRow?.entry_end_at || null;
+  if (!startIso || !endIso) return 'unlimited';
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 'unlimited';
+  if (nowMs < startMs) return 'upcoming';
+  if (nowMs >= endMs) return 'closed';
+  return 'open';
+}
+
+function normalizeExamEntryWindow(input = {}, existing = null) {
+  if (
+    input.unlimitedEntryTime === true
+    || (input.entryStartAt === null && input.entryEndAt === null)
+    || (input.entryStartAt === '' && input.entryEndAt === '')
+  ) {
+    return { entryStartAt: null, entryEndAt: null };
+  }
+  const hasStartKey = input.entryStartAt !== undefined;
+  const hasEndKey = input.entryEndAt !== undefined;
+  if (hasStartKey || hasEndKey || input.unlimitedEntryTime === false) {
+    const rawStart = hasStartKey ? input.entryStartAt : existing?.entry_start_at;
+    const rawEnd = hasEndKey ? input.entryEndAt : existing?.entry_end_at;
+    if (!rawStart || !rawEnd) {
+      fail(400, '请同时选择准入开始时间与准入结束时间，或勾选「不限准入时间」。');
+    }
+    const startMs = Date.parse(String(rawStart).trim());
+    const endMs = Date.parse(String(rawEnd).trim());
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+      fail(400, '准入时间格式无效，请重新选择具体日期与时间。');
+    }
+    if (endMs <= startMs) {
+      fail(400, '准入结束时间必须晚于准入开始时间。');
+    }
+    if (endMs - startMs < 60_000) {
+      fail(400, '准入时间段至少需要 1 分钟。');
+    }
+    if (endMs - startMs > 366 * 24 * 60 * 60_000) {
+      fail(400, '准入时间段跨度不能超过 366 天。');
+    }
+    return {
+      entryStartAt: new Date(startMs).toISOString(),
+      entryEndAt: new Date(endMs).toISOString(),
+    };
+  }
+  const existingStart = existing?.entry_start_at || null;
+  const existingEnd = existing?.entry_end_at || null;
+  return (existingStart && existingEnd)
+    ? { entryStartAt: existingStart, entryEndAt: existingEnd }
+    : { entryStartAt: null, entryEndAt: null };
 }
 
 function displayNameOf(userId) {
@@ -1171,6 +1246,9 @@ function assertAttemptWritableInsideTx(attemptId, examRow, requiredSection) {
     fail(409, '该场考卷已被重置或已失效，请刷新页面重新进入。');
   }
   const nowMs = Date.now();
+  if (examRow?.entry_end_at && nowMs >= Date.parse(examRow.entry_end_at)) {
+    fail(409, '本场考试准入截止时间已到，系统已自动强制收卷。');
+  }
   if (cur.status === 'written' && cur.written_deadline_at && nowMs > Date.parse(cur.written_deadline_at)) {
     fail(409, '笔试时间已截止，请刷新页面查看最新状态。');
   }
@@ -1371,6 +1449,35 @@ async function autoJudgeFrozenCodeQuestions(attemptId, examId, sectionFilter) {
 function reconcileAttemptDeadlines(attempt, exam) {
   if (!attempt || !exam || !attempt.is_active) return attempt;
   const nowMs = Date.now();
+  const hardEndMs = exam.entry_end_at ? Date.parse(exam.entry_end_at) : NaN;
+  if (
+    ['written', 'practical'].includes(attempt.status)
+    && Number.isFinite(hardEndMs)
+    && nowMs >= hardEndMs
+  ) {
+    return runTx(() => {
+      const fresh = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attempt.id);
+      if (!fresh || !fresh.is_active || !['written', 'practical'].includes(fresh.status)) return fresh;
+      const at = now();
+      const hardEndIso = new Date(hardEndMs).toISOString();
+      const prevPhase = fresh.status;
+      db.prepare('UPDATE exam_answers SET frozen=1 WHERE attempt_id=?').run(fresh.id);
+      db.prepare(`
+        UPDATE exam_attempts
+        SET status='submitted',
+            review_status='pending_approval',
+            written_frozen=1,
+            written_submitted_at=COALESCE(written_submitted_at, ?),
+            submitted_at=?,
+            updated_at=?
+        WHERE id=?
+      `).run(hardEndIso, hardEndIso, at, fresh.id);
+      logExamEvent(fresh.id, exam.id, fresh.user_id, prevPhase, 'auto_submitted_hard_deadline', '到达考试准入窗口结束时刻，系统已强制自动交卷');
+      recalculateAttemptScoresInsideTx(fresh.id, exam.id, { markAutoOnlyGraded: true });
+      notifyExamPendingApprovalInsideTx(exam, fresh.id, fresh.user_id, '到达准入截止时刻强制自动交卷', at);
+      return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(fresh.id);
+    });
+  }
   if (attempt.status === 'written' && attempt.written_deadline_at && nowMs > Date.parse(attempt.written_deadline_at)) {
     return runTx(() => {
       const fresh = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attempt.id);
@@ -1380,7 +1487,7 @@ function reconcileAttemptDeadlines(attempt, exam) {
       if (exam.has_practical) {
         // Extend practical deadline deterministically from written_deadline_at so refresh timing never shifts deadlines.
         const practicalStart = fresh.written_deadline_at;
-        const practicalDeadline = addMinutesIso(practicalStart, exam.practical_duration_min);
+        const practicalDeadline = capDeadlineIso(addMinutesIso(practicalStart, exam.practical_duration_min), exam.entry_end_at);
         if (nowMs > Date.parse(practicalDeadline)) {
           db.prepare('UPDATE exam_answers SET frozen=1 WHERE attempt_id=?').run(fresh.id);
           db.prepare(`
@@ -1442,12 +1549,14 @@ function sweepExpiredActiveAttempts() {
     const rows = db.prepare(`
       SELECT a.*
       FROM exam_attempts a
+      JOIN exams e ON e.id = a.exam_id
       WHERE a.is_active = 1 AND (
-        (a.status = 'written' AND a.written_deadline_at IS NOT NULL AND a.written_deadline_at < ?)
+        (a.status IN ('written', 'practical') AND e.entry_end_at IS NOT NULL AND e.entry_end_at <= ?)
+        OR (a.status = 'written' AND a.written_deadline_at IS NOT NULL AND a.written_deadline_at < ?)
         OR (a.status = 'practical' AND a.practical_deadline_at IS NOT NULL AND a.practical_deadline_at < ?)
       )
       LIMIT 50
-    `).all(nowIso, nowIso);
+    `).all(nowIso, nowIso, nowIso);
     if (!rows.length) return;
     const examCache = new Map();
     for (const a of rows) {
@@ -2072,6 +2181,10 @@ function hydrateExamSummary(examRow, user, attemptRow = null) {
     showScoreAfterSubmit: false,
     showAnswerAfterGrade: Boolean(examRow.show_answer_after_grade),
     allowedLanguages: parseJson(examRow.allowed_languages_json, ['c', 'python']),
+    hasEntryWindow: Boolean(examRow.entry_start_at && examRow.entry_end_at),
+    entryStartAt: examRow.entry_start_at || null,
+    entryEndAt: examRow.entry_end_at || null,
+    entryState: computeExamEntryState(examRow),
     writtenCount: Number(writtenStat.count || 0),
     writtenPoints: roundScore(writtenStat.points),
     practicalCount: Number(practicalStat.count || 0),
@@ -2103,10 +2216,11 @@ function hydrateExamSummary(examRow, user, attemptRow = null) {
       reviewStatus: activeAttempt.review_status || 'none',
       writtenFrozen: Boolean(activeAttempt.written_frozen),
       startedAt: activeAttempt.started_at,
-      writtenDeadlineAt: activeAttempt.written_deadline_at,
+      writtenDeadlineAt: activeAttempt.written_deadline_at ? capDeadlineIso(activeAttempt.written_deadline_at, examRow.entry_end_at) : null,
       writtenSubmittedAt: activeAttempt.written_submitted_at,
       practicalStartedAt: activeAttempt.practical_started_at,
-      practicalDeadlineAt: activeAttempt.practical_deadline_at,
+      practicalDeadlineAt: activeAttempt.practical_deadline_at ? capDeadlineIso(activeAttempt.practical_deadline_at, examRow.entry_end_at) : null,
+      hardDeadlineAt: examRow.entry_end_at || null,
       submittedAt: activeAttempt.submitted_at,
       violationCount: activeAttempt.violation_count,
       terminatedReason: activeAttempt.terminated_reason,
@@ -2208,11 +2322,12 @@ function hydrateAttemptPayload(attemptRow, examRow, viewer, { managerMode = fals
       reviewApprovedAt: attempt.review_approved_at || null,
       reviewNote: managerMode ? (attempt.review_note || '') : '',
       startedAt: attempt.started_at,
-      writtenDeadlineAt: attempt.written_deadline_at,
+      writtenDeadlineAt: attempt.written_deadline_at ? capDeadlineIso(attempt.written_deadline_at, examRow.entry_end_at) : null,
       writtenSubmittedAt: attempt.written_submitted_at,
       writtenFrozen: Boolean(attempt.written_frozen),
       practicalStartedAt: attempt.practical_started_at,
-      practicalDeadlineAt: attempt.practical_deadline_at,
+      practicalDeadlineAt: attempt.practical_deadline_at ? capDeadlineIso(attempt.practical_deadline_at, examRow.entry_end_at) : null,
+      hardDeadlineAt: examRow.entry_end_at || null,
       submittedAt: attempt.submitted_at,
       terminatedReason: attempt.terminated_reason,
       violationCount: attempt.violation_count,
@@ -2286,6 +2401,7 @@ function validateExamMetaInput(input, user, existing = null) {
     : parseJson(existing?.allowed_languages_json, ['c', 'python']);
   const allowedLanguages = [...new Set(rawLangs.map(normalizeLanguage).filter(Boolean))];
   if (!allowedLanguages.length) allowedLanguages.push('c', 'python');
+  const { entryStartAt, entryEndAt } = normalizeExamEntryWindow(input, existing);
 
   return {
     title,
@@ -2302,6 +2418,8 @@ function validateExamMetaInput(input, user, existing = null) {
     showScoreAfterSubmit: Number(showScoreAfterSubmit),
     showAnswerAfterGrade: Number(showAnswerAfterGrade),
     allowedLanguagesJson: JSON.stringify(allowedLanguages),
+    entryStartAt,
+    entryEndAt,
   };
 }
 
@@ -2337,13 +2455,13 @@ function createExamWithOptionalQuestions(user, input) {
         id, title, description, team_id, track, scope, status,
         written_duration_min, has_practical, practical_duration_min,
         max_violations, grace_ms, show_score_after_submit, show_answer_after_grade,
-        allowed_languages_json, created_by, created_at, updated_at
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        allowed_languages_json, entry_start_at, entry_end_at, created_by, created_at, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(
       examId, meta.title, meta.description, meta.teamId, meta.track, meta.scope, meta.status,
       meta.writtenDurationMin, meta.hasPractical, meta.practicalDurationMin,
       meta.maxViolations, meta.graceMs, meta.showScoreAfterSubmit, meta.showAnswerAfterGrade,
-      meta.allowedLanguagesJson, user.id, at, at,
+      meta.allowedLanguagesJson, meta.entryStartAt, meta.entryEndAt, user.id, at, at,
     );
     const questions = Array.isArray(input.questions) ? input.questions : [];
     let writtenOrder = 1;
@@ -2373,6 +2491,8 @@ function hydratePaperSummary(paperRow, user) {
       id: ex.id,
       title: ex.title,
       status: ex.status,
+      entryStartAt: ex.entry_start_at || null,
+      entryEndAt: ex.entry_end_at || null,
       createdAt: ex.created_at,
     }));
 
@@ -2485,7 +2605,8 @@ function assertPaperManageableInsideTx(user, paperId) {
 
 async function publishExamFromPaper(user, paperRow, input = {}) {
   const savePaperFirst = Boolean(input.savePaperFirst);
-  // Pre-validate user input before copying attachment files on disk.
+  // Pre-validate user input (including admission window) before copying attachment files on disk.
+  normalizeExamEntryWindow(input, null);
   const prePaperMeta = savePaperFirst
     ? validateExamMetaInput({ ...(input.paperMeta || input), status: 'draft' }, user, paperRow)
     : null;
@@ -2554,7 +2675,11 @@ async function publishExamFromPaper(user, paperRow, input = {}) {
         ? String(input.examTitle || '').trim()
         : (input.title !== undefined && !savePaperFirst ? String(input.title || '').trim() : '');
       const examMeta = validateExamMetaInput({
-        ...(savePaperFirst ? {} : input),
+        ...(savePaperFirst ? {
+          unlimitedEntryTime: input.unlimitedEntryTime,
+          entryStartAt: input.entryStartAt,
+          entryEndAt: input.entryEndAt,
+        } : input),
         title: examTitleOverride || baseRow.title,
         status: 'published',
       }, user, baseRow);
@@ -2596,13 +2721,13 @@ async function publishExamFromPaper(user, paperRow, input = {}) {
           id, paper_id, title, description, team_id, track, scope, status,
           written_duration_min, has_practical, practical_duration_min,
           max_violations, grace_ms, show_score_after_submit, show_answer_after_grade,
-          allowed_languages_json, created_by, created_at, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          allowed_languages_json, entry_start_at, entry_end_at, created_by, created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       `).run(
         newExamId, latestPaper.id, examMeta.title, examMeta.description, examMeta.teamId, examMeta.track, examMeta.scope, 'published',
         examMeta.writtenDurationMin, examMeta.hasPractical, examMeta.practicalDurationMin,
         examMeta.maxViolations, examMeta.graceMs, examMeta.showScoreAfterSubmit, examMeta.showAnswerAfterGrade,
-        examMeta.allowedLanguagesJson, user.id, at, at,
+        examMeta.allowedLanguagesJson, examMeta.entryStartAt, examMeta.entryEndAt, user.id, at, at,
       );
 
       const qIdMap = new Map();
@@ -2957,6 +3082,7 @@ export async function examsApi(req, res, pathname, params) {
       const approvalPendingCount = canManageAny ? pendingApprovalTotal : 0;
       const gradingPendingCount = (canManageAny ? ungradedApprovedTotal : 0) + openGradingTasksCount;
       return json(res, {
+        serverNow: now(),
         exams: visible,
         myGradingTasks,
         teams: listCanonicalTeams(),
@@ -2986,6 +3112,9 @@ export async function examsApi(req, res, pathname, params) {
     if (method === 'POST') {
       if (!canCreateExam(user)) fail(403, '只有管理员或各组组长可以创建考试。');
       const input = await body(req, 4 * 1024 * 1024);
+      if (isGitpolarAndroidRequest(req) && (input?.entryStartAt || input?.entryEndAt || input?.unlimitedEntryTime === false)) {
+        fail(403, 'App 端暂未同步准入时间发布功能，请前往电脑网页端设置准入时间段。');
+      }
       const created = createExamWithOptionalQuestions(user, input);
       return json(res, { exam: hydrateExamSummary(created, user) }, 201);
     }
@@ -3151,6 +3280,9 @@ export async function examsApi(req, res, pathname, params) {
 
     if (sub === 'publish' && method === 'POST') {
       const input = await body(req);
+      if (isGitpolarAndroidRequest(req) && (input?.entryStartAt || input?.entryEndAt || input?.unlimitedEntryTime === false)) {
+        fail(403, 'App 端暂未同步准入时间发布功能，请前往电脑网页端设置准入时间段。');
+      }
       const published = await publishExamFromPaper(user, paperRow, input);
       return json(res, published, 201);
     }
@@ -3661,8 +3793,9 @@ export async function examsApi(req, res, pathname, params) {
         status: fresh.status,
         writtenFrozen: Boolean(fresh.written_frozen),
         serverNow: at,
-        writtenDeadlineAt: fresh.written_deadline_at,
-        practicalDeadlineAt: fresh.practical_deadline_at,
+        writtenDeadlineAt: fresh.written_deadline_at ? capDeadlineIso(fresh.written_deadline_at, examRow.entry_end_at) : null,
+        practicalDeadlineAt: fresh.practical_deadline_at ? capDeadlineIso(fresh.practical_deadline_at, examRow.entry_end_at) : null,
+        hardDeadlineAt: examRow.entry_end_at || null,
       });
     }
 
@@ -3870,7 +4003,7 @@ export async function examsApi(req, res, pathname, params) {
         logExamEvent(cur.id, examRow.id, user.id, 'written', 'written_frozen', '考生提交笔试部分，笔试答案已永久冻结');
 
         if (examRow.has_practical) {
-          const practicalDeadline = addMinutesIso(at, examRow.practical_duration_min);
+          const practicalDeadline = capDeadlineIso(addMinutesIso(at, examRow.practical_duration_min), examRow.entry_end_at);
           db.prepare(`
             UPDATE exam_attempts
             SET status='practical',
@@ -4077,7 +4210,7 @@ export async function examsApi(req, res, pathname, params) {
       const myAttempt = db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1').get(examRow.id, user.id);
       const summary = hydrateExamSummary(examRow, user, myAttempt || null);
       if (!manage) {
-        return json(res, { exam: summary });
+        return json(res, { serverNow: now(), exam: summary });
       }
       const qRows = db.prepare('SELECT * FROM exam_questions WHERE exam_id=? ORDER BY section DESC, sort_order ASC, created_at ASC').all(examRow.id);
       const assetRows = db.prepare('SELECT * FROM exam_question_assets WHERE exam_id=? ORDER BY created_at ASC').all(examRow.id);
@@ -4087,6 +4220,7 @@ export async function examsApi(req, res, pathname, params) {
         assetsByQ.get(a.question_id).push(a);
       }
       return json(res, {
+        serverNow: now(),
         exam: summary,
         questions: qRows.map((q) => hydrateQuestion(q, { managerMode: true, assets: assetsByQ.get(q.id) || [] })),
       });
@@ -4095,22 +4229,52 @@ export async function examsApi(req, res, pathname, params) {
     if (!sub && method === 'PATCH') {
       if (!isManager) fail(403, '无权修改该考试设置。');
       const input = await body(req);
+      if (
+        isGitpolarAndroidRequest(req)
+        && (input?.entryStartAt !== undefined || input?.entryEndAt !== undefined || input?.unlimitedEntryTime !== undefined)
+      ) {
+        fail(403, 'App 端暂未同步准入时间配置，请前往电脑网页端操作。');
+      }
       const meta = validateExamMetaInput(input, user, examRow);
-      const at = now();
-      db.prepare(`
-        UPDATE exams SET
-          title=?, description=?, team_id=?, track=?, scope=?, status=?,
-          written_duration_min=?, has_practical=?, practical_duration_min=?,
-          max_violations=?, grace_ms=?, show_score_after_submit=?, show_answer_after_grade=?,
-          allowed_languages_json=?, updated_at=?
-        WHERE id=?
-      `).run(
-        meta.title, meta.description, meta.teamId, meta.track, meta.scope, meta.status,
-        meta.writtenDurationMin, meta.hasPractical, meta.practicalDurationMin,
-        meta.maxViolations, meta.graceMs, meta.showScoreAfterSubmit, meta.showAnswerAfterGrade,
-        meta.allowedLanguagesJson, at, examRow.id,
-      );
-      const updated = db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id);
+      const updated = runTx(() => {
+        const at = now();
+        db.prepare(`
+          UPDATE exams SET
+            title=?, description=?, team_id=?, track=?, scope=?, status=?,
+            written_duration_min=?, has_practical=?, practical_duration_min=?,
+            max_violations=?, grace_ms=?, show_score_after_submit=?, show_answer_after_grade=?,
+            allowed_languages_json=?, entry_start_at=?, entry_end_at=?, updated_at=?
+          WHERE id=?
+        `).run(
+          meta.title, meta.description, meta.teamId, meta.track, meta.scope, meta.status,
+          meta.writtenDurationMin, meta.hasPractical, meta.practicalDurationMin,
+          meta.maxViolations, meta.graceMs, meta.showScoreAfterSubmit, meta.showAnswerAfterGrade,
+          meta.allowedLanguagesJson, meta.entryStartAt, meta.entryEndAt, at, examRow.id,
+        );
+        const activeAttempts = db.prepare(`
+          SELECT * FROM exam_attempts
+          WHERE exam_id=? AND is_active=1 AND status IN ('written', 'practical')
+        `).all(examRow.id);
+        for (const att of activeAttempts) {
+          if (att.status === 'written' && att.started_at) {
+            const nextWrittenDeadline = capDeadlineIso(addMinutesIso(att.started_at, meta.writtenDurationMin), meta.entryEndAt);
+            db.prepare('UPDATE exam_attempts SET written_deadline_at=?, updated_at=? WHERE id=?')
+              .run(nextWrittenDeadline, at, att.id);
+          } else if (att.status === 'practical' && att.practical_started_at) {
+            const nextPracticalDeadline = capDeadlineIso(addMinutesIso(att.practical_started_at, meta.practicalDurationMin), meta.entryEndAt);
+            db.prepare('UPDATE exam_attempts SET practical_deadline_at=?, updated_at=? WHERE id=?')
+              .run(nextPracticalDeadline, at, att.id);
+          }
+        }
+        return db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id);
+      });
+      const activeAfterPatch = db.prepare(`
+        SELECT * FROM exam_attempts
+        WHERE exam_id=? AND is_active=1 AND status IN ('written', 'practical')
+      `).all(updated.id);
+      for (const att of activeAfterPatch) {
+        reconcileAttemptDeadlines(att, updated);
+      }
       return json(res, { exam: hydrateExamSummary(updated, user) });
     }
 
@@ -4162,6 +4326,8 @@ export async function examsApi(req, res, pathname, params) {
         showScoreAfterSubmit: false,
         showAnswerAfterGrade: Boolean(examRow.show_answer_after_grade),
         allowedLanguages: parseJson(examRow.allowed_languages_json, ['c', 'python']),
+        entryStartAt: examRow.entry_start_at || null,
+        entryEndAt: examRow.entry_end_at || null,
         questions: qRows.map((q) => ({
           section: q.section,
           sortOrder: q.sort_order,
@@ -4179,10 +4345,21 @@ export async function examsApi(req, res, pathname, params) {
         fail(403, '你已被指派为本场考试的阅卷人，无法再作为考生参加本场考试。');
       }
       if (!canTakeExam(user, examRow)) fail(403, '当前考试未发布或未对你的分组开放。');
+      const hasEntryWindow = Boolean(examRow.entry_start_at && examRow.entry_end_at);
+      if (hasEntryWindow && isGitpolarAndroidRequest(req)) {
+        fail(403, '本场考试启用了准入时间控制，App 端暂未同步该功能，请使用电脑浏览器访问网页端参加考试。');
+      }
       const existing = db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1').get(examRow.id, user.id);
       if (existing) {
         const fresh = await reconcileAndJudgeAttempt(existing, examRow);
         return json(res, hydrateAttemptPayload(fresh, examRow, user));
+      }
+      const preEntryState = computeExamEntryState(examRow);
+      if (preEntryState === 'upcoming') {
+        fail(403, '尚未到达本场考试准入时间，请在准入时间段内点击开始考试。');
+      }
+      if (preEntryState === 'closed') {
+        fail(403, '本场考试准入时间已结束，无法开始考试。');
       }
       const qCounts = db.prepare('SELECT section, COUNT(*) AS cnt FROM exam_questions WHERE exam_id=? GROUP BY section').all(examRow.id);
       const writtenCount = Number(qCounts.find((r) => r.section === 'written')?.cnt || 0);
@@ -4192,15 +4369,24 @@ export async function examsApi(req, res, pathname, params) {
       }
 
       const created = runTx(() => {
-        const again = db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1').get(examRow.id, user.id);
+        const latestExam = db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id);
+        if (!latestExam) fail(404, '找不到该考试。');
+        const again = db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1').get(latestExam.id, user.id);
         if (again) return again;
-        const maxNum = db.prepare('SELECT COALESCE(MAX(attempt_number), 0) AS n FROM exam_attempts WHERE exam_id=? AND user_id=?').get(examRow.id, user.id).n;
-        const id = randomUUID();
         const at = now();
-        const startInPractical = writtenCount === 0 && Boolean(examRow.has_practical);
+        const txEntryState = computeExamEntryState(latestExam, Date.parse(at));
+        if (txEntryState === 'upcoming') {
+          fail(403, '尚未到达本场考试准入时间，请在准入时间段内点击开始考试。');
+        }
+        if (txEntryState === 'closed') {
+          fail(403, '本场考试准入时间已结束，无法开始考试。');
+        }
+        const maxNum = db.prepare('SELECT COALESCE(MAX(attempt_number), 0) AS n FROM exam_attempts WHERE exam_id=? AND user_id=?').get(latestExam.id, user.id).n;
+        const id = randomUUID();
+        const startInPractical = writtenCount === 0 && Boolean(latestExam.has_practical);
         const status = startInPractical ? 'practical' : 'written';
-        const writtenDeadline = startInPractical ? null : addMinutesIso(at, examRow.written_duration_min);
-        const practicalDeadline = startInPractical ? addMinutesIso(at, examRow.practical_duration_min) : null;
+        const writtenDeadline = startInPractical ? null : capDeadlineIso(addMinutesIso(at, latestExam.written_duration_min), latestExam.entry_end_at);
+        const practicalDeadline = startInPractical ? capDeadlineIso(addMinutesIso(at, latestExam.practical_duration_min), latestExam.entry_end_at) : null;
         db.prepare(`
           INSERT INTO exam_attempts(
             id, exam_id, user_id, attempt_number, is_active, status,
@@ -4208,14 +4394,15 @@ export async function examsApi(req, res, pathname, params) {
             practical_started_at, practical_deadline_at, last_heartbeat_at, updated_at
           ) VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          id, examRow.id, user.id, Number(maxNum) + 1, status,
+          id, latestExam.id, user.id, Number(maxNum) + 1, status,
           at, writtenDeadline, Number(startInPractical),
           startInPractical ? at : null, practicalDeadline, at, at,
         );
-        logExamEvent(id, examRow.id, user.id, status, 'started', startInPractical ? '直接开始实机考试' : '进入全屏并开始笔试');
+        logExamEvent(id, latestExam.id, user.id, status, 'started', startInPractical ? '直接开始实机考试' : '进入全屏并开始笔试');
         return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(id);
       });
-      return json(res, hydrateAttemptPayload(created, examRow, user), 201);
+      const latestExamAfterTx = db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id) || examRow;
+      return json(res, hydrateAttemptPayload(created, latestExamAfterTx, user), 201);
     }
 
     // Download question reference asset: GET /api/exams/:examId/assets/:assetId

@@ -2225,6 +2225,46 @@ body.exam-focus-mode .exam-code-split {
   gap: 5px;
 }
 
+/* Exam Admission Time Window Picker & App Gating Callout */
+.exam-entry-window-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ex-line);
+  background: var(--ex-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.exam-entry-window-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.exam-entry-window-head strong {
+  font-size: 13px;
+}
+.exam-entry-window-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.exam-entry-window-inputs[hidden] {
+  display: none !important;
+}
+.exam-entry-app-note {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ex-amber-border);
+  background: var(--ex-amber-bg);
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .exam-skeleton-box {
     animation: none !important;

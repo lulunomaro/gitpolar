@@ -19,6 +19,11 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
 
 const TRASH_ICON_SVG = '<svg class="gp-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1.75V3h2.25a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1 0-1.5H5V1.75C5 .784 5.784 0 6.75 0h2.5C10.216 0 11 .784 11 1.75ZM4.496 6.675l.66 6.6a.25.25 0 0 0 .249.225h5.19a.25.25 0 0 0 .249-.225l.66-6.6a.75.75 0 0 1 1.492.149l-.66 6.6A1.748 1.748 0 0 1 10.595 15h-5.19a1.748 1.748 0 0 1-1.741-1.575l-.66-6.6a.75.75 0 1 1 1.492-.15ZM6.5 1.75V3h3V1.75a.25.25 0 0 0-.25-.25h-2.5a.25.25 0 0 0-.25.25Z"></path></svg>';
 
+const IS_GITPOLAR_ANDROID_APP = Boolean(
+  (typeof navigator !== 'undefined' && /GitpolarAndroid\//i.test(navigator.userAgent || ''))
+  || (typeof window !== 'undefined' && typeof window.GitpolarAndroid === 'object' && window.GitpolarAndroid !== null),
+);
+
 const QUESTION_TYPE_LABELS = {
   single_choice: '单选题',
   multiple_choice: '多选题',
@@ -93,6 +98,7 @@ const EVENT_TYPE_LABELS = {
   submitted: '确认最终交卷',
   auto_written_timeout: '笔试超时自动冻结',
   auto_submitted_timeout: '考试超时自动交卷',
+  auto_submitted_hard_deadline: '准入截止时刻强制收卷',
   graded: '完成阅卷评分',
   reset: '管理员重置重考',
   review_approved: '组长审批通过',
@@ -155,6 +161,7 @@ let modalSessionToken = 0;
 let clockOffsetMs = 0;
 let countdownTimer = null;
 let heartbeatTimer = null;
+let briefGateTimer = null;
 let saveTimers = new Map();
 
 // Anti-switch guard runtime
@@ -194,6 +201,210 @@ function formatDateTime(iso) {
     second: '2-digit',
     hour12: false,
   });
+}
+
+function formatMinuteDateTime(iso) {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return String(iso);
+  return new Date(ms).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function formatEntryWindowRange(startIso, endIso) {
+  if (!startIso || !endIso) return '不限准入时间';
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return '不限准入时间';
+  const startDay = new Date(startMs).toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const endDay = new Date(endMs).toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const startHm = new Date(startMs).toLocaleTimeString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const endHm = new Date(endMs).toLocaleTimeString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return startDay === endDay
+    ? `${startDay} ${startHm} – ${endHm}`
+    : `${startDay} ${startHm} – ${endDay} ${endHm}`;
+}
+
+function currentServerNowMs() {
+  return Date.now() + clockOffsetMs;
+}
+
+function resolveExamEntryState(exam, nowMs = currentServerNowMs()) {
+  if (!exam?.hasEntryWindow || !exam.entryStartAt || !exam.entryEndAt) return 'unlimited';
+  const startMs = Date.parse(exam.entryStartAt);
+  const endMs = Date.parse(exam.entryEndAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 'unlimited';
+  if (nowMs < startMs) return 'upcoming';
+  if (nowMs >= endMs) return 'closed';
+  return 'open';
+}
+
+function toLocalDatetimeInputValue(msOrIso) {
+  const ms = typeof msOrIso === 'number' ? msOrIso : Date.parse(msOrIso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function suggestedEntrySpanMinutes(meta) {
+  const written = Math.max(1, Number(meta?.writtenDurationMin) || 60);
+  const practical = meta?.hasPractical ? Math.max(0, Number(meta?.practicalDurationMin) || 90) : 0;
+  return written + practical + 30;
+}
+
+function defaultEntryWindowLocalPair(meta) {
+  const tenMin = 10 * 60_000;
+  const startMs = Math.ceil((currentServerNowMs() + 2 * 60_000) / tenMin) * tenMin;
+  const endMs = startMs + suggestedEntrySpanMinutes(meta) * 60_000;
+  return {
+    startLocal: toLocalDatetimeInputValue(startMs),
+    endLocal: toLocalDatetimeInputValue(endMs),
+  };
+}
+
+function renderEntryWindowFieldsHtml({ prefix, unlimited = false, startLocal = '', endLocal = '' }) {
+  if (IS_GITPOLAR_ANDROID_APP) {
+    return `
+      <div class="exam-entry-app-note" data-entry-app-gated="1">
+        <strong>App 端暂未同步准入时间发布</strong>
+        <span>当前在 Gitpolar Android 客户端内发布考试默认按「不限准入时间」处理；如需限定具体日期与准入/硬截止收卷时间段，请在电脑浏览器网页端操作。</span>
+      </div>
+    `;
+  }
+  return `
+    <div class="exam-entry-window-box" id="${esc(prefix)}-box">
+      <div class="exam-entry-window-head">
+        <div>
+          <strong>准入与强制收卷时间段</strong>
+          <div class="exam-muted" style="font-size:12px">选择具体日期与起止时刻；到达结束时刻后将对所有未交卷考生强制收卷</div>
+        </div>
+        <label class="exam-check">
+          <input type="checkbox" id="${esc(prefix)}-unlimited" name="unlimitedEntryTime" ${unlimited ? 'checked' : ''}>
+          <span>不限准入时间</span>
+        </label>
+      </div>
+      <div class="exam-entry-window-inputs" id="${esc(prefix)}-inputs" ${unlimited ? 'hidden' : ''}>
+        <div class="exam-field">
+          <label for="${esc(prefix)}-start">准入开始时间（最早可开考）</label>
+          <input type="datetime-local" class="exam-input" id="${esc(prefix)}-start" name="entryStartLocal" value="${esc(startLocal)}" ${unlimited ? 'disabled' : 'required'}>
+        </div>
+        <div class="exam-field">
+          <label for="${esc(prefix)}-end">准入结束时间（入场截止 & 硬截止交卷）</label>
+          <input type="datetime-local" class="exam-input" id="${esc(prefix)}-end" name="entryEndLocal" value="${esc(endLocal)}" ${unlimited ? 'disabled' : 'required'}>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindEntryWindowFields(root, { prefix, getSpanMinutes }) {
+  if (IS_GITPOLAR_ANDROID_APP) return { updateSuggestedSpan() {} };
+  const unlimEl = root.querySelector(`#${prefix}-unlimited`);
+  const inputsWrap = root.querySelector(`#${prefix}-inputs`);
+  const startEl = root.querySelector(`#${prefix}-start`);
+  const endEl = root.querySelector(`#${prefix}-end`);
+  let endManuallyEdited = false;
+
+  const syncUnlimited = () => {
+    const unlim = Boolean(unlimEl?.checked);
+    if (inputsWrap) inputsWrap.hidden = unlim;
+    if (startEl) {
+      startEl.disabled = unlim;
+      startEl.required = !unlim;
+    }
+    if (endEl) {
+      endEl.disabled = unlim;
+      endEl.required = !unlim;
+    }
+  };
+  unlimEl?.addEventListener('change', syncUnlimited);
+  endEl?.addEventListener('input', () => { endManuallyEdited = true; });
+  startEl?.addEventListener('change', () => {
+    const sMs = Date.parse(startEl.value);
+    const eMs = Date.parse(endEl?.value || '');
+    if (!Number.isFinite(sMs)) return;
+    if (!endManuallyEdited || !Number.isFinite(eMs) || eMs <= sMs) {
+      const spanMin = Math.max(15, Number(getSpanMinutes?.()) || 120);
+      if (endEl) endEl.value = toLocalDatetimeInputValue(sMs + spanMin * 60_000);
+    }
+  });
+  syncUnlimited();
+  return {
+    updateSuggestedSpan() {
+      if (endManuallyEdited || !startEl || !endEl) return;
+      const sMs = Date.parse(startEl.value);
+      if (!Number.isFinite(sMs)) return;
+      const spanMin = Math.max(15, Number(getSpanMinutes?.()) || 120);
+      endEl.value = toLocalDatetimeInputValue(sMs + spanMin * 60_000);
+    },
+  };
+}
+
+function collectEntryWindowPayload(root, prefix) {
+  if (IS_GITPOLAR_ANDROID_APP) {
+    return { ok: true, data: { unlimitedEntryTime: true, entryStartAt: null, entryEndAt: null } };
+  }
+  const unlimEl = root.querySelector(`#${prefix}-unlimited`);
+  if (unlimEl?.checked) {
+    return { ok: true, data: { unlimitedEntryTime: true, entryStartAt: null, entryEndAt: null } };
+  }
+  const startVal = String(root.querySelector(`#${prefix}-start`)?.value || '').trim();
+  const endVal = String(root.querySelector(`#${prefix}-end`)?.value || '').trim();
+  if (!startVal || !endVal) {
+    toast('请选择准入开始与结束时间，或勾选「不限准入时间」');
+    return { ok: false };
+  }
+  const startMs = Date.parse(startVal);
+  const endMs = Date.parse(endVal);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    toast('准入时间格式无效，请重新选择');
+    return { ok: false };
+  }
+  if (endMs <= startMs) {
+    toast('准入结束时间必须晚于准入开始时间');
+    root.querySelector(`#${prefix}-end`)?.focus();
+    return { ok: false };
+  }
+  if (endMs - startMs < 60_000) {
+    toast('准入时间段至少需要 1 分钟');
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    data: {
+      unlimitedEntryTime: false,
+      entryStartAt: new Date(startMs).toISOString(),
+      entryEndAt: new Date(endMs).toISOString(),
+    },
+  };
 }
 
 function formatBytes(bytes) {
@@ -529,8 +740,10 @@ function disarmWrittenGuard() {
 function stopRoomTimers() {
   clearInterval(countdownTimer);
   clearInterval(heartbeatTimer);
+  clearInterval(briefGateTimer);
   countdownTimer = null;
   heartbeatTimer = null;
+  briefGateTimer = null;
   for (const t of saveTimers.values()) clearTimeout(t);
   saveTimers.clear();
 }
@@ -627,6 +840,12 @@ function startRoomTimers() {
     try {
       const hb = await api(`/attempts/${encodeURIComponent(state.room.attempt.id)}/heartbeat`, { method: 'POST', data: {} });
       clockOffsetMs = Date.parse(hb.serverNow) - Date.now();
+      if (hb.writtenDeadlineAt !== undefined) state.room.attempt.writtenDeadlineAt = hb.writtenDeadlineAt;
+      if (hb.practicalDeadlineAt !== undefined) state.room.attempt.practicalDeadlineAt = hb.practicalDeadlineAt;
+      if (hb.hardDeadlineAt !== undefined && state.room.exam) {
+        state.room.exam.entryEndAt = hb.hardDeadlineAt;
+        state.room.exam.hasEntryWindow = Boolean(state.room.exam.entryStartAt && hb.hardDeadlineAt);
+      }
       if (hb.status !== state.room.attempt.status) {
         disarmWrittenGuard();
         await openAttempt(state.room.attempt.id);
@@ -997,6 +1216,7 @@ async function openLobby() {
   }
   const fresh = await api('');
   if (seq !== state.navSeq) return;
+  if (fresh.serverNow) clockOffsetMs = Date.parse(fresh.serverNow) - Date.now();
   state.lobby = fresh;
   state.shellPermissions = fresh.permissions;
   renderLobby(!hadCache);
@@ -1011,8 +1231,13 @@ async function openBrief(examId) {
   history.replaceState(null, '', `#/exam/${encodeURIComponent(examId)}`);
   app.innerHTML = '<p class="exam-loading" role="status">正在加载考前须知…</p>';
   const res = await api(`/${encodeURIComponent(examId)}`);
+  if (res.serverNow) clockOffsetMs = Date.parse(res.serverNow) - Date.now();
   state.briefExam = res.exam;
   if (res.exam.myAttempt && ['practical', 'submitted', 'terminated_violation'].includes(res.exam.myAttempt.status)) {
+    if (IS_GITPOLAR_ANDROID_APP && res.exam.hasEntryWindow && res.exam.myAttempt.status === 'practical') {
+      render();
+      return;
+    }
     return openAttempt(res.exam.myAttempt.id);
   }
   render();
@@ -1021,15 +1246,25 @@ async function openBrief(examId) {
 async function startAndEnterExam(examId) {
   ++state.navSeq;
   let fsOk = true;
+  let enteredFsHere = false;
   const hasWritten = (state.briefExam?.writtenCount ?? 1) > 0;
   if (hasWritten && !document.fullscreenElement && document.documentElement.requestFullscreen) {
     try {
       await document.documentElement.requestFullscreen();
+      enteredFsHere = true;
     } catch {
       fsOk = false;
     }
   }
-  const payload = await api(`/${encodeURIComponent(examId)}/start`, { method: 'POST', data: {} });
+  let payload;
+  try {
+    payload = await api(`/${encodeURIComponent(examId)}/start`, { method: 'POST', data: {} });
+  } catch (err) {
+    if (enteredFsHere && document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    throw err;
+  }
   state.view = 'room';
   history.replaceState(null, '', `#/attempt/${encodeURIComponent(payload.attempt.id)}`);
   applyRoomPayload(payload);
@@ -1772,9 +2007,28 @@ function renderLobby(animate = true) {
           const stMeta = EXAM_STATUS_META[exam.status] || { label: exam.status, tone: 'muted' };
           const att = exam.myAttempt;
           const attMeta = att ? (ATTEMPT_STATUS_META[att.status] || { label: att.status, tone: 'muted' }) : null;
+          const entryState = resolveExamEntryState(exam);
+          const appRestricted = IS_GITPOLAR_ANDROID_APP && exam.hasEntryWindow;
+          let entryBadgeHtml = '<span class="exam-badge">不限准入时间</span>';
+          if (exam.hasEntryWindow) {
+            const stateTag = entryState === 'upcoming'
+              ? '<span class="exam-badge tone-amber">未到准入时间</span>'
+              : entryState === 'closed'
+                ? '<span class="exam-badge tone-red">准入已截止</span>'
+                : '<span class="exam-badge tone-green">准入开放中</span>';
+            entryBadgeHtml = `${stateTag}<span class="exam-badge tone-blue" title="到达结束时刻将立即强制交卷">准入：${esc(formatEntryWindowRange(exam.entryStartAt, exam.entryEndAt))}</span>`;
+          }
           let primaryBtn = '';
-          if (!att && exam.canTake) {
-            primaryBtn = `<button type="button" class="exam-btn exam-btn-primary" data-enter-exam="${esc(exam.id)}">${icon('play')}进入考场</button>`;
+          if (appRestricted && (!att || ['written', 'practical'].includes(att.status))) {
+            primaryBtn = `<button type="button" class="exam-btn" disabled title="App 端暂未同步准入时间考场，请前往电脑浏览器网页端参加">请前往网页端参加（App 暂未同步）</button>`;
+          } else if (!att && exam.canTake) {
+            if (entryState === 'closed') {
+              primaryBtn = `<button type="button" class="exam-btn" disabled>准入时间已结束</button>`;
+            } else if (entryState === 'upcoming') {
+              primaryBtn = `<button type="button" class="exam-btn" data-enter-exam="${esc(exam.id)}">查看须知（未到准入时间）</button>`;
+            } else {
+              primaryBtn = `<button type="button" class="exam-btn exam-btn-primary" data-enter-exam="${esc(exam.id)}">${icon('play')}进入考场</button>`;
+            }
           } else if (att?.status === 'written') {
             primaryBtn = `<button type="button" class="exam-btn exam-btn-primary" data-resume-attempt="${esc(att.id)}">继续笔试</button>`;
           } else if (att?.status === 'practical') {
@@ -1800,11 +2054,14 @@ function renderLobby(animate = true) {
                 ${exam.hasPractical ? `<span class="exam-badge tone-green">实机 ${exam.practicalCount} 题 / ${exam.practicalDurationMin} 分钟（可切屏）</span>` : '<span class="exam-badge">纯笔试</span>'}
                 ${exam.scope === 'team_only' ? '<span class="exam-badge">仅限本组</span>' : ''}
               </div>
+              <div class="exam-card-meta">
+                ${entryBadgeHtml}
+              </div>
               <div class="exam-card-status">
                 ${att ? `
                   <span class="exam-badge tone-${attMeta.tone}">${esc(attMeta.label)}</span>
                   <span class="exam-muted">${att.status === 'written' ? '笔试作答中' : att.status === 'practical' ? '实机阶段进行中' : '答卷已封存（成绩不向考生展示）'}</span>
-                ` : `<span class="exam-muted">尚未参加本场考试</span>`}
+                ` : `<span class="exam-muted">${exam.hasEntryWindow ? (entryState === 'upcoming' ? `将于 ${esc(formatMinuteDateTime(exam.entryStartAt))} 开放入场` : entryState === 'closed' ? '本场准入与考试已截止' : `准入截止 ${esc(formatMinuteDateTime(exam.entryEndAt))}（到点强制收卷）`) : '尚未参加本场考试'}</span>`}
               </div>
               ${exam.canManage && exam.stats ? `
                 <div class="exam-muted" style="font-size:12px">
@@ -1814,6 +2071,7 @@ function renderLobby(animate = true) {
               <div class="exam-card-actions">
                 ${primaryBtn}
                 ${exam.canManage ? `
+                  ${!IS_GITPOLAR_ANDROID_APP ? `<button type="button" class="exam-btn exam-btn-sm" data-edit-entry-window="${esc(exam.id)}">准入时间</button>` : ''}
                   ${exam.hasSourcePaper
                     ? `<button type="button" class="exam-btn exam-btn-sm" data-open-paper="${esc(exam.paperId)}">${icon('pencil')}编辑源试卷</button>`
                     : `<button type="button" class="exam-btn exam-btn-sm" data-save-as-paper="${esc(exam.id)}">${icon('download')}存为试卷</button>`}
@@ -1881,14 +2139,47 @@ function renderLobby(animate = true) {
       if (target) confirmDeleteExam(target, () => openLobby());
     };
   });
+  stage.querySelectorAll('[data-edit-entry-window]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = exams.find((item) => item.id === btn.dataset.editEntryWindow);
+      if (target) showEditExamEntryWindowModal(target);
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
 // View 2: Pre-Exam Briefing
 // ---------------------------------------------------------------------------
 function renderBrief() {
+  if (briefGateTimer) { clearInterval(briefGateTimer); briefGateTimer = null; }
   const exam = state.briefExam;
   if (!exam) return openLobby();
+  const hasAttempt = Boolean(exam.myAttempt);
+  const appRestricted = IS_GITPOLAR_ANDROID_APP && exam.hasEntryWindow;
+  const defaultStartLabel = `${icon('play')}${exam.writtenCount > 0 ? '进入全屏并开始笔试' : '直接开始实机考试'}`;
+
+  const computeStartBtnState = () => {
+    if (appRestricted) {
+      return { disabled: true, html: '请前往电脑网页端参加（App 暂未同步准入时间）' };
+    }
+    if (hasAttempt) {
+      return { disabled: false, html: defaultStartLabel };
+    }
+    const entryState = resolveExamEntryState(exam);
+    if (entryState === 'upcoming') {
+      const remainMs = Math.max(0, Date.parse(exam.entryStartAt) - currentServerNowMs());
+      return {
+        disabled: true,
+        html: `未到准入时间（距开放 ${formatDurationClock(remainMs)}）`,
+      };
+    }
+    if (entryState === 'closed') {
+      return { disabled: true, html: '准入时间已结束，无法开始考试' };
+    }
+    return { disabled: false, html: defaultStartLabel };
+  };
+  const initialBtn = computeStartBtnState();
+
   app.innerHTML = `
     <div class="exam-brief-card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -1899,6 +2190,15 @@ function renderBrief() {
         <h1 style="font-size:24px;margin-bottom:6px">${esc(exam.title)}</h1>
         ${exam.description ? `<p class="exam-muted" style="white-space:pre-wrap">${esc(exam.description)}</p>` : ''}
       </div>
+
+      ${exam.hasEntryWindow ? `
+        <div class="exam-handoff-banner ${resolveExamEntryState(exam) === 'open' ? 'tone-green' : 'tone-amber'}" style="margin-bottom:0">
+          <div>
+            <strong>准入与强制收卷时间段：${esc(formatEntryWindowRange(exam.entryStartAt, exam.entryEndAt))}</strong>
+            <div class="exam-muted" style="margin-top:3px">考生仅可在该时间段内点击「开始考试」入场；到达 <strong>${esc(formatMinuteDateTime(exam.entryEndAt))}</strong> 时，系统将对所有未交卷考生（含笔试与实机阶段）执行硬截止强制收卷。</div>
+          </div>
+        </div>
+      ` : ''}
 
       <div class="exam-brief-stages">
         <div class="exam-stage-box">
@@ -1921,13 +2221,14 @@ function renderBrief() {
           <li>点击下方开始按钮后将自动进入<strong>全屏考试模式</strong>，开考前请先关闭聊天弹窗、系统通知与勿扰外软件。</li>
           <li><strong>笔试阶段禁止任何切屏行为</strong>：切换标签页、Alt+Tab 切换应用、窗口失焦、退出全屏（Esc / F11）或刷新关闭页面，达到 <strong>${exam.maxViolations} 次</strong>将<strong>立即强制结束整场考试并自动交卷</strong>（无法进入实机阶段）。</li>
           ${exam.hasPractical ? '<li><strong>笔试完成后</strong>请点击页面右上角「完成笔试，进入实机」：笔试答卷将被服务端冻结，随后即可正常切屏完成实机并上传 .c / .py / .sldprt 等文件，全部完成后再点击「确认最终交卷」。</li>' : ''}
+          ${exam.hasEntryWindow ? `<li><strong>准入与硬截止时间约束</strong>：本场考试将于 <strong>${esc(formatMinuteDateTime(exam.entryEndAt))}</strong> 统一强制收卷，若剩余窗口不足单阶段标称时长，倒计时自动以该硬截止时刻为准。</li>` : ''}
         </ul>
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
         <button type="button" class="exam-btn" data-back-lobby>暂不开始</button>
-        <button type="button" class="exam-btn exam-btn-primary" id="exam-start-now">
-          ${icon('play')}${exam.writtenCount > 0 ? '进入全屏并开始笔试' : '直接开始实机考试'}
+        <button type="button" class="exam-btn exam-btn-primary" id="exam-start-now" ${initialBtn.disabled ? 'disabled' : ''}>
+          ${initialBtn.html}
         </button>
       </div>
     </div>
@@ -1944,13 +2245,32 @@ function renderBrief() {
       }
     });
   });
-  app.querySelector('#exam-start-now')?.addEventListener('click', async (e) => {
+  const startBtn = app.querySelector('#exam-start-now');
+  let starting = false;
+  if (exam.hasEntryWindow && !appRestricted && !hasAttempt && startBtn) {
+    briefGateTimer = setInterval(() => {
+      if (state.view !== 'brief' || starting || !startBtn.isConnected) {
+        clearInterval(briefGateTimer);
+        briefGateTimer = null;
+        return;
+      }
+      const next = computeStartBtnState();
+      startBtn.disabled = next.disabled;
+      startBtn.innerHTML = next.html;
+    }, 1000);
+  }
+  startBtn?.addEventListener('click', async (e) => {
+    if (starting) return;
+    starting = true;
     e.currentTarget.disabled = true;
     try {
       await startAndEnterExam(exam.id);
     } catch (err) {
+      starting = false;
       toast(err.message || '无法开始考试');
-      e.currentTarget.disabled = false;
+      const next = computeStartBtnState();
+      e.currentTarget.disabled = next.disabled;
+      e.currentTarget.innerHTML = next.html;
     }
   });
 }
@@ -2099,6 +2419,7 @@ function renderRoom() {
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="exam-muted" id="exam-save-status">${esc(state.saveStatus)}</span>
+        ${!isEnded && exam.hasEntryWindow && exam.entryEndAt ? `<span class="exam-badge tone-red" title="到达准入结束时刻将立即强制自动交卷">硬截止 ${esc(formatMinuteDateTime(exam.entryEndAt))}</span>` : ''}
         ${!isEnded ? `<span class="exam-timer" id="exam-countdown" title="本阶段剩余时间">--:--</span>` : ''}
         ${primaryActionBtn}
       </div>
@@ -3534,6 +3855,7 @@ function renderBuilder(animate = true) {
 function showPublishPaperConfirmModal(paper, paperMeta, questionCount) {
   const tracks = state.authorCenter?.tracks || state.lobby?.tracks || [];
   const trackLabel = tracks.find((t) => t.id === paperMeta.track)?.label || paper.trackLabel || '全部';
+  const defaultWin = defaultEntryWindowLocalPair(paperMeta);
   openModal({
     title: '发布为一场独立考试',
     bodyHtml: `
@@ -3548,6 +3870,12 @@ function showPublishPaperConfirmModal(paper, paperMeta, questionCount) {
           <span class="exam-badge tone-amber">笔试 ${paperMeta.writtenDurationMin} 分钟</span>
           ${paperMeta.hasPractical ? `<span class="exam-badge tone-green">实机 ${paperMeta.practicalDurationMin} 分钟</span>` : '<span class="exam-badge">纯笔试</span>'}
         </div>
+        ${renderEntryWindowFieldsHtml({
+          prefix: 'paper-pub-entry',
+          unlimited: false,
+          startLocal: defaultWin.startLocal,
+          endLocal: defaultWin.endLocal,
+        })}
         <div class="exam-handoff-banner" style="margin-bottom:0">
           <span>将先保存当前试卷配置，再<strong>复制一份独立试题快照</strong>发布到「考试发布」供考生参加。后续删除该场考试<strong>不会删除「编写试题」中的源试卷</strong>，修改源试卷也不会影响已发布场次。</span>
         </div>
@@ -3558,10 +3886,16 @@ function showPublishPaperConfirmModal(paper, paperMeta, questionCount) {
       <button type="button" class="exam-btn exam-btn-primary" id="paper-publish-confirm">${icon('play')}确认发布考试</button>
     `,
     onMount(root) {
+      bindEntryWindowFields(root, {
+        prefix: 'paper-pub-entry',
+        getSpanMinutes: () => suggestedEntrySpanMinutes(paperMeta),
+      });
       root.querySelector('[data-modal-cancel]')?.addEventListener('click', closeModal);
       root.querySelector('#paper-publish-confirm')?.addEventListener('click', async (e) => {
         const form = root.querySelector('#paper-publish-form');
         if (!form.reportValidity()) return;
+        const entryCheck = collectEntryWindowPayload(root, 'paper-pub-entry');
+        if (!entryCheck.ok) return;
         const examTitle = String(new FormData(form).get('examTitle') || '').trim();
         const btn = e.currentTarget;
         btn.disabled = true;
@@ -3572,6 +3906,7 @@ function showPublishPaperConfirmModal(paper, paperMeta, questionCount) {
               savePaperFirst: true,
               paperMeta,
               examTitle,
+              ...entryCheck.data,
             },
           });
           state.lobby = null;
@@ -3640,6 +3975,7 @@ async function showPublishFromPaperModal() {
     return p.hasPractical ? (w + pr) > 0 : w > 0;
   };
   const firstPublishable = papers.find(isPublishable) || papers[0];
+  const defaultWin = defaultEntryWindowLocalPair(firstPublishable);
   openModal({
     title: '从试卷库发布考试',
     bodyHtml: `
@@ -3658,6 +3994,12 @@ async function showPublishFromPaperModal() {
           <input class="exam-input" name="title" id="lobby-publish-title-input" value="${esc(firstPublishable.title)}" required maxlength="160">
         </div>
         <div id="lobby-publish-paper-preview" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+        ${renderEntryWindowFieldsHtml({
+          prefix: 'lobby-pub-entry',
+          unlimited: false,
+          startLocal: defaultWin.startLocal,
+          endLocal: defaultWin.endLocal,
+        })}
         <div class="exam-handoff-banner" style="margin-bottom:0">
           <span>发布时将复制该试卷的<strong>独立试题快照</strong>；后续删除本场考试不会影响试卷库里的原卷，同一份试卷也可以重复发布多场。</span>
         </div>
@@ -3674,11 +4016,19 @@ async function showPublishFromPaperModal() {
       const preview = root.querySelector('#lobby-publish-paper-preview');
       const submitBtn = root.querySelector('#lobby-publish-submit');
       let publishing = false;
+      const getChosenPaper = () => papers.find((p) => p.id === sel.value) || papers[0];
+      const entryCtrl = bindEntryWindowFields(root, {
+        prefix: 'lobby-pub-entry',
+        getSpanMinutes: () => suggestedEntrySpanMinutes(getChosenPaper()),
+      });
 
       const syncPreview = (syncTitle = false) => {
-        const chosen = papers.find((p) => p.id === sel.value) || papers[0];
+        const chosen = getChosenPaper();
         if (!chosen) return;
-        if (syncTitle && !publishing) titleInput.value = chosen.title;
+        if (syncTitle && !publishing) {
+          titleInput.value = chosen.title;
+          entryCtrl.updateSuggestedSpan();
+        }
         const canPub = isPublishable(chosen);
         const qCnt = Number(chosen.writtenCount || 0) + Number(chosen.practicalCount || 0);
         preview.innerHTML = `
@@ -3703,6 +4053,8 @@ async function showPublishFromPaperModal() {
         if (publishing) return;
         const form = root.querySelector('#lobby-publish-form');
         if (!form.reportValidity()) return;
+        const entryCheck = collectEntryWindowPayload(root, 'lobby-pub-entry');
+        if (!entryCheck.ok) return;
         const pid = sel.value;
         const title = titleInput.value.trim();
         publishing = true;
@@ -3712,7 +4064,7 @@ async function showPublishFromPaperModal() {
         try {
           const res = await api(`/papers/${encodeURIComponent(pid)}/publish`, {
             method: 'POST',
-            data: { title },
+            data: { title, ...entryCheck.data },
           });
           state.lobby = null;
           state.authorCenter = null;
@@ -3725,6 +4077,65 @@ async function showPublishFromPaperModal() {
           sel.disabled = false;
           titleInput.disabled = false;
           syncPreview(false);
+        }
+      });
+    },
+  });
+}
+
+function showEditExamEntryWindowModal(exam) {
+  if (IS_GITPOLAR_ANDROID_APP) {
+    toast('App 端暂未同步准入时间配置，请使用电脑浏览器操作');
+    return;
+  }
+  const hasWin = Boolean(exam.hasEntryWindow && exam.entryStartAt && exam.entryEndAt);
+  const fallbackWin = defaultEntryWindowLocalPair(exam);
+  const startLocal = hasWin ? toLocalDatetimeInputValue(exam.entryStartAt) : fallbackWin.startLocal;
+  const endLocal = hasWin ? toLocalDatetimeInputValue(exam.entryEndAt) : fallbackWin.endLocal;
+  openModal({
+    title: `设置准入时间 · ${exam.title}`,
+    bodyHtml: `
+      <form id="exam-edit-entry-form" style="display:flex;flex-direction:column;gap:12px">
+        ${renderEntryWindowFieldsHtml({
+          prefix: 'edit-exam-entry',
+          unlimited: !hasWin,
+          startLocal,
+          endLocal,
+        })}
+        <div class="exam-handoff-banner" style="margin-bottom:0">
+          <span>保存后立即生效：未入场考生须在准入时段内点击「开始考试」；正在作答的考生若超过新的准入结束时间将被立即强制自动交卷。</span>
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="exam-btn" data-modal-cancel>取消</button>
+      <button type="button" class="exam-btn exam-btn-primary" id="exam-edit-entry-save">保存准入时间</button>
+    `,
+    onMount(root) {
+      bindEntryWindowFields(root, {
+        prefix: 'edit-exam-entry',
+        getSpanMinutes: () => suggestedEntrySpanMinutes(exam),
+      });
+      root.querySelector('[data-modal-cancel]')?.addEventListener('click', closeModal);
+      root.querySelector('#exam-edit-entry-save')?.addEventListener('click', async (e) => {
+        const form = root.querySelector('#exam-edit-entry-form');
+        if (!form.reportValidity()) return;
+        const entryCheck = collectEntryWindowPayload(root, 'edit-exam-entry');
+        if (!entryCheck.ok) return;
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          await api(`/${encodeURIComponent(exam.id)}`, {
+            method: 'PATCH',
+            data: entryCheck.data,
+          });
+          state.lobby = null;
+          closeModal();
+          toast(entryCheck.data.unlimitedEntryTime ? '已更新为「不限准入时间」' : '已更新考试准入与强制收卷时间段');
+          await openLobby();
+        } catch (err) {
+          toast(err.message);
+          btn.disabled = false;
         }
       });
     },
