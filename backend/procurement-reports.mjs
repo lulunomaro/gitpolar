@@ -24,8 +24,21 @@ const inboundStatus = row => row.receivedAt
   : row.requestKind === 'cnc'
     ? (row.state === 'received' ? '待入库' : row.state === 'ordered' ? '加工中' : '未入库')
     : (['ordered', 'received'].includes(row.state) ? '待入库' : '未入库');
+const channelLabel = row => row.requestKind === 'cnc'
+  ? 'CNC 加工'
+  : row.procurementChannel === 'public_account'
+    ? '走公账'
+    : row.procurementChannel === 'agency'
+      ? '走公司代理'
+      : '未区分';
+const invoiceStatus = row => {
+  if (row.requestKind === 'cnc' || row.procurementChannel !== 'public_account') return '—';
+  const count = Number(row.invoiceCount || 0);
+  if (count > 0) return `已传 ${count} 份`;
+  return ['approved', 'ordered', 'received', 'stocked'].includes(row.state) ? '待补发票' : '审批后上传';
+};
 const columns = [
-  ['所属组',16], ['申请人',16], ['申请日期',15], ['采购批次',27], ['状态',20], ['物料',25],
+  ['所属组',16], ['申请人',16], ['申请日期',15], ['采购批次',27], ['采购分支',14], ['公账发票',14], ['状态',20], ['物料',25],
   ['规格',31], ['单件备注',28], ['数量',12], ['单位',9], ['预算单价（元）',18], ['预算金额（元）',18],
   ['入库状态',14], ['入库人',16], ['入库时间',20], ['库位',18],
   ['购买链接',46], ['采购类别',16], ['厂商 / 渠道',18], ['工艺',18], ['材料',18], ['申请说明',32], ['申请编号',40]
@@ -35,7 +48,7 @@ async function spreadsheet(rows) {
   const heading = columns.map(([value]) => ({value, fontWeight:'bold', backgroundColor:'#244661', textColor:'#FFFFFF'}));
   const currency = value => ({type:Number, value:value / 100, format:'#,##0.00'});
   const data = rows.map(row => [
-    row.teamName, row.applicantName, date.format(new Date(row.createdAt)), row.title, stateLabel(row),
+    row.teamName, row.applicantName, date.format(new Date(row.createdAt)), row.title, channelLabel(row), invoiceStatus(row), stateLabel(row),
     row.name, row.spec, row.note || '', row.quantity, row.unit, currency(row.unitPriceCents), currency(amount(row)),
     inboundStatus(row), row.receivedBy || '', inboundTime(row.receivedAt), row.stockLocation || '',
     row.url, row.category, row.vendor || '', row.process, row.material, row.notes, row.requestId
@@ -85,8 +98,15 @@ async function document(rows) {
     const stockSummary = stockedItems.length
       ? `已入库 ${stockedItems.length}/${items.length} 项${actors.length ? `（入库人：${actors.join('、')}）` : ''}`
       : '';
+    const branchSummary = request.requestKind === 'cnc'
+      ? 'CNC 加工'
+      : request.procurementChannel === 'public_account'
+        ? `走公账（发票：${invoiceStatus(request)}）`
+        : request.procurementChannel === 'agency'
+          ? '走公司代理'
+          : '';
     children.push(paragraph(request.teamName + ' · ' + request.title, {heading:HeadingLevel.HEADING_2, keepNext:true}),
-      paragraph([request.applicantName, date.format(new Date(request.createdAt)), stateLabel(request), stockSummary,
+      paragraph([request.applicantName, date.format(new Date(request.createdAt)), branchSummary, stateLabel(request), stockSummary,
         '小计 ' + money(items.reduce((sum,row) => sum + amount(row),0)) + ' 元'].filter(Boolean).join('   |   '), {keepNext:true}));
     if (request.notes) children.push(paragraph(request.notes));
     children.push(itemTable(items));

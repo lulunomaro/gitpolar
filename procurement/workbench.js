@@ -2,8 +2,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','
 import { categories, folderProcess, itemCategory, knownCategory } from './categories.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 import {
-  hydrateStepThumbnails, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
-  renderBatchThumb, renderItemProgressCell, renderItemSummaryBlock, renderVisualThumb
+  hydrateStepThumbnails, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
+  renderBatchThumb, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderVisualThumb
 } from './progress.js';
 import { buildInspectorImageEntries, renderInlinePhotoStage, renderSideImageGallery } from './images.js';
 import { implicitSubmitGuard } from './disciplines.js';
@@ -12,19 +12,19 @@ const states = {draft:'草稿',submitted:'待组长审批',approved:'待采购 /
 const day = value => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date(value));
 const today = () => day(Date.now());
 const choices = (values,current) => (current&&!values.includes(current)?[current,...values]:values).map(value => '<option' + (value === current ? ' selected' : '') + '>' + esc(value) + '</option>').join('');
-const blank = () => ({items:[],warnings:[],selected:new Set(),sourceName:'',title:today() + ' 采购申请',teamId:'',notes:''});
+const blank = () => ({items:[],warnings:[],selected:new Set(),sourceName:'',title:today() + ' 采购申请',teamId:'',procurementChannel:'',notes:''});
 
 export function createWorkbench(kit) {
   const view = document.querySelector('#view');
   const {api,fetchChecked,icon,money,time,notify} = kit;
-  const state = {q:'',state:'',requestKind:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',offset:0,mode:'items',selected:new Set(),cache:new Map(),requestId:'',itemId:''};
+  const state = {q:'',state:'',requestKind:'',procurementChannel:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',offset:0,mode:'items',selected:new Set(),cache:new Map(),requestId:'',itemId:''};
   let data, stage = blank(), inspectorAbort, inlineViewer, importBusy = false, inspectorPhotos = [], inspectorPhotoIndex = 0;
   const action = (name,label,extra='',primary=false) => '<button type="button" class="btn' + (primary ? ' primary' : '') + '" data-pc="' + name + '" ' + extra + '>' + label + '</button>';
   const exportBlob = (blob,name) => { const a = document.createElement('a'),url = URL.createObjectURL(blob); a.href=url;a.download=name;a.click();setTimeout(() => URL.revokeObjectURL(url),1000); };
   function dispose() { inspectorAbort?.abort();inlineViewer?.dispose();inlineViewer=null; }
   function parameters() {
     const params = new URLSearchParams();
-    for (const key of ['q','state','requestKind','date','applicant','category','from','to']) if (state[key]) params.set(key,state[key]);
+    for (const key of ['q','state','requestKind','procurementChannel','date','applicant','category','from','to']) if (state[key]) params.set(key,state[key]);
     if (state.mine) params.set('mine','1');
     return params;
   }
@@ -39,14 +39,14 @@ export function createWorkbench(kit) {
   }
   function filters() {
     const people=[...new Map(data.tree.map(row=>[row.applicantId,row.applicantName])).entries()];
-    return '<form id="pc-filter" class="pc-filter"><label class="search-box">'+icon('search')+'<input name="q" type="search" placeholder="搜索物料、CNC零件、规格、单件备注、运单号、取件码或入库人…" aria-label="搜索采购明细" value="'+esc(state.q)+'"></label><div class="pc-filter-row"><select name="requestKind" aria-label="申请类型"><option value="">全部类型</option><option value="procurement"'+(state.requestKind==='procurement'?' selected':'')+'>普通采购</option><option value="cnc"'+(state.requestKind==='cnc'?' selected':'')+'>CNC 加工</option></select><select name="applicant" aria-label="提交人"><option value="">全部提交人</option>'+people.map(([id,name])=>'<option value="'+id+'"'+(String(id)===state.applicant?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select><select name="state" aria-label="申请状态"><option value="">全部状态</option>'+Object.entries(states).map(([id,label])=>'<option value="'+id+'"'+(id===state.state?' selected':'')+'>'+label+'</option>').join('')+'</select><label class="check-row"><input type="checkbox" name="mine"'+(state.mine?' checked':'')+'>仅我的</label><button class="btn" type="submit">筛选</button>'+action('reset','清除')+'</div><details class="pc-date-range"><summary>日期范围'+(state.from||state.to?' · '+esc(state.from)+' ～ '+esc(state.to):'')+'</summary><div class="pc-filter-row"><input type="date" name="from" value="'+esc(state.from)+'" aria-label="开始日期"><span>至</span><input type="date" name="to" value="'+esc(state.to)+'" aria-label="结束日期"><button class="btn">应用</button></div></details></form>';
+    return '<form id="pc-filter" class="pc-filter"><label class="search-box">'+icon('search')+'<input name="q" type="search" placeholder="搜索物料、CNC零件、规格、发票号、单件备注、运单号、取件码或入库人…" aria-label="搜索采购明细" value="'+esc(state.q)+'"></label><div class="pc-filter-row"><select name="requestKind" aria-label="申请类型"><option value="">全部类型</option><option value="procurement"'+(state.requestKind==='procurement'?' selected':'')+'>普通采购</option><option value="cnc"'+(state.requestKind==='cnc'?' selected':'')+'>CNC 加工</option></select><select name="procurementChannel" aria-label="采购分支"><option value="">全部采购分支</option><option value="agency"'+(state.procurementChannel==='agency'?' selected':'')+'>走公司代理</option><option value="public_account"'+(state.procurementChannel==='public_account'?' selected':'')+'>走公账</option><option value="invoice_pending"'+(state.procurementChannel==='invoice_pending'?' selected':'')+'>公账 · 待补发票</option><option value="invoice_uploaded"'+(state.procurementChannel==='invoice_uploaded'?' selected':'')+'>公账 · 已传发票</option></select><select name="applicant" aria-label="提交人"><option value="">全部提交人</option>'+people.map(([id,name])=>'<option value="'+id+'"'+(String(id)===state.applicant?' selected':'')+'>'+esc(name)+'</option>').join('')+'</select><select name="state" aria-label="申请状态"><option value="">全部状态</option>'+Object.entries(states).map(([id,label])=>'<option value="'+id+'"'+(id===state.state?' selected':'')+'>'+label+'</option>').join('')+'</select><label class="check-row"><input type="checkbox" name="mine"'+(state.mine?' checked':'')+'>仅我的</label><button class="btn" type="submit">筛选</button>'+action('reset','清除')+'</div><details class="pc-date-range"><summary>日期范围'+(state.from||state.to?' · '+esc(state.from)+' ～ '+esc(state.to):'')+'</summary><div class="pc-filter-row"><input type="date" name="from" value="'+esc(state.from)+'" aria-label="开始日期"><span>至</span><input type="date" name="to" value="'+esc(state.to)+'" aria-label="结束日期"><button class="btn">应用</button></div></details></form>';
   }
   const miniBadge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`;
   function itemRows() {
     return '<div class="table-wrap pc-table"><table><thead><tr><th><input type="checkbox" data-pc-select-all aria-label="全选本页"></th><th>截图与物料规格</th><th>单件备注</th><th>数量</th><th>提交人 / 批次</th><th>进度追踪 / 入库情况</th></tr></thead><tbody>' + data.items.map(item => {
       const isCnc = item.requestKind === 'cnc';
       const thumb = renderVisualThumb(item, { esc });
-      const titleHtml = (isCnc ? miniBadge('CNC', 'purple') : '') + `<span class="pc-item-name">${esc(item.name)}</span>`;
+      const titleHtml = (isCnc ? miniBadge('CNC', 'purple') : renderChannelBadges(item, { esc })) + `<span class="pc-item-name">${esc(item.name)}</span>`;
       const summary = renderItemSummaryBlock(item, {
         esc,
         badge: miniBadge,
@@ -71,7 +71,7 @@ export function createWorkbench(kit) {
   function requestRows() {
     return '<div class="table-wrap pc-table"><table><thead><tr><th>批次截图与包含物料</th><th>单件备注 / 申请备注</th><th>提交人 / 车组</th><th>提交日期</th><th>明细数</th><th>整批进度追踪 / 入库情况</th></tr></thead><tbody>' + data.requests.map(row => {
       const isCnc = row.requestKind === 'cnc';
-      return '<tr class="pc-clickable-row' + (state.requestId === row.id ? ' pc-current' : '') + '" data-pc-req-inspect="' + esc(row.id) + '" tabindex="0"><td><div class="pc-visual-cell">' + renderBatchThumb(row, { esc }) + '<div class="pc-item-rich"><div class="pc-item-head">' + (isCnc ? miniBadge('CNC', 'purple') : '') + '<span class="pc-item-name">' + esc(row.title) + '</span><a class="btn compact pc-open-req" href="#request/' + esc(row.id) + '">进入详情 ›</a></div>' + renderBatchItemsDigest(row, { esc }) + '</div></div></td>' +
+      return '<tr class="pc-clickable-row' + (state.requestId === row.id ? ' pc-current' : '') + '" data-pc-req-inspect="' + esc(row.id) + '" tabindex="0"><td><div class="pc-visual-cell">' + renderBatchThumb(row, { esc }) + '<div class="pc-item-rich"><div class="pc-item-head">' + (isCnc ? miniBadge('CNC', 'purple') : renderChannelBadges(row, { esc })) + '<span class="pc-item-name">' + esc(row.title) + '</span><a class="btn compact pc-open-req" href="#request/' + esc(row.id) + '">进入详情 ›</a></div>' + renderBatchItemsDigest(row, { esc }) + '</div></div></td>' +
       '<td class="pc-note-cell">' + (renderBatchNotesSummary(row, { esc }) || '<span class="muted">—</span>') + '</td>' +
       '<td><b class="pc-person-name">' + esc(row.applicantName) + '</b><div class="pc-cell-sub">' + esc(row.teamName) + '</div></td>' +
       '<td class="num">' + esc(day(row.createdAt)) + '</td>' +
@@ -84,7 +84,7 @@ export function createWorkbench(kit) {
   }
   async function requestsPage(signal) {
     const url = new URLSearchParams(location.hash.split('?')[1]||'');
-    if(url.size){for(const key of ['q','state','requestKind','date','applicant','category','from','to'])state[key]=url.get(key)||'';state.mine=url.get('mine')==='1';state.mode=url.get('mode')==='requests'?'requests':'items';}
+    if(url.size){for(const key of ['q','state','requestKind','procurementChannel','date','applicant','category','from','to'])state[key]=url.get(key)||'';state.mine=url.get('mine')==='1';state.mode=url.get('mode')==='requests'?'requests':'items';}
     const p=parameters();p.set('limit','100');p.set('offset',state.offset);
     data=await api('/workbench?'+p,{signal});if(signal.aborted)return;
     for(const item of data.items)state.cache.set(item.id,item);
@@ -188,9 +188,17 @@ export function createWorkbench(kit) {
       ? '<div class="pc-note-callout pc-note-request"><strong>整单申请备注</strong><p class="preserve">' + esc(row.notes) + '</p></div>'
       : '';
     const isCnc = row.requestKind === 'cnc';
-    const itemSlotHtml = '<h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+noteCallout+reqNoteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs"><dt>数量</dt><dd>'+item.quantity+' '+esc(item.unit)+'</dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd>'+(isCnc?'':'<dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd>')+'<dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(item.spec?'<p class="pc-spec">'+esc(item.spec)+'</p>':'')+(isCnc?'':kit.quoteUI.status(item,kit.canQuote()));
+    const branchText = isCnc ? '' : (procurementChannelLabel(row.procurementChannel) || '未区分（旧单）');
+    const invoicePair = !isCnc && row.procurementChannel === 'public_account'
+      ? '<dt>公账发票</dt><dd>' + (Number(row.invoiceCount || 0) > 0
+          ? miniBadge(`已传 ${row.invoiceCount} 份`, 'green')
+          : ['approved', 'ordered', 'received', 'stocked'].includes(row.state)
+            ? miniBadge('待补发票', 'red')
+            : miniBadge('审批后上传')) + '</dd>'
+      : '';
+    const itemSlotHtml = '<h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+noteCallout+reqNoteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs">'+(isCnc?'':'<dt>采购分支</dt><dd>'+esc(branchText)+'</dd>')+invoicePair+'<dt>数量</dt><dd>'+item.quantity+' '+esc(item.unit)+'</dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd>'+(isCnc?'':'<dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd>')+'<dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(item.spec?'<p class="pc-spec">'+esc(item.spec)+'</p>':'')+(isCnc?'':kit.quoteUI.status(item,kit.canQuote()));
 
-    const headingBadges = (isCnc ? miniBadge('CNC', 'purple') : '') + kit.stateBadge(row);
+    const headingBadges = (isCnc ? miniBadge('CNC', 'purple') : renderChannelBadges(row, { esc, includeInvoiceStatus: false })) + kit.stateBadge(row);
     const existingSlot = preserveShell ? host.querySelector('#pc-inspector-item-slot') : null;
     if (existingSlot && host.dataset.requestId === row.id) {
       const heading = host.querySelector('.pc-inspector-heading');
@@ -216,6 +224,9 @@ export function createWorkbench(kit) {
         : '';
       const canGoWarehouse = isCnc ? row.state === 'received' : ['ordered','received'].includes(row.state);
       const warehouseLink = canGoWarehouse ? '<a class="btn primary pc-full-request" href="/warehouse/#pending">'+icon('stock')+'去入库管理拍照入库</a>' : row.state==='stocked' ? '<a class="btn pc-full-request" href="/warehouse/#received">'+icon('stock')+'查看入库凭证照片</a>' : '';
+      const invoiceLink = !isCnc && row.procurementChannel === 'public_account' && ['approved', 'ordered', 'received', 'stocked'].includes(row.state)
+        ? '<a class="btn pc-full-request' + (Number(row.invoiceCount || 0) === 0 ? ' primary' : '') + '" href="#request/' + row.id + '">' + icon('file') + (Number(row.invoiceCount || 0) > 0 ? `查看 / 补充公账发票（已传 ${row.invoiceCount} 份）` : '去申请单上传公账发票') + '</a>'
+        : '';
       const manageButtons = [
         kit.canWithdrawRow?.(row) ? '<button type="button" class="btn compact primary" data-do="withdraw-request">' + icon('back') + '撤回并修改</button>' : '',
         ...(kit.canTrashRow?.(row) ? [
@@ -226,7 +237,7 @@ export function createWorkbench(kit) {
       const trashControls = manageButtons.length ? '<div class="buttons pc-inspector-manage">' + manageButtons.join('') + '</div>' : '';
       const rejectNotesBox = kit.renderRejectionNotesPanel?.(row) || '';
       host.dataset.requestId = row.id;
-      host.innerHTML='<div class="pc-inspector-heading"><span>'+icon(headingIcon)+' '+headingTitle+'</span><div class="buttons">'+headingBadges+'</div></div><div class="pc-inspector-body">'+itemSwitcher+'<div id="pc-inspector-item-slot">'+itemSlotHtml+'</div><div id="pc-inspector-req-footer"><a class="btn pc-full-request" href="#request/'+row.id+'">查看完整申请 · '+row.items.length+' 项</a>'+warehouseLink+trashControls+rejectNotesBox+kit.actionForm(kit.actionsFor(row),row)+'</div></div>';
+      host.innerHTML='<div class="pc-inspector-heading"><span>'+icon(headingIcon)+' '+headingTitle+'</span><div class="buttons">'+headingBadges+'</div></div><div class="pc-inspector-body">'+itemSwitcher+'<div id="pc-inspector-item-slot">'+itemSlotHtml+'</div><div id="pc-inspector-req-footer"><a class="btn pc-full-request" href="#request/'+row.id+'">查看完整申请 · '+row.items.length+' 项</a>'+invoiceLink+warehouseLink+trashControls+rejectNotesBox+kit.actionForm(kit.actionsFor(row),row)+'</div></div>';
     }
     for(const tr of view.querySelectorAll('tr.pc-current'))tr.classList.remove('pc-current');
     view.querySelector('tr[data-pc-row-inspect="'+CSS.escape(item.id)+'"]')?.classList.add('pc-current');
@@ -468,7 +479,7 @@ export function createWorkbench(kit) {
     if (!stage.teamId && kit.defaultTeamId) stage.teamId = kit.defaultTeamId();
     dispose();
     const stepBtn = !kit.canUseMachining || kit.canUseMachining() ? '<a class="btn" href="#machining">单件 STEP 3D 标注</a>' : '';
-    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>导入 BOM 或 STEP / DWG</b><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-screw-summary" class="pc-screw-stage-banner" role="status" hidden></div><div id="pc-stage-stock-summary" class="pc-stock-stage-banner" role="status" hidden></div><div id="pc-stage-empty" class="empty"><h2>暂无待提交清单</h2></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted" id="pc-review-progress" role="status"></p><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">未选择物料</div></div></section></aside></div>';
+    view.innerHTML='<div class="breadcrumb"><a href="#submit">'+icon('back')+' 返回按专业发起采购</a> · <a href="#requests">采购工作台</a></div><div class="heading"><div><h1>批量导入清单 / BOM</h1></div><div class="actions">'+action('template','下载 BOM 模板')+stepBtn+'</div></div><div class="pc-import-layout"><div class="stack"><section class="panel pc-drop" id="pc-drop"><div>'+icon('upload')+'<b>导入 BOM 或 STEP / DWG</b><div class="buttons">'+action('choose-import','选择文件','',true)+action('choose-folder','选择文件夹')+action('paste-toggle','从 Excel 粘贴')+'</div><input id="pc-import-files" type="file" multiple hidden accept=".zip,.xlsx,.csv,.tsv,.step,.stp,.dwg"><input id="pc-import-folder" type="file" multiple webkitdirectory hidden><p id="pc-import-progress" role="status"></p></div></section><section class="panel pc-padding" id="pc-paste" hidden><label for="pc-paste-text"><b>粘贴含表头的表格区域</b></label><textarea id="pc-paste-text" rows="6" placeholder="名称&#9;规格&#9;封装&#9;立创商城编号&#9;数量&#9;购买链接"></textarea><div class="buttons">'+action('parse-paste','解析为明细','',true)+'</div></section><section class="panel"><div class="panel-head"><h2>'+icon('list')+'待提交清单 <span class="counter" id="pc-stage-count"></span></h2></div><div class="pc-stage-tools"><label class="check-row"><input type="checkbox" id="pc-stage-all">全选</label><span id="pc-stage-selected"></span><select id="pc-bulk-category" aria-label="批量类别">'+choices(categories,'CNC')+'</select>'+action('stage-apply-category','应用类别')+'<input id="pc-bulk-quantity" type="number" min="1" value="1" aria-label="批量数量">'+action('stage-apply-quantity','应用数量')+action('stage-remove-selected','移除所选')+'</div><p class="inline-error pc-padding" id="pc-stage-issues"></p><div id="pc-stage-screw-summary" class="pc-screw-stage-banner" role="status" hidden></div><div id="pc-stage-stock-summary" class="pc-stock-stage-banner" role="status" hidden></div><div id="pc-stage-empty" class="empty"><h2>暂无待提交清单</h2></div><div class="table-wrap pc-stage-table" id="pc-stage-table"><table><thead><tr><th></th><th>#</th><th>名称 / 交付文件</th><th>类别</th><th>数量</th><th>单位</th><th>规格</th><th>单件备注</th><th>材料</th><th>预算单价</th><th>购买链接</th><th></th></tr></thead><tbody id="pc-stage-rows"></tbody></table></div></section></div><aside class="stack pc-import-side"><section class="panel"><div class="panel-head"><h2>'+icon('file')+'本次申请</h2></div><form id="pc-batch-form" class="panel-body stack">'+implicitSubmitGuard+'<label class="field"><span>日期批次标题</span><input name="title" maxlength="200" required value="'+esc(stage.title)+'"></label>'+renderChannelPicker({ value: stage.procurementChannel || '', esc })+kit.teamField(stage.teamId)+'<label class="field"><span>用途 / 交付说明</span><textarea name="notes" rows="3" maxlength="4000">'+esc(stage.notes)+'</textarea></label><p class="muted" id="pc-review-progress" role="status"></p><button type="button" class="btn primary" data-pc="stage-review" hidden>开始逐件标注</button><button type="submit" class="btn primary" name="intent" value="submit">'+icon('check')+'整批提交组长审批</button><button type="submit" class="btn" name="intent" value="save">保存整批草稿</button>'+action('stage-to-cart',icon('cart')+'并入本次采购单')+'</form></section><section class="panel"><div class="panel-head"><h2>物料快速查看</h2></div><div id="pc-stage-preview" class="pc-inline-preview"><div class="pc-preview-message">未选择物料</div></div></section></aside></div>';
     stageTable();
   }
   function merge(items) { if(stage.items.length+items.length>1000)throw new Error('每批最多 1000 项，请先提交当前批次。');stage.items.push(...items.map(item=>({...item,_key:kit.toKey()}))); }
@@ -493,7 +504,8 @@ export function createWorkbench(kit) {
     if(importBusy)throw new Error('交付文件仍在上传，请等待完成。');if(!stage.items.length)throw new Error('请先导入采购明细。');
     const issue=stage.items.find(stageIssues);if(issue)throw new Error(issue.name+'：'+stageIssues(issue));
     const values=Object.fromEntries(new FormData(form));
-    return {title:values.title.trim(),teamId:values.teamId,notes:values.notes,items:stage.items.map(kit.sendLine)};
+    const procurementChannel = String(values.procurementChannel || stage.procurementChannel || '').trim();
+    return {title:values.title.trim(),teamId:values.teamId,procurementChannel,notes:values.notes,items:stage.items.map(kit.sendLine)};
   }
   async function submitBatch(form,submit,button) {
     if (importBusy) throw Error('交付文件仍在上传。');
@@ -504,6 +516,10 @@ export function createWorkbench(kit) {
       return;
     }
     const data=payload(form);
+    if (submit && !['agency', 'public_account'].includes(data.procurementChannel)) {
+      form.querySelector('input[name="procurementChannel"]')?.focus?.();
+      throw Error('请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
+    }
     if (submit) {
       const ctx = { teamId: data.teamId || stage.teamId || '', teamName: kit.meta?.()?.teams?.find(t => t.id === (data.teamId || stage.teamId))?.name || '' };
       const sum = summarizeScrewGrades(stage.items, ctx);
@@ -564,7 +580,7 @@ export function createWorkbench(kit) {
     if(command==='stage-remove-selected'){stage.items=stage.items.filter((_,index)=>!stage.selected.has(index));stage.selected.clear();stageTable();return;}
     if(command==='stage-apply-category'||command==='stage-apply-quantity'){if(!stage.selected.size)throw new Error('请先勾选要批量修改的行。');const category=document.querySelector('#pc-bulk-category').value,quantity=Number(document.querySelector('#pc-bulk-quantity').value);if(command==='stage-apply-quantity'&&(!Number.isInteger(quantity)||quantity<1))throw new Error('数量须为正整数。');for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else { item.category=category; item._declaredCategory=category; }}stageTable();return;}
     if(command==='stage-preview'){dispose();inspectorAbort=new AbortController();return inlinePreview(stage.items[Number(target.dataset.index)],document.querySelector('#pc-stage-preview'));}
-    if(command==='stage-to-cart'){if(pendingParts().length)throw Error('请先逐件确认攻丝位置。');const form=document.querySelector('#pc-batch-form'),value=payload(form),draft=kit.cart();if(draft.items.length+stage.items.length>1000)throw new Error('购物车最多 1000 项。');const nextNote=(value.notes||'').trim();let mergedNote=draft.notes||'';if(nextNote){const curNote=mergedNote.trim();if(!curNote)mergedNote=nextNote;else if(!curNote.split('\n').map(s=>s.trim()).includes(nextNote)){mergedNote=curNote+'\n'+nextNote;if(mergedNote.length>4000)throw new Error('合并后的整单申请说明超过 4000 字上限，请先精简后再并入购物车。');}}draft.items.push(...stage.items);if(!draft.title)draft.title=value.title;draft.notes=mergedNote;if(!draft.teamId)draft.teamId=value.teamId;stage=blank();storeStage();kit.remember();kit.go('#cart');return;}
+    if(command==='stage-to-cart'){if(pendingParts().length)throw Error('请先逐件确认攻丝位置。');const form=document.querySelector('#pc-batch-form'),value=payload(form),draft=kit.cart();if(draft.items.length+stage.items.length>1000)throw new Error('购物车最多 1000 项。');const nextNote=(value.notes||'').trim();let mergedNote=draft.notes||'';if(nextNote){const curNote=mergedNote.trim();if(!curNote)mergedNote=nextNote;else if(!curNote.split('\n').map(s=>s.trim()).includes(nextNote)){mergedNote=curNote+'\n'+nextNote;if(mergedNote.length>4000)throw new Error('合并后的整单申请说明超过 4000 字上限，请先精简后再并入购物车。');}}draft.items.push(...stage.items);if(!draft.title)draft.title=value.title;draft.notes=mergedNote;if(!draft.teamId)draft.teamId=value.teamId;if(!draft.procurementChannel && value.procurementChannel)draft.procurementChannel=value.procurementChannel;stage=blank();storeStage();kit.remember();kit.go('#cart');return;}
     if(command==='inspect') {const item=state.cache.get(target.dataset.id);return inspect(item.requestId,item.id);}
     if(command==='preview-row') {
       const cached=state.cache.get(target.dataset.id);
@@ -583,12 +599,12 @@ export function createWorkbench(kit) {
     else if(command==='mode-items'||command==='mode-requests'){state.mode=command==='mode-items'?'items':'requests';state.requestId='';state.itemId='';}
     else if(command==='next'){state.offset+=100;state.requestId='';state.itemId='';}
     else if(command==='prev'){state.offset=Math.max(0,state.offset-100);state.requestId='';state.itemId='';}
-    else if(command==='reset'){Object.assign(state,{q:'',state:'',requestKind:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',requestId:'',itemId:''});resetSelection();}
+    else if(command==='reset'){Object.assign(state,{q:'',state:'',requestKind:'',procurementChannel:'',date:'',applicant:'',category:'',mine:false,from:'',to:'',requestId:'',itemId:''});resetSelection();}
     else if(command==='clear-selection'){state.selected.clear();return kit.render();}
     else if(command==='select-matching'){const p=parameters();p.set('limit','500');for(let offset=0;offset<data.total;offset+=500){p.set('offset',offset);const page=await api('/workbench?'+p);for(const item of page.items){state.selected.add(item.id);state.cache.set(item.id,item);}}return kit.render();}
     else if(command==='quote') { await kit.quoteUI.start([...state.selected],target); resetSelection();return; }
     else if(command==='export'){if(!state.selected.size)throw new Error('请先勾选要导出的物料。');target.disabled=true;try{const response=await fetchChecked('/api/procurement/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({itemIds:[...state.selected]})});exportBlob(await response.blob(),'gitpolar-procurement-'+today()+'.zip');}finally{target.disabled=false;}return;}
-    else if(command==='approve'){const ids=[...new Set([...state.selected].map(id=>state.cache.get(id)?.requestId).filter(Boolean))],requests=data.requests.filter(row=>ids.includes(row.id));if(!requests.length)throw new Error('请先勾选要审核的物料。');if(requests.some(row=>!kit.actionsFor(row).includes('approve')))throw new Error('所选批次包含无权审核或不在待审核状态的申请。');const dialog=document.querySelector('#pc-bulk-dialog');dialog.querySelector('p').textContent='所选 '+state.selected.size+' 项明细属于 '+requests.length+' 张申请。审核以整张申请为单位，将通过这些申请内的全部明细。';dialog.dataset.ids=JSON.stringify(ids);dialog.showModal();return;}
+    else if(command==='approve'){const ids=[...new Set([...state.selected].map(id=>state.cache.get(id)?.requestId).filter(Boolean))],requests=data.requests.filter(row=>ids.includes(row.id));if(!requests.length)throw new Error('请先勾选要审核的物料。');if(requests.some(row=>!kit.actionsFor(row).includes('approve')))throw new Error('所选批次包含无权审核或不在待审核状态的申请。');const agencyCnt=requests.filter(r=>r.requestKind!=='cnc'&&r.procurementChannel==='agency').length,pubCnt=requests.filter(r=>r.requestKind!=='cnc'&&r.procurementChannel==='public_account').length,cncCnt=requests.filter(r=>r.requestKind==='cnc').length;const branchBits=[agencyCnt?`走公司代理 ${agencyCnt} 张`:'',pubCnt?`走公账（需后补发票） ${pubCnt} 张`:'',cncCnt?`CNC 加工 ${cncCnt} 张`:''].filter(Boolean).join('、');const dialog=document.querySelector('#pc-bulk-dialog');dialog.querySelector('p').textContent='所选 '+state.selected.size+' 项明细属于 '+requests.length+' 张申请'+(branchBits?'（含：'+branchBits+'）':'')+'。审核以整张申请为单位，将通过这些申请内的全部明细。';dialog.dataset.ids=JSON.stringify(ids);dialog.showModal();return;}
     else if(command==='confirm-approve'){const dialog=document.querySelector('#pc-bulk-dialog'),ids=JSON.parse(dialog.dataset.ids);target.disabled=true;try{let done=0;for(const id of ids){await api('/requests/'+id+'/actions',{method:'POST',data:{action:'approve'}});done++;target.textContent='正在审核 '+done+' / '+ids.length;}notify('已审核通过 '+done+' 张申请。');state.selected.clear();}catch(error){notify('部分申请未完成：'+error.message,true);}finally{dialog.close();target.disabled=false;target.textContent='确认通过这些申请';await kit.render();}return;}
     else if(command==='close-bulk'){document.querySelector('#pc-bulk-dialog').close();return;}
     else if(command!=='refresh')return;
@@ -610,20 +626,28 @@ export function createWorkbench(kit) {
   view.addEventListener('input',event=>{
     const el=event.target;
     if(el.dataset.pcStageField){const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;if(field==='category')item._declaredCategory=el.value;item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;const hint=el.closest('tr')?.querySelector('.pc-cell-sub');if(hint){hint.textContent=stageIssues(item)||[item._stepName,item._drawingName].filter(Boolean).join(' + ')||'';hint.classList.toggle('pc-issue',Boolean(stageIssues(item)));}document.querySelector('#pc-stage-issues').textContent=stage.items.some(stageIssues)?'请先修正标记的明细。':'';if(['name','spec','material','category','note'].includes(field))updateStageScrewDom();if(['name','spec','material','category'].includes(field))scheduleStageStockMatch();}
-    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes'].includes(el.name)){stage[el.name]=el.value;if(el.name==='teamId')updateStageScrewDom();}
+    if(el.form?.id==='pc-batch-form'&&['title','teamId','notes','procurementChannel'].includes(el.name)){stage[el.name]=el.value;if(el.name==='teamId')updateStageScrewDom();}
   });
   view.addEventListener('change',event=>{const el=event.target;
     if (el.form?.id === 'pc-filter' && (el.tagName === 'SELECT' || el.type === 'checkbox')) {
       const input = Object.fromEntries(new FormData(el.form));
-      Object.assign(state, { q: (input.q || '').trim(), state: input.state || '', requestKind: input.requestKind || '', applicant: input.applicant || '', mine: Boolean(input.mine), from: input.from || '', to: input.to || '', requestId: '', itemId: '' });
+      Object.assign(state, { q: (input.q || '').trim(), state: input.state || '', requestKind: input.requestKind || '', procurementChannel: input.procurementChannel || '', applicant: input.applicant || '', mine: Boolean(input.mine), from: input.from || '', to: input.to || '', requestId: '', itemId: '' });
       if (state.from || state.to) state.date = '';
       resetSelection(); rememberView(); kit.render();
+      return;
+    }
+    if (el.form?.id === 'pc-batch-form' && el.name === 'procurementChannel') {
+      stage.procurementChannel = el.value;
+      for (const lbl of el.form.querySelectorAll('.pc-channel-option')) {
+        lbl.classList.toggle('is-selected', Boolean(lbl.querySelector('input:checked')));
+      }
+      storeStage();
       return;
     }
     if (el.dataset.pcStageField === 'process' || el.dataset.pcStageField === 'category') stageTable();
     if (el.dataset.pcStageField || el.form?.id === 'pc-batch-form') { storeStage(); if (el.name === 'teamId') updateStageScrewDom(); }
     if(el.id==='pc-import-files'||el.id==='pc-import-folder'){importFiles(el.files);el.value='';}if(el.id==='pc-stage-all'){stage.selected=new Set(el.checked?stage.items.map((_,i)=>i):[]);stageTable();}if(el.dataset.pcStageSelect!==undefined){const index=Number(el.dataset.pcStageSelect);if(el.checked)stage.selected.add(index);else stage.selected.delete(index);document.querySelector('#pc-stage-selected').textContent='已选 '+stage.selected.size+' 项';}if(el.dataset.pcSelect){if(el.checked)state.selected.add(el.dataset.pcSelect);else state.selected.delete(el.dataset.pcSelect);document.querySelector('#pc-selection').outerHTML=selectionBar();}if(el.hasAttribute('data-pc-select-all')){for(const item of data.items){if(el.checked)state.selected.add(item.id);else state.selected.delete(item.id);}for(const box of view.querySelectorAll('[data-pc-select]'))box.checked=el.checked;document.querySelector('#pc-selection').outerHTML=selectionBar();}});
-  view.addEventListener('submit',event=>{const form=event.target;if(form.id==='pc-filter'){event.preventDefault();const input=Object.fromEntries(new FormData(form));Object.assign(state,{q:input.q.trim(),state:input.state,requestKind:input.requestKind||'',applicant:input.applicant,mine:Boolean(input.mine),from:input.from,to:input.to,requestId:'',itemId:''});if(state.from||state.to)state.date='';resetSelection();rememberView();kit.render();}else if(form.id==='pc-batch-form'){event.preventDefault();const submitter=event.submitter,intent=submitter?.value;if(!submitter||submitter.hasAttribute('data-implicit-submit')||(intent!=='save'&&intent!=='submit'))return;submitBatch(form,intent==='submit',submitter).catch(error=>notify(error.message,true));}});
+  view.addEventListener('submit',event=>{const form=event.target;if(form.id==='pc-filter'){event.preventDefault();const input=Object.fromEntries(new FormData(form));Object.assign(state,{q:input.q.trim(),state:input.state,requestKind:input.requestKind||'',procurementChannel:input.procurementChannel||'',applicant:input.applicant,mine:Boolean(input.mine),from:input.from,to:input.to,requestId:'',itemId:''});if(state.from||state.to)state.date='';resetSelection();rememberView();kit.render();}else if(form.id==='pc-batch-form'){event.preventDefault();const submitter=event.submitter,intent=submitter?.value;if(!submitter||submitter.hasAttribute('data-implicit-submit')||(intent!=='save'&&intent!=='submit'))return;submitBatch(form,intent==='submit',submitter).catch(error=>notify(error.message,true));}});
   view.addEventListener('dragover',event=>{if(event.target.closest('#pc-drop')){event.preventDefault();document.querySelector('#pc-drop').classList.add('dragging');}});
   view.addEventListener('dragleave',event=>{if(event.target.closest('#pc-drop'))document.querySelector('#pc-drop').classList.remove('dragging');});
   view.addEventListener('drop',event=>{if(event.target.closest('#pc-drop')){event.preventDefault();document.querySelector('#pc-drop').classList.remove('dragging');importFiles(event.dataTransfer.files);}});

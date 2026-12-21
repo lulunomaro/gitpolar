@@ -12,6 +12,89 @@ export const ORDER_FLOW_STAGES = [
 
 export const CNC_FLOW_LABELS = ['发起采购', '组长批', 'CNC负责人批', '加工中', '待入库', '已入库'];
 
+export const PROCUREMENT_CHANNEL_OPTIONS = [
+  { id: 'agency', label: '走公司代理', shortDesc: '公司代理统一采购下单，无需补传公账发票' },
+  { id: 'public_account', label: '走公账', shortDesc: '走公账结算，审批后需在申请单中上传发票凭证' },
+];
+
+export function procurementChannelLabel(channel) {
+  if (channel === 'agency') return '走公司代理';
+  if (channel === 'public_account') return '走公账';
+  return '';
+}
+
+export function renderChannelBadges(row, { esc, includeInvoiceStatus = true } = {}) {
+  if (!row || row.requestKind === 'cnc') return '';
+  const channel = row.procurementChannel || '';
+  if (channel === 'agency') {
+    return `<span class="badge blue pc-channel-badge is-agency">走公司代理</span>`;
+  }
+  if (channel === 'public_account') {
+    const parts = [`<span class="badge amber pc-channel-badge is-public">走公账</span>`];
+    if (includeInvoiceStatus) {
+      const invCount = Number(row.invoiceCount || 0);
+      const postApproval = ['approved', 'ordered', 'received', 'stocked'].includes(row.state);
+      if (invCount > 0) {
+        parts.push(`<span class="badge green pc-invoice-badge is-done">已传发票 ${invCount} 份</span>`);
+      } else if (postApproval) {
+        parts.push(`<span class="badge red pc-invoice-badge is-pending">待补发票</span>`);
+      } else {
+        parts.push(`<span class="badge pc-invoice-badge is-later">需后补发票</span>`);
+      }
+    }
+    return parts.join('');
+  }
+  return '';
+}
+
+export function renderChannelPicker({ value = '', name = 'procurementChannel', esc } = {}) {
+  const current = value === 'agency' || value === 'public_account' ? value : '';
+  return `<fieldset class="field full pc-channel-fieldset">
+    <legend>采购分支 <span class="pc-req-star">*</span></legend>
+    <div class="pc-channel-picker" role="radiogroup" aria-label="选择采购分支">
+      ${PROCUREMENT_CHANNEL_OPTIONS.map(opt => {
+        const checked = current === opt.id;
+        return `<label class="pc-channel-option is-${esc(opt.id)}${checked ? ' is-selected' : ''}">
+          <input type="radio" name="${esc(name)}" value="${esc(opt.id)}"${checked ? ' checked' : ''}>
+          <span class="pc-channel-option-body">
+            <strong>${esc(opt.label)}</strong>
+            <small>${esc(opt.shortDesc)}</small>
+          </span>
+        </label>`;
+      }).join('')}
+    </div>
+    <small>两者均需组长审批；组长审批时可直接看到本单走公司代理还是走公账。</small>
+  </fieldset>`;
+}
+
+export function renderChannelApprovalCallout(row, { esc } = {}) {
+  if (!row || row.requestKind === 'cnc') return '';
+  const channel = row.procurementChannel || '';
+  if (channel === 'public_account') {
+    const invCount = Number(row.invoiceCount || 0);
+    const invHint = invCount > 0
+      ? `当前已上传 ${invCount} 份公账发票凭证。`
+      : '审批通过进入后续流程后，需在申请单中上传发票凭证。';
+    return `<div class="pc-channel-callout is-public" role="note">
+      <div class="pc-channel-callout-head">
+        <strong>本单采购分支：走公账</strong>
+        <span class="badge amber">需后补发票</span>
+      </div>
+      <div class="subline">${esc(invHint)}</div>
+    </div>`;
+  }
+  if (channel === 'agency') {
+    return `<div class="pc-channel-callout is-agency" role="note">
+      <div class="pc-channel-callout-head">
+        <strong>本单采购分支：走公司代理</strong>
+        <span class="badge blue">公司代理</span>
+      </div>
+      <div class="subline">由公司代理分支采购下单，无需补传公账发票。</div>
+    </div>`;
+  }
+  return '';
+}
+
 const ORDER_STAGE_NAMES = Object.fromEntries(ORDER_FLOW_STAGES);
 
 const thumbMemCache = new Map();
@@ -993,6 +1076,37 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       </div>`
     : '';
 
+  const invCount = Number(row.invoiceCount || 0);
+  const invTotal = Number(row.invoiceTotalCents || 0);
+  const invPostApproval = ['approved', 'ordered', 'received', 'stocked'].includes(st);
+  const channelBanner = row.procurementChannel === 'public_account'
+    ? `<div class="pc-invoice-tracker-callout ${invCount > 0 ? 'is-done' : invPostApproval ? 'is-pending' : 'is-upcoming'}" role="region" aria-label="走公账发票要求">
+        <div class="pc-invoice-tracker-main">
+          <div class="pc-track-Headline">
+            <span class="badge amber">走公账分支</span>
+            ${invCount > 0
+              ? `<span class="badge green">已传发票 ${invCount} 份</span>`
+              : invPostApproval
+                ? '<span class="badge red">待补发票</span>'
+                : '<span class="badge">审批后需提供发票</span>'}
+            <strong>${invCount > 0
+              ? `已上传 ${invCount} 份公账发票凭证${invTotal > 0 ? `（合计 ¥${(invTotal / 100).toFixed(2)}）` : ''}`
+              : invPostApproval
+                ? '本单走公账分支，请在下方「公账发票凭证」处补充上传发票'
+                : '本单走公账分支，待组长审批通过进入后续流程后需提供发票'}</strong>
+          </div>
+        </div>
+        ${invPostApproval ? `<button type="button" class="btn compact${invCount === 0 ? ' primary' : ''}" data-do="scroll-invoice">${icon('file')}${invCount > 0 ? '查看 / 补充发票' : '去上传发票'}</button>` : ''}
+      </div>`
+    : row.procurementChannel === 'agency'
+      ? `<div class="pc-invoice-tracker-callout is-agency" role="region" aria-label="采购分支说明">
+          <div class="pc-track-Headline">
+            <span class="badge blue">走公司代理分支</span>
+            <span class="subline">本单走公司代理采购，需组长审批与采购跟进，无需补传公账发票。</span>
+          </div>
+        </div>`
+      : '';
+
   return `<section class="panel pc-tracker-banner" aria-label="本批采购进度追踪">
     <div class="pc-tracker-grid pc-tracker-grid-5">
       ${steps.map(step => `<div class="pc-tracker-card" data-state="${step.state}">
@@ -1006,6 +1120,7 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       </div>`).join('')}
     </div>
     ${orderFlowStrip}
+    ${channelBanner}
     ${pickupCallout}
   </section>`;
 }

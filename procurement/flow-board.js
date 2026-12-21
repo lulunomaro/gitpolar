@@ -3,6 +3,7 @@ import {
   ORDER_FLOW_STAGES,
   renderBatchNotesSummary,
   renderBatchThumb,
+  renderChannelBadges,
   renderItemProgressCell,
   renderItemSummaryBlock,
   renderVisualThumb
@@ -312,7 +313,7 @@ function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money, time,
         ${renderBatchThumb(row, { esc })}
         <div class="pc-item-rich">
           <div class="pc-track-Headline">
-            ${isCnc ? '<span class="badge purple">CNC</span>' : ''}
+            ${isCnc ? '<span class="badge purple">CNC</span>' : renderChannelBadges(row, { esc })}
             <a class="item-name" href="${esc(reqHash(row.id))}">${esc(row.title)}</a>
             <span class="badge ${badgeTone}">${esc(stageText)}</span>
             <span class="badge">${esc(row.teamName || '未分组')}</span>
@@ -364,7 +365,7 @@ function renderFlatItemsView(requests, { esc, money, badge, reqHash }) {
       ].filter(Boolean).join('') || '<span class="muted">—</span>'}</td>
       <td>
         <div><a href="${esc(reqHash(parent.id))}"><strong>${esc(parent.title)}</strong></a></div>
-        <div class="subline">${esc(parent.teamName)} · ${esc(parent.applicantName)}</div>
+        <div class="subline">${renderChannelBadges(parent, { esc })}${esc(parent.teamName)} · ${esc(parent.applicantName)}</div>
       </td>
       <td class="num"><div><strong>${esc(it.quantity)} ${esc(it.unit)}</strong></div><div class="subline">${it.unitPriceCents ? money(it.unitPriceCents) : '待核价'}</div></td>
       <td>${renderItemProgressCell(it, parent, { esc })}</td>
@@ -421,9 +422,20 @@ export function renderProgressOverviewPage({
       ${option('cnc', 'CNC 加工', filters.requestKind || '')}
     </select>`;
 
+  const channelSelect = filters.requestKind === 'cnc'
+    ? ''
+    : `<select name="procurementChannel" aria-label="采购分支">
+        ${option('', '全部采购分支', filters.procurementChannel || '')}
+        ${option('agency', '走公司代理', filters.procurementChannel || '')}
+        ${option('public_account', '走公账', filters.procurementChannel || '')}
+        ${option('invoice_pending', '公账 · 待补发票', filters.procurementChannel || '')}
+        ${option('invoice_uploaded', '公账 · 已传发票', filters.procurementChannel || '')}
+      </select>`;
+
   const filterBar = `<form id="progress-filter-form" class="panel panel-body pc-flow-filter-bar">
-    <label class="search-box pc-flow-search">${icon('search')}<input name="q" type="search" maxlength="200" value="${esc(filters.q || '')}" placeholder="搜索采购单、CNC单、物料名称、订单号、快递单号、取件码…"></label>
+    <label class="search-box pc-flow-search">${icon('search')}<input name="q" type="search" maxlength="200" value="${esc(filters.q || '')}" placeholder="搜索采购单、CNC单、物料名称、发票号、订单号、取件码…"></label>
     ${kindSelect}
+    ${channelSelect}
     ${teamSelect}
     <label class="pc-flow-check"><input type="checkbox" name="mine" value="1"${filters.mine ? ' checked' : ''}>仅看我提交的</label>
     <label class="pc-flow-check"><input type="checkbox" name="hideStocked" value="1"${filters.hideStocked ? ' checked' : ''}>隐藏已全部入库</label>
@@ -432,7 +444,7 @@ export function renderProgressOverviewPage({
       <button type="button" class="btn compact ${filters.viewMode === 'items' ? 'primary' : ''}" data-flow-mode="items">按单件物料明细</button>
     </div>
     <button class="btn compact" type="submit">查询</button>
-    ${(filters.q || filters.teamId || filters.stage || filters.requestKind || filters.mine || filters.hideStocked)
+    ${(filters.q || filters.teamId || filters.stage || filters.requestKind || filters.procurementChannel || filters.mine || filters.hideStocked)
       ? `<button type="button" class="btn compact" data-do="reset-progress-filters">重置筛选</button>`
       : ''}
   </form>`;

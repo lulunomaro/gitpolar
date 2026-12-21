@@ -97,8 +97,9 @@ export function quoteWorkflow({canQuote,requestHeader,logEvent,text}) {
   }
   function returnPart(user,batchId,row,reason,at) {
     const parent=requestHeader(user,row.requestId),id=randomUUID(),newItemId=randomUUID();
-    db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,created_at,updated_at)
-      VALUES(?,?,?,?,?,'rejected',?,?)`).run(id,'修订 · '+row.name,parent.teamId,parent.applicantId,'',at,at);
+    const parentChannel = (parent.requestKind || 'procurement') === 'cnc' ? '' : (parent.procurementChannel || '');
+    db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,procurement_channel,created_at,updated_at)
+      VALUES(?,?,?,?,?,'rejected',?,?,?)`).run(id,'修订 · '+row.name,parent.teamId,parent.applicantId,'',parentChannel,at,at);
     db.prepare(`INSERT INTO pc_items(id,request_id,ordinal,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note)
       SELECT ?,?,0,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note FROM pc_items WHERE id=?`).run(newItemId,id,row.id);
     db.prepare('INSERT INTO pc_item_images(item_id,file_id,ordinal) SELECT ?,file_id,ordinal FROM pc_item_images WHERE item_id=? ORDER BY ordinal').run(newItemId,row.id);

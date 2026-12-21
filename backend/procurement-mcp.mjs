@@ -498,6 +498,7 @@ const TOOLS = [
         teamId: { type: 'string', description: '车组 ID，例如 mechanical' },
         state: { type: 'string', description: '状态：draft/submitted/rejected/approved/ordered/received/stocked/machining' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'], description: '申请类型' },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account', 'invoice_pending', 'invoice_uploaded'], description: '采购分支筛选：agency(走公司代理)/public_account(走公账)/invoice_pending(公账待补发票)/invoice_uploaded(公账已传发票)' },
         q: { type: 'string', description: '搜索关键词（标题、物料名、规格、单号等）' },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回最大条数，默认 50' },
       },
@@ -507,7 +508,7 @@ const TOOLS = [
       const args = assertObjectArgs(rawArgs);
       if (args.teamId) assertTeamAllowed(ctx.teamIds, String(args.teamId).trim());
       const limit = Math.max(1, Math.min(200, Math.trunc(Number(args.limit) || 50)));
-      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'q']);
+      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'procurementChannel', 'q']);
       return procurementService.transaction(() => {
         const all = filterByTeams(procurementService.listRequests(ctx.actor, params), ctx.teamIds);
         return { total: all.length, requests: all.slice(0, limit) };
@@ -560,6 +561,7 @@ const TOOLS = [
         teamId: { type: 'string' },
         state: { type: 'string' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'] },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account', 'invoice_pending', 'invoice_uploaded'] },
         category: { type: 'string' },
         q: { type: 'string' },
         offset: { type: 'integer', minimum: 0 },
@@ -570,7 +572,7 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       if (args.teamId) assertTeamAllowed(ctx.teamIds, String(args.teamId).trim());
-      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'category', 'q', 'offset', 'limit']);
+      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'procurementChannel', 'category', 'q', 'offset', 'limit']);
       if (!params.get('limit')) params.set('limit', '50');
       return procurementService.transaction(() => {
         if (!ctx.teamIds.length) return procurementService.workbench(ctx.actor, params);
@@ -591,6 +593,7 @@ const TOOLS = [
       properties: {
         teamId: { type: 'string' },
         stage: { type: 'string' },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account', 'invoice_pending', 'invoice_uploaded'] },
         q: { type: 'string' },
       },
       additionalProperties: false,
@@ -598,7 +601,7 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       if (args.teamId) assertTeamAllowed(ctx.teamIds, String(args.teamId).trim());
-      const params = makeSearchParams(args, ['teamId', 'stage', 'q']);
+      const params = makeSearchParams(args, ['teamId', 'stage', 'procurementChannel', 'q']);
       return procurementService.transaction(() => {
         const overview = procurementService.progressOverview(ctx.actor, params);
         if (!ctx.teamIds.length) return overview;
@@ -620,6 +623,7 @@ const TOOLS = [
         teamId: { type: 'string' },
         state: { type: 'string' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'] },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account', 'invoice_pending', 'invoice_uploaded'] },
         category: { type: 'string' },
         q: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 500 },
@@ -630,7 +634,7 @@ const TOOLS = [
       const args = assertObjectArgs(rawArgs);
       if (args.teamId) assertTeamAllowed(ctx.teamIds, String(args.teamId).trim());
       const limit = Math.max(1, Math.min(500, Math.trunc(Number(args.limit) || 200)));
-      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'category', 'q']);
+      const params = makeSearchParams(args, ['teamId', 'state', 'requestKind', 'procurementChannel', 'category', 'q']);
       return procurementService.transaction(() => {
         const requests = filterByTeams(procurementService.reportRequests(ctx.actor, params), ctx.teamIds);
         const allowedReqIds = new Set(requests.map(r => r.id));
@@ -709,6 +713,7 @@ const TOOLS = [
         title: { type: 'string' },
         teamId: { type: 'string' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'] },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account'], description: '普通采购分支：agency(走公司代理) 或 public_account(走公账，审批后需提供发票)' },
         notes: { type: 'string' },
         submit: { type: 'boolean' },
         items: { type: 'array', minItems: 1 },
@@ -741,6 +746,7 @@ const TOOLS = [
         requestId: { type: 'string' },
         title: { type: 'string' },
         teamId: { type: 'string' },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account'], description: '普通采购分支：agency(走公司代理) 或 public_account(走公账)' },
         notes: { type: 'string' },
         submit: { type: 'boolean' },
         items: { type: 'array' },
@@ -809,6 +815,7 @@ const TOOLS = [
         supplier: { type: 'string' },
         trackingNumber: { type: 'string' },
         teamId: { type: 'string' },
+        procurementChannel: { type: 'string', enum: ['agency', 'public_account'] },
       },
       additionalProperties: false,
     },

@@ -56,17 +56,26 @@ const logistics = createLogisticsController({
 export const startCainiaoAutoSync = () => logistics.startBackgroundAutoSyncLoop();
 const roles = ['member', 'lead', 'buyer', 'storekeeper'];
 const states = ['draft', 'submitted', 'rejected', 'approved', 'ordered', 'received', 'stocked'];
+const procurementChannels = ['agency', 'public_account'];
+const procurementChannelLabels = { agency: '走公司代理', public_account: '走公账' };
+const invoiceStates = new Set(['approved', 'ordered', 'received', 'stocked']);
 const fileDirectory = join(procurementRoot, 'files');
 const thumbDirectory = join(procurementRoot, 'thumbs');
 const fileLimit = 64 * 1024 * 1024;
 const imageLimit = 16 * 1024 * 1024;
+const invoiceLimit = 32 * 1024 * 1024;
 const thumbLimit = 512 * 1024;
 const maxQuantity = 1_000_000;
 const maxImagesPerItem = 10;
 const maxImagesPerRequest = 10;
+const maxInvoicesPerRequest = 30;
 const imageExtensions = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
 const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const invoiceExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.ofd', '.xml'];
+const invoiceImageMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const invoiceMimes = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'application/ofd', 'application/xml']);
 const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const pdfMagic = Buffer.from('%PDF-');
 export const TRASH_RETENTION_DAYS = 30;
 const trashRetentionMs = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const trashCleanupIntervalMs = 60 * 60 * 1000;
@@ -147,6 +156,19 @@ db.exec(`
     UNIQUE(request_id, file_id)
   );
   CREATE INDEX IF NOT EXISTS pc_request_images_file ON pc_request_images(file_id);
+  CREATE TABLE IF NOT EXISTS pc_request_invoices (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES pc_requests(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL REFERENCES pc_files(id),
+    invoice_no TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL DEFAULT 0 CHECK(amount_cents >= 0),
+    note TEXT NOT NULL DEFAULT '',
+    uploader_id INTEGER NOT NULL REFERENCES users(id),
+    uploader_name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS pc_request_invoices_req ON pc_request_invoices(request_id, created_at);
+  CREATE INDEX IF NOT EXISTS pc_request_invoices_file ON pc_request_invoices(file_id);
   CREATE TABLE IF NOT EXISTS pc_pending_file_deletes (
     file_id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
@@ -200,10 +222,12 @@ ensureColumn('pc_requests', 'trash_type', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'trash_reason', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'superseded_by_id', 'TEXT REFERENCES pc_requests(id) ON DELETE SET NULL');
 ensureColumn('pc_requests', 'request_kind', "TEXT NOT NULL DEFAULT 'procurement'");
+ensureColumn('pc_requests', 'procurement_channel', "TEXT NOT NULL DEFAULT ''");
 db.exec(`
   CREATE INDEX IF NOT EXISTS pc_items_archive ON pc_items(archive_file_id) WHERE archive_file_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pc_requests_trashed ON pc_requests(trashed_at) WHERE trashed_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pc_requests_kind_state ON pc_requests(request_kind, state);
+  CREATE INDEX IF NOT EXISTS pc_requests_channel_state ON pc_requests(procurement_channel, state);
 `);
 function ensureProcurementTriggers() {
   const expected = [
@@ -740,15 +764,17 @@ export function procurementNavigation(user, roles = myRoles(user), chief = isChi
 }
 
 function listRevocableRequests(user) {
-  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,
+  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.team_id AS teamId,t.name AS teamName,
     r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
     r.order_reference AS orderReference,r.tracking_number AS trackingNumber,r.created_at AS createdAt,r.updated_at AS updatedAt,
     (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id) AS itemCount
     ${summaryFrom}
     WHERE r.trashed_at IS NULL AND r.applicant_id=$uid AND r.state IN ('draft','rejected','submitted','approved')
     ORDER BY r.updated_at DESC,r.rowid DESC LIMIT 30`).all({$uid: user.id});
-  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,requestKind,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
-    id, title, state, requestKind: requestKind || 'procurement', teamId, teamName, itemCount, createdAt, updatedAt
+  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,requestKind,procurementChannel,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
+    id, title, state, requestKind: requestKind || 'procurement',
+    procurementChannel: (requestKind || 'procurement') === 'cnc' ? '' : (procurementChannel || ''),
+    teamId, teamName, itemCount, createdAt, updatedAt
   }));
 }
 
@@ -814,6 +840,11 @@ function meta(user) {
   return {
     ...navigation, user, projectManager, isOrgLeader, teams,
     assignments:navigation.manageDuties ? assignments : assignments.filter(a => a.userId === user.id), myRoles: roles, states,
+    procurementChannels: [
+      { id: 'agency', label: '走公司代理' },
+      { id: 'public_account', label: '走公账' },
+    ],
+    procurementChannelLabels,
     logisticsStages, logisticsStageLabels,
     rosterEnabled, membership:user.membership, procurementChief, chief:chiefs[0] || null, chiefs,
     cncManager, cncPrincipal:cncManagers[0] || null, cncManagers,
@@ -921,7 +952,7 @@ const scope = user => ({$uid:user.id, $pm:Number(isProjectManagerDuty(user)),
   $chief:Number(isChief(user)), $cnc:Number(isCncManager(user)), $cainiao:Number(isCainiaoManager(user))});
 const rejectActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return')";
 const rejectNoteActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return','reject_note')";
-const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title,r.notes,r.request_kind AS requestKind,r.team_id AS teamId,t.name AS teamName,r.state,
+const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.team_id AS teamId,t.name AS teamName,r.state,
   r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
   r.created_at AS createdAt,r.updated_at AS updatedAt,
   r.trashed_at AS trashedAt,r.trashed_by AS trashedBy,r.trashed_by_name AS trashedByName,
@@ -931,6 +962,8 @@ const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title
   (SELECT COUNT(*) FROM pc_items i JOIN pc_stock_receipts s ON s.item_id=i.id WHERE i.request_id=r.id${catFilter} AND ${activeLine}) AS stockedItemCount,
   (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id${catFilter} AND (EXISTS(SELECT 1 FROM pc_quote_lines q WHERE q.item_id=i.id AND q.state='returned') OR EXISTS(SELECT 1 FROM pc_item_returns ir WHERE ir.item_id=i.id))) AS returnedItemCount,
   (SELECT COUNT(*) FROM pc_items i JOIN pc_quote_lines q ON q.item_id=i.id AND q.state IN ('pending','issue') WHERE i.request_id=r.id${catFilter}) AS quotePendingCount,
+  (SELECT COUNT(*) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceCount,
+  (SELECT COALESCE(SUM(inv.amount_cents),0) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceTotalCents,
   (SELECT e.action FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventAction,
   (SELECT e.actor_name FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectNoteActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventActor,
   (SELECT e.note FROM pc_events e WHERE e.request_id=r.id AND e.action IN ${rejectNoteActionSql} ORDER BY e.id DESC LIMIT 1) AS lastEventNote,
@@ -999,6 +1032,89 @@ function loadRequestImagesMap(requestIds) {
         size: r.size,
         mimeType: r.mimeType,
         url: `/api/procurement/files/${r.id}`,
+      });
+    }
+  }
+  return map;
+}
+
+function normalizeProcurementChannel(raw, { requestKind = 'procurement', fallback = '', allowEmpty = true } = {}) {
+  if (requestKind === 'cnc') return '';
+  if (raw === undefined || raw === null) return fallback;
+  const value = text(raw, '采购分支', 32);
+  if (!value) {
+    if (allowEmpty) return '';
+    fail(400, '请先选择采购分支（走公司代理或走公账）。');
+  }
+  if (!procurementChannels.includes(value)) {
+    fail(400, '未知的采购分支，请选择「走公司代理」或「走公账」。');
+  }
+  return value;
+}
+
+function channelDisplayLabel(channel) {
+  return procurementChannelLabels[channel] || '';
+}
+
+function canManageRequestInvoices(user, request) {
+  if (!user || !request || request.trashedAt) return false;
+  if ((request.requestKind || 'procurement') === 'cnc' || request.procurementChannel !== 'public_account') return false;
+  if (!invoiceStates.has(request.state)) return false;
+  return Boolean(
+    request.applicantId === user.id
+    || leadsTeam(user.id, request.teamId)
+    || isChief(user)
+    || isProjectManagerDuty(user)
+    || user.superAdmin
+    || (user.role === 'admin' && !user.personalOnly)
+  );
+}
+
+function canDeleteInvoiceRow(user, request, invoice) {
+  if (!user || !request || !invoice || request.trashedAt) return false;
+  if ((request.requestKind || 'procurement') === 'cnc' || request.procurementChannel !== 'public_account') return false;
+  if (!invoiceStates.has(request.state)) return false;
+  return Boolean(
+    invoice.uploaderId === user.id
+    || leadsTeam(user.id, request.teamId)
+    || isChief(user)
+    || isProjectManagerDuty(user)
+    || user.superAdmin
+    || (user.role === 'admin' && !user.personalOnly)
+  );
+}
+
+function loadRequestInvoicesMap(requestIds) {
+  const map = new Map();
+  if (!requestIds?.length) return map;
+  const uniqueIds = [...new Set(requestIds.filter(Boolean))];
+  for (let start = 0; start < uniqueIds.length; start += SQL_IN_CHUNK) {
+    const chunk = uniqueIds.slice(start, start + SQL_IN_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT inv.id, inv.request_id AS requestId, inv.file_id AS fileId,
+      inv.invoice_no AS invoiceNo, inv.amount_cents AS amountCents, inv.note,
+      inv.uploader_id AS uploaderId, inv.uploader_name AS uploaderName, inv.created_at AS createdAt,
+      f.name AS fileName, f.size AS fileSize, f.mime_type AS mimeType
+      FROM pc_request_invoices inv JOIN pc_files f ON f.id=inv.file_id
+      WHERE inv.request_id IN (${placeholders})
+      ORDER BY inv.created_at DESC, inv.rowid DESC`).all(...chunk);
+    for (const r of rows) {
+      if (!map.has(r.requestId)) map.set(r.requestId, []);
+      map.get(r.requestId).push({
+        id: r.id,
+        requestId: r.requestId,
+        fileId: r.fileId,
+        fileName: r.fileName,
+        fileSize: r.fileSize,
+        mimeType: r.mimeType,
+        url: `/api/procurement/files/${r.fileId}`,
+        downloadUrl: `/api/procurement/files/${r.fileId}?download=1`,
+        invoiceNo: r.invoiceNo || '',
+        amountCents: Number(r.amountCents || 0),
+        note: r.note || '',
+        uploaderId: r.uploaderId,
+        uploaderName: r.uploaderName,
+        createdAt: r.createdAt,
       });
     }
   }
@@ -1205,6 +1321,10 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
     row.chiefName = chiefName;
     row.cncManagerName = cncManagerName;
     row.requestKind = row.requestKind || 'procurement';
+    row.procurementChannel = row.requestKind === 'cnc' ? '' : (row.procurementChannel || '');
+    row.invoiceCount = Number(row.invoiceCount || 0);
+    row.invoiceTotalCents = Number(row.invoiceTotalCents || 0);
+    row.invoiceRequired = row.requestKind !== 'cnc' && row.procurementChannel === 'public_account';
     row.returnedFrom = returnedFromMap.get(row.id) || null;
     const rawItemNotes = itemNotesMap.get(row.id) || [];
     const preferActiveNotes = !row.trashedAt && Number(row.activeItemCount) > 0;
@@ -1272,7 +1392,9 @@ function reportRequests(user, params) {
 
 function reportItems(user, params) {
   const {where,bindings} = reportFilter(user,params);
-  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.request_kind AS requestKind,r.created_at AS createdAt,r.state,t.name AS teamName,
+  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.created_at AS createdAt,r.state,t.name AS teamName,
+    (SELECT COUNT(*) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceCount,
+    (SELECT COALESCE(SUM(inv.amount_cents),0) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceTotalCents,
     COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,i.id AS itemId,i.name,i.spec,i.note,i.quantity,i.unit,
     i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.vendor,${categorySql('i')} AS category,
     sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom +
@@ -1303,6 +1425,19 @@ function requestFilter(user, params) {
     conditions.push('r.request_kind=$requestKind');
     bindings.$requestKind = requestKind;
   }
+  const procurementChannel = params.get('procurementChannel');
+  if (procurementChannel) {
+    if (procurementChannel === 'agency' || procurementChannel === 'public_account') {
+      conditions.push("r.request_kind='procurement' AND r.procurement_channel=$procurementChannel");
+      bindings.$procurementChannel = procurementChannel;
+    } else if (procurementChannel === 'invoice_pending') {
+      conditions.push("r.request_kind='procurement' AND r.procurement_channel='public_account' AND r.state IN ('approved','ordered','received','stocked') AND NOT EXISTS (SELECT 1 FROM pc_request_invoices inv WHERE inv.request_id=r.id)");
+    } else if (procurementChannel === 'invoice_uploaded') {
+      conditions.push("r.request_kind='procurement' AND r.procurement_channel='public_account' AND EXISTS (SELECT 1 FROM pc_request_invoices inv WHERE inv.request_id=r.id)");
+    } else {
+      fail(400, '未知采购分支筛选条件。');
+    }
+  }
   const state = params.get('state');
   if (state) {
     if (state === 'machining') {
@@ -1320,6 +1455,7 @@ function requestFilter(user, params) {
     conditions.push(`(instr(lower(r.title),lower($q)) OR instr(lower(r.notes),lower($q)) OR instr(lower(r.id),lower($q)) OR instr(lower(t.name),lower($q))
       OR instr(lower(u.username),lower($q)) OR instr(lower(u.display_name),lower($q))
       OR EXISTS (SELECT 1 FROM pc_stock_receipts sr WHERE sr.request_id=r.id AND instr(lower(sr.actor_name),lower($q)))
+      OR EXISTS (SELECT 1 FROM pc_request_invoices inv WHERE inv.request_id=r.id AND (instr(lower(inv.invoice_no),lower($q)) OR instr(lower(inv.note),lower($q))))
       OR EXISTS (SELECT 1 FROM pc_items i WHERE i.request_id=r.id AND (instr(lower(i.name),lower($q)) OR instr(lower(i.spec),lower($q)) OR instr(lower(i.note),lower($q)) OR instr(lower(i.vendor),lower($q))))
       OR (${parcelVisible} AND EXISTS (SELECT 1 FROM pc_parcels p WHERE p.request_id=r.id AND (instr(lower(p.tracking_number),lower($q)) OR instr(lower(p.order_reference),lower($q)) OR instr(lower(p.pickup_code),lower($q)) OR instr(lower(p.pickup_station),lower($q))))))`);
     bindings.$q = query;
@@ -1380,7 +1516,7 @@ function workbench(user, params) {
   const chiefName = chiefNamesText();
   const cncManagerName = cncManagerNamesText();
   const leadsByTeam = new Map();
-  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
+  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
   const itemImagesMap = loadItemImagesMap(rawItems.map(it => it.id));
   const items = rawItems.map(item => {
     const parent = reqMap.get(item.requestId);
@@ -1390,9 +1526,15 @@ function workbench(user, params) {
       leads = leadsByTeam.get(item.teamId);
     }
     const imgs = itemImagesMap.get(item.id) || [];
+    const reqKind = item.requestKind || 'procurement';
+    const procChannel = reqKind === 'cnc' ? '' : (item.procurementChannel || '');
     return {
       ...item,
-      requestKind: item.requestKind || 'procurement',
+      requestKind: reqKind,
+      procurementChannel: procChannel,
+      invoiceCount: parent?.invoiceCount ?? 0,
+      invoiceTotalCents: parent?.invoiceTotalCents ?? 0,
+      invoiceRequired: reqKind !== 'cnc' && procChannel === 'public_account',
       meta: JSON.parse(item.meta || '{}'),
       images: imgs,
       imageFileIds: imgs.map(img => img.id),
@@ -1432,6 +1574,8 @@ function detail(user, id, { allowTrashed = false } = {}) {
   const request = requestHeader(user, id, { allowTrashed });
   const reviewers = reviewLeads(request.teamId);
   request.requestKind = request.requestKind || 'procurement';
+  request.procurementChannel = request.requestKind === 'cnc' ? '' : (request.procurementChannel || '');
+  request.invoiceRequired = request.requestKind !== 'cnc' && request.procurementChannel === 'public_account';
   request.leads = reviewers.map(row => row.name);
   request.reviewerIds = reviewers.map(row => row.id);
   request.chiefName = chiefNamesText();
@@ -1459,6 +1603,14 @@ function detail(user, id, { allowTrashed = false } = {}) {
   const reqImgs = loadRequestImagesMap([id]).get(id) || [];
   request.images = reqImgs;
   request.imageFileIds = reqImgs.map(img => img.id);
+  const reqInvoices = (loadRequestInvoicesMap([id]).get(id) || []).map(inv => ({
+    ...inv,
+    canDelete: canDeleteInvoiceRow(user, request, inv),
+  }));
+  request.invoices = reqInvoices;
+  request.invoiceCount = reqInvoices.length;
+  request.invoiceTotalCents = reqInvoices.reduce((sum, inv) => sum + Number(inv.amountCents || 0), 0);
+  request.canManageInvoices = canManageRequestInvoices(user, request);
   request.itemReceipts = Object.fromEntries(
     db.prepare(`SELECT sr.item_id AS itemId,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,
       (EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasPhoto
@@ -1514,7 +1666,7 @@ function detail(user, id, { allowTrashed = false } = {}) {
 function emitProcurementEventNotifications(requestId, action, actor, note, at, notifyOptions = {}) {
   if (notifyOptions.skipNotify) return;
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.request_kind AS requestKind, r.team_id AS teamId, t.name AS teamName, r.applicant_id AS applicantId,
+    SELECT r.id, r.title, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName, r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name,''), u.username) AS applicantName
     FROM pc_requests r
     JOIN pc_teams t ON t.id = r.team_id
@@ -1525,9 +1677,17 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
 
   const isCnc = reqRow.requestKind === 'cnc';
   const kindLabel = isCnc ? 'CNC 加工单' : '采购单';
+  const channel = isCnc ? '' : (reqRow.procurementChannel || '');
+  const channelShort = channel === 'public_account' ? '走公账' : channel === 'agency' ? '走公司代理' : '';
+  const channelTag = channelShort ? ` · ${channelShort}` : '';
+  const channelDesc = channel === 'public_account'
+    ? ' · 走公账（后续需提供发票）'
+    : channel === 'agency'
+      ? ' · 走公司代理'
+      : '';
   const actorName = getUserDisplayName(actor);
   const reqLink = `/procurement/#request/${encodeURIComponent(requestId)}`;
-  const meta = { requestId, action, requestKind: reqRow.requestKind || 'procurement', teamId: reqRow.teamId, teamName: reqRow.teamName };
+  const meta = { requestId, action, requestKind: reqRow.requestKind || 'procurement', procurementChannel: channel, teamId: reqRow.teamId, teamName: reqRow.teamName };
 
   if (action === 'submit') {
     const leads = new Set(db.prepare('SELECT user_id FROM pc_effective_team_leads WHERE team_id=?').all(reqRow.teamId).map(r => r.user_id));
@@ -1545,15 +1705,15 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
             ? `【待组长初审 · CNC】${reqRow.title}`
             : `【新 CNC 加工单提交】${reqRow.title}`)
         : (isL && isH
-          ? `【待组长/采购审批】${reqRow.title}`
+          ? `【待组长/采购审批${channelTag}】${reqRow.title}`
           : isL
-            ? `【待组长初审】${reqRow.title}`
-            : `【新采购单提交】${reqRow.title}`);
+            ? `【待组长初审${channelTag}】${reqRow.title}`
+            : `【新采购单提交${channelTag}】${reqRow.title}`);
       const desc = isL
-        ? `${reqRow.teamName} · 申请人：${reqRow.applicantName}，请前往完成初审${note ? ' · ' + note : ''}`
+        ? `${reqRow.teamName}${channelDesc} · 申请人：${reqRow.applicantName}，请前往完成初审${note ? ' · ' + note : ''}`
         : isCnc
           ? `${reqRow.teamName} · 申请人：${reqRow.applicantName}（待组长批后流转至 CNC 负责人审批加工）${note ? ' · ' + note : ''}`
-          : `${reqRow.teamName} · 申请人：${reqRow.applicantName}（待组长初审后流转至采购审批）${note ? ' · ' + note : ''}`;
+          : `${reqRow.teamName}${channelDesc} · 申请人：${reqRow.applicantName}（待组长初审后流转至采购审批）${note ? ' · ' + note : ''}`;
       createNotification({
         recipients: [uid],
         category: 'procurement_approval',
@@ -1577,10 +1737,10 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
         recipients: handlers,
         category: 'procurement_approval',
         eventType: isCnc ? 'cnc_lead_approved' : 'procurement_lead_approved',
-        title: isCnc ? `【待 CNC 负责人审批】${reqRow.title}` : `【待采购审批】${reqRow.title}`,
+        title: isCnc ? `【待 CNC 负责人审批】${reqRow.title}` : `【待采购审批${channelTag}】${reqRow.title}`,
         body: isCnc
           ? `${reqRow.teamName}组长 ${actorName} 已审批通过（申请人：${reqRow.applicantName}），请前往审批并安排 CNC 加工${note ? ' · ' + note : ''}`
-          : `${reqRow.teamName}组长 ${actorName} 已初审通过（申请人：${reqRow.applicantName}），请前往审批或下单${note ? ' · ' + note : ''}`,
+          : `${reqRow.teamName}组长 ${actorName} 已初审通过${channelDesc}（申请人：${reqRow.applicantName}），请前往审批或下单${note ? ' · ' + note : ''}`,
         linkUrl: reqLink,
         actor,
         meta,
@@ -1595,7 +1755,29 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
         title: `你的${kindLabel}「${reqRow.title}」已通过组长初审`,
         body: isCnc
           ? `${actorName} 已审批通过，现已流转至 CNC 负责人审批${note ? ' · 备注：' + note : ''}`
-          : `${actorName} 已初审通过，现已流转至采购负责人审批${note ? ' · 备注：' + note : ''}`,
+          : `${actorName} 已初审通过${channel === 'public_account' ? '（走公账分支，后续请记得上传发票凭证）' : ''}，现已流转至采购负责人审批${note ? ' · 备注：' + note : ''}`,
+        linkUrl: reqLink,
+        actor,
+        meta,
+        at,
+      });
+    }
+    return;
+  }
+
+  if (action === 'invoice_add') {
+    const targets = [...new Set([
+      reqRow.applicantId,
+      ...db.prepare('SELECT user_id FROM pc_effective_team_leads WHERE team_id=?').all(reqRow.teamId).map(r => r.user_id),
+      ...db.prepare('SELECT user_id FROM pc_effective_chiefs').all().map(r => r.user_id),
+    ])].filter(uid => uid !== actor?.id);
+    if (targets.length) {
+      createNotification({
+        recipients: targets,
+        category: 'procurement_progress',
+        eventType: 'procurement_invoice_add',
+        title: `【公账发票已上传】${reqRow.title}`,
+        body: `${actorName} 为「${reqRow.teamName}」走公账采购单上传了发票凭证${note ? ' · ' + note : ''}`,
         linkUrl: reqLink,
         actor,
         meta,
@@ -1672,6 +1854,7 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
     restore: { title: `你的${kindLabel}「${reqRow.title}」已从回收站恢复`, prefix: `${actorName} 恢复了该${kindLabel}` },
     superseded: { title: `你的${kindLabel}「${reqRow.title}」已被修订单替代`, prefix: `${actorName} 处理了全部退回货品的替代` },
     edit: { title: `你的${kindLabel}「${reqRow.title}」被修改`, prefix: `${actorName} 编辑了你的申请` },
+    invoice_remove: { title: `你的公账采购单「${reqRow.title}」移除了发票凭证`, prefix: `${actorName} 删除了一条发票附件` },
   };
 
   const spec = progressMap[action];
@@ -1775,6 +1958,9 @@ function retainedRequestFiles(requestId) {
     ids.add(row.file_id);
   }
   for (const row of db.prepare('SELECT file_id FROM pc_request_images WHERE request_id=?').all(requestId)) {
+    ids.add(row.file_id);
+  }
+  for (const row of db.prepare('SELECT file_id FROM pc_request_invoices WHERE request_id=?').all(requestId)) {
     ids.add(row.file_id);
   }
   return ids;
@@ -1937,16 +2123,24 @@ function createRequest(user, input) {
     extraRetained = retainedRequestFiles(targetOld.id);
   }
   const excludeDraftId = targetOld?.id || '';
+  const channelFallback = requestKind === 'cnc'
+    ? ''
+    : (targetOld ? (targetOld.procurementChannel || 'agency') : 'agency');
+  const procurementChannel = normalizeProcurementChannel(input.procurementChannel, {
+    requestKind,
+    fallback: channelFallback,
+    allowEmpty: true,
+  });
   const id = randomUUID(), at = now();
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,created_at,updated_at)
-    VALUES(?,?,?,?,?,'draft',?,?,?)`).run(id, title, teamId, user.id, notes, requestKind, at, at);
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,created_at,updated_at)
+    VALUES(?,?,?,?,?,'draft',?,?,?,?)`).run(id, title, teamId, user.id, notes, requestKind, procurementChannel, at, at);
   replaceItems(id, input.items, user, user.id, extraRetained, excludeDraftId);
   if (input.imageFileIds !== undefined) {
     replaceRequestImages(id, input.imageFileIds, user, user.id, extraRetained || new Set(), excludeDraftId);
   }
   logEvent(id, 'create', user, targetOld ? '修改重提并顶掉原申请单' : '', false, at);
   if (input.submitImmediately === true) {
-    act(user, id, { action: 'submit', teamId }, { supersededTitle: targetOld?.title || '' });
+    act(user, id, { action: 'submit', teamId, ...(procurementChannel ? { procurementChannel } : {}) }, { supersededTitle: targetOld?.title || '' });
   }
   if (targetOld) {
     moveRequestToTrashTx(user, targetOld, {
@@ -1964,9 +2158,12 @@ function editRequest(user, id, input) {
   if (request.applicantId !== user.id && (user.role !== 'admin' || user.personalOnly) && !leadsTeam(user.id,request.teamId))
     fail(403, '只有申请人、本组组长和网站管理员可以编辑申请。');
   if (!['draft', 'rejected'].includes(request.state)) fail(409, '只有草稿或退回的申请可以编辑。');
-  if (!['title', 'notes', 'items', 'teamId', 'imageFileIds'].some(key => Object.hasOwn(input, key))) fail(400, '请提供要修改的标题、说明、附图或明细。');
+  if (!['title', 'notes', 'items', 'teamId', 'imageFileIds', 'procurementChannel'].some(key => Object.hasOwn(input, key))) fail(400, '请提供要修改的标题、分支、说明、附图或明细。');
   const title = input.title === undefined ? request.title : text(input.title, '标题', 200, true);
   const notes = input.notes === undefined ? request.notes : text(input.notes, '申请说明', 4000);
+  const procurementChannel = Object.hasOwn(input, 'procurementChannel')
+    ? normalizeProcurementChannel(input.procurementChannel, { requestKind: request.requestKind || 'procurement', allowEmpty: true })
+    : ((request.requestKind || 'procurement') === 'cnc' ? '' : (request.procurementChannel || ''));
   let teamId = request.teamId;
   if (input.teamId !== undefined && input.teamId !== teamId) {
     if (request.applicantId !== user.id && !user.superAdmin && !(user.role === 'admin' && !user.personalOnly)) {
@@ -1979,7 +2176,7 @@ function editRequest(user, id, input) {
   if (input.items !== undefined) replaceItems(id, input.items, user, request.applicantId, retainedBefore);
   if (input.imageFileIds !== undefined) replaceRequestImages(id, input.imageFileIds, user, request.applicantId, retainedBefore);
   const at = now();
-  db.prepare('UPDATE pc_requests SET title=?,notes=?,team_id=?,updated_at=? WHERE id=?').run(title, notes, teamId, at, id);
+  db.prepare('UPDATE pc_requests SET title=?,notes=?,team_id=?,procurement_channel=?,updated_at=? WHERE id=?').run(title, notes, teamId, procurementChannel, at, id);
   logEvent(id, 'edit', user, '', request.applicantId !== user.id, at);
   return {request: detail(user, id)};
 }
@@ -2047,6 +2244,7 @@ const fileReferencedSql = `SELECT 1 WHERE
   EXISTS (SELECT 1 FROM pc_items WHERE file_id=$id OR drawing_file_id=$id OR archive_file_id=$id)
   OR EXISTS (SELECT 1 FROM pc_item_images WHERE file_id=$id)
   OR EXISTS (SELECT 1 FROM pc_request_images WHERE file_id=$id)
+  OR EXISTS (SELECT 1 FROM pc_request_invoices WHERE file_id=$id)
   OR EXISTS (SELECT 1 FROM pc_revision_history WHERE file_id=$id OR drawing_file_id=$id)`;
 
 function hasLivingRevisionChildren(requestId) {
@@ -2080,6 +2278,9 @@ function permanentlyDeleteTrashedRequestTx(requestId) {
   for (const r of db.prepare('SELECT file_id FROM pc_request_images WHERE request_id=?').all(requestId)) {
     candidateFiles.add(r.file_id);
   }
+  for (const r of db.prepare('SELECT file_id FROM pc_request_invoices WHERE request_id=?').all(requestId)) {
+    candidateFiles.add(r.file_id);
+  }
   for (const r of db.prepare('SELECT file_id,drawing_file_id FROM pc_revision_history WHERE request_id=?').all(requestId)) {
     if (r.file_id) candidateFiles.add(r.file_id);
     if (r.drawing_file_id) candidateFiles.add(r.drawing_file_id);
@@ -2099,6 +2300,7 @@ function permanentlyDeleteTrashedRequestTx(requestId) {
   db.prepare('DELETE FROM pc_revision_history WHERE request_id=?').run(requestId);
   db.prepare('DELETE FROM pc_events WHERE request_id=?').run(requestId);
   db.prepare('DELETE FROM pc_parcels WHERE request_id=?').run(requestId);
+  db.prepare('DELETE FROM pc_request_invoices WHERE request_id=?').run(requestId);
   db.prepare('DELETE FROM pc_request_images WHERE request_id=?').run(requestId);
   db.prepare('DELETE FROM pc_item_images WHERE item_id IN (SELECT id FROM pc_items WHERE request_id=?)').run(requestId);
   db.prepare('DELETE FROM pc_items WHERE request_id=?').run(requestId);
@@ -2184,6 +2386,7 @@ export async function purgeExpiredTrashedRequests(nowMs = Date.now()) {
         AND NOT EXISTS (SELECT 1 FROM pc_items i WHERE i.file_id=f.id OR i.drawing_file_id=f.id OR i.archive_file_id=f.id)
         AND NOT EXISTS (SELECT 1 FROM pc_item_images im WHERE im.file_id=f.id)
         AND NOT EXISTS (SELECT 1 FROM pc_request_images ri WHERE ri.file_id=f.id)
+        AND NOT EXISTS (SELECT 1 FROM pc_request_invoices inv WHERE inv.file_id=f.id)
         AND NOT EXISTS (SELECT 1 FROM pc_revision_history h WHERE h.file_id=f.id OR h.drawing_file_id=f.id)
       LIMIT 500`).all(unreferencedCutoff);
     if (staleFiles.length) {
@@ -2283,8 +2486,9 @@ function returnItem(user, id, input) {
   }
   const revisionId = randomUUID(), revisionItemId = randomUUID(), at = now();
   const title = ('修订 · ' + item.name).slice(0, 200);
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,created_at,updated_at)
-    VALUES(?,?,?,?,?,'rejected',?,?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, parent.notes || '', parent.requestKind || 'procurement', at, at);
+  const parentChannel = isCnc ? '' : (parent.procurementChannel || '');
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,created_at,updated_at)
+    VALUES(?,?,?,?,?,'rejected',?,?,?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, parent.notes || '', parent.requestKind || 'procurement', parentChannel, at, at);
   db.prepare(`INSERT INTO pc_items(id,request_id,ordinal,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note)
     SELECT ?,?,0,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note FROM pc_items WHERE id=?`).run(revisionItemId, revisionId, item.id);
   db.prepare('INSERT INTO pc_item_images(item_id,file_id,ordinal) SELECT ?,file_id,ordinal FROM pc_item_images WHERE item_id=? ORDER BY ordinal').run(revisionItemId, item.id);
@@ -2371,6 +2575,95 @@ function addRejectNote(user, id, input) {
   return {request: detail(user, id)};
 }
 
+function addInvoice(user, requestId, input) {
+  const request = requestHeader(user, requestId);
+  if ((request.requestKind || 'procurement') === 'cnc' || request.procurementChannel !== 'public_account') {
+    fail(409, '只有「走公账」分支的采购申请需要上传公账发票。');
+  }
+  if (!invoiceStates.has(request.state)) {
+    fail(409, '请待组长审批通过进入后续流程后再上传公账发票。');
+  }
+  if (!canManageRequestInvoices(user, request)) {
+    fail(403, '当前账号无权为该公账采购单上传发票凭证。');
+  }
+  const existingCount = db.prepare('SELECT COUNT(*) AS n FROM pc_request_invoices WHERE request_id=?').get(requestId).n;
+  if (existingCount >= maxInvoicesPerRequest) {
+    fail(409, `每张公账采购单最多上传 ${maxInvoicesPerRequest} 份发票凭证。`);
+  }
+  const fileId = text(input.fileId, '发票附件 ID', 64, true);
+  const file = db.prepare('SELECT id,owner_id,name,size,mime_type AS mimeType FROM pc_files WHERE id=?').get(fileId);
+  if (!file || (file.owner_id !== user.id && (user.role !== 'admin' || user.personalOnly))) {
+    fail(404, '找不到可用于本单的发票附件。');
+  }
+  const ext = extname(file.name).toLowerCase();
+  if (!invoiceMimes.has(file.mimeType) || !invoiceExtensions.includes(ext)) {
+    fail(400, '发票附件仅支持已校验的 PDF、PNG、JPG、WebP、OFD 或 XML 文件。');
+  }
+  const boundOtherInvoice = db.prepare('SELECT 1 FROM pc_request_invoices WHERE file_id=? LIMIT 1').get(fileId);
+  if (boundOtherInvoice) fail(409, '该发票文件已关联到其他记录，请重新上传。');
+  const boundOtherDraft =
+    db.prepare(`SELECT 1 FROM pc_item_images im JOIN pc_items i ON i.id=im.item_id JOIN pc_requests r ON r.id=i.request_id
+      WHERE im.file_id=? AND r.trashed_at IS NULL AND r.applicant_id<>? AND r.state IN ('draft','rejected') LIMIT 1`).get(fileId, user.id) ||
+    db.prepare(`SELECT 1 FROM pc_request_images ri JOIN pc_requests r ON r.id=ri.request_id
+      WHERE ri.file_id=? AND r.trashed_at IS NULL AND r.applicant_id<>? AND r.state IN ('draft','rejected') LIMIT 1`).get(fileId, user.id);
+  if (boundOtherDraft) fail(409, '此附件已用于其他申请人的草稿。');
+
+  const invoiceNo = text(input.invoiceNo, '发票号码', 80);
+  const amountCents = integer(input.amountCents ?? 0, '发票金额（分）', 0, 100_000_000_000);
+  const note = text(input.note, '发票备注', 500);
+  const id = randomUUID(), at = now();
+  const uploaderName = user.name || user.username;
+  db.prepare(`INSERT INTO pc_request_invoices(id,request_id,file_id,invoice_no,amount_cents,note,uploader_id,uploader_name,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(id, requestId, fileId, invoiceNo, amountCents, note, user.id, uploaderName, at);
+  db.prepare('UPDATE pc_requests SET updated_at=? WHERE id=?').run(at, requestId);
+  const summaryParts = [
+    file.name,
+    invoiceNo ? `发票号 ${invoiceNo}` : '',
+    amountCents > 0 ? `¥${(amountCents / 100).toFixed(2)}` : '',
+    note,
+  ].filter(Boolean);
+  const isOverride = request.applicantId !== user.id && !leadsTeam(user.id, request.teamId) && !isChief(user);
+  logEvent(requestId, 'invoice_add', user, summaryParts.join(' · '), isOverride, at);
+  const updatedRequest = detail(user, requestId);
+  const savedInvoice = updatedRequest.invoices.find(inv => inv.id === id) || null;
+  return { invoice: savedInvoice, request: updatedRequest };
+}
+
+async function deleteInvoiceAction(user, requestId, invoiceId) {
+  const cleanInvoiceId = text(invoiceId, '发票记录 ID', 64, true);
+  const { orphanIds, updatedRequest } = transaction(() => {
+    const request = requestHeader(user, requestId);
+    if ((request.requestKind || 'procurement') === 'cnc' || request.procurementChannel !== 'public_account') {
+      fail(409, '该申请单不是走公账分支。');
+    }
+    if (!invoiceStates.has(request.state)) {
+      fail(409, '当前状态不可修改发票凭证。');
+    }
+    const existing = db.prepare(`SELECT inv.id,inv.file_id AS fileId,inv.invoice_no AS invoiceNo,inv.uploader_id AS uploaderId,f.name AS fileName
+      FROM pc_request_invoices inv JOIN pc_files f ON f.id=inv.file_id
+      WHERE inv.id=? AND inv.request_id=?`).get(cleanInvoiceId, requestId);
+    if (!existing) fail(404, '找不到该发票凭证记录。');
+    if (!canDeleteInvoiceRow(user, request, existing)) {
+      fail(403, '仅上传人、本组组长、采购负责人或管理员可删除该发票凭证。');
+    }
+    const at = now();
+    db.prepare('DELETE FROM pc_request_invoices WHERE id=? AND request_id=?').run(cleanInvoiceId, requestId);
+    db.prepare('UPDATE pc_requests SET updated_at=? WHERE id=?').run(at, requestId);
+    const noteParts = [existing.fileName, existing.invoiceNo ? `发票号 ${existing.invoiceNo}` : ''].filter(Boolean);
+    const isOverride = existing.uploaderId !== user.id && !leadsTeam(user.id, request.teamId) && !isChief(user);
+    logEvent(requestId, 'invoice_remove', user, noteParts.join(' · '), isOverride, at);
+    const orphans = [];
+    if (!db.prepare(fileReferencedSql).get({ $id: existing.fileId })) {
+      db.prepare('DELETE FROM pc_files WHERE id=?').run(existing.fileId);
+      db.prepare('INSERT OR IGNORE INTO pc_pending_file_deletes(file_id,created_at) VALUES(?,?)').run(existing.fileId, at);
+      orphans.push(existing.fileId);
+    }
+    return { orphanIds: orphans, updatedRequest: detail(user, requestId) };
+  });
+  await flushPendingFileDeletes(orphanIds);
+  return { deleted: true, id: cleanInvoiceId, request: updatedRequest };
+}
+
 function hasActiveRequestItem(requestId) {
   return Boolean(db.prepare(`SELECT 1 FROM pc_items i WHERE i.request_id=? AND ${activeLine} LIMIT 1`).get(requestId));
 }
@@ -2430,6 +2723,18 @@ function act(user, id, input, options = {}) {
       fail(409,'请管理员先为该组指定审核组长，再提交申请。');
     if (teamId !== request.teamId) db.prepare('UPDATE pc_requests SET team_id=? WHERE id=?').run(teamId,id);
     effectiveTeamId = teamId;
+    if (!isCnc) {
+      const nextChannel = Object.hasOwn(input, 'procurementChannel')
+        ? normalizeProcurementChannel(input.procurementChannel, { requestKind: 'procurement', allowEmpty: false })
+        : (request.procurementChannel || '');
+      if (!procurementChannels.includes(nextChannel)) {
+        fail(400, '请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
+      }
+      if (nextChannel !== request.procurementChannel) {
+        db.prepare('UPDATE pc_requests SET procurement_channel=? WHERE id=?').run(nextChannel, id);
+        request.procurementChannel = nextChannel;
+      }
+    }
   }
   if (action === 'approve') {
     if (isCnc) {
@@ -2829,6 +3134,54 @@ function detectImageFormat(bytes) {
   return null;
 }
 
+function detectInvoiceFormat(bytes, ext) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 5) return null;
+  if (ext === '.pdf') {
+    if (bytes.length < 16) return null;
+    const headSlice = bytes.subarray(0, Math.min(bytes.length, 1024));
+    if (headSlice.indexOf(pdfMagic) < 0) return null;
+    return { mime: 'application/pdf', ext: '.pdf', exts: ['.pdf'] };
+  }
+  if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+    const detected = detectImageFormat(bytes);
+    if (!detected || !invoiceImageMimes.has(detected.mime)) return null;
+    return detected;
+  }
+  if (ext === '.ofd') {
+    let entries = 0, expanded = 0, realFiles = 0;
+    let unpacked;
+    try {
+      unpacked = unzipSync(bytes, {
+        filter(info) {
+          const rel = String(info.name || '').replaceAll('\\', '/');
+          if (!rel || rel.startsWith('/') || rel.includes(':') || rel.split('/').some(seg => seg === '..')) {
+            fail(400, 'OFD 发票压缩包内包含不安全的文件路径。');
+          }
+          if (++entries > 500 || (expanded += info.originalSize || 0) > 128 * 1024 * 1024 || (info.originalSize || 0) > 32 * 1024 * 1024) {
+            fail(413, 'OFD 发票文件超出安全解压限制。');
+          }
+          return !rel.endsWith('/');
+        }
+      });
+    } catch (error) {
+      if (error?.status) throw error;
+      return null;
+    }
+    for (const [entryName, data] of Object.entries(unpacked)) {
+      if (!entryName.endsWith('/') && data.byteLength > 0) realFiles++;
+    }
+    if (!realFiles) return null;
+    return { mime: 'application/ofd', ext: '.ofd', exts: ['.ofd'] };
+  }
+  if (ext === '.xml') {
+    if (bytes.includes(0x00)) return null;
+    const rawText = bytes.toString('utf8').replace(/^\uFEFF/, '').trim();
+    if (rawText.length < 5 || !rawText.startsWith('<') || !rawText.endsWith('>')) return null;
+    return { mime: 'application/xml', ext: '.xml', exts: ['.xml'] };
+  }
+  return null;
+}
+
 function fileName(value, kind = '') {
   const name = text(value, '附件名', 255, true);
   if (/[\/\\:\x00-\x1f\x7f]/.test(name)) fail(400, '附件文件名包含无效字符。');
@@ -2841,6 +3194,10 @@ function fileName(value, kind = '') {
     if (!imageExtensions.includes(ext)) fail(400, '参考图片仅支持 PNG、JPG、WebP 或 GIF 格式。');
     return name;
   }
+  if (kind === 'invoice') {
+    if (!invoiceExtensions.includes(ext)) fail(400, '公账发票仅支持 PDF、PNG、JPG、WebP、OFD 或 XML 格式。');
+    return name;
+  }
   if (!['.step', '.stp', '.dwg'].includes(ext)) {
     fail(400, '请提供 STEP、STP 或 DWG 文件的原始文件名。');
   }
@@ -2849,10 +3206,14 @@ function fileName(value, kind = '') {
 
 async function upload(req, params, owner) {
   const kind = params.get('kind') || '';
-  if (kind && kind !== 'gerber' && kind !== 'image') fail(400, '未知的附件用途。');
+  if (kind && kind !== 'gerber' && kind !== 'image' && kind !== 'invoice') fail(400, '未知的附件用途。');
   let name = fileName(params.get('name'), kind);
-  const limit = kind === 'image' ? imageLimit : fileLimit;
-  const limitMsg = kind === 'image' ? '每张参考图片上限为 16 MiB。' : '附件大小上限为 64 MiB。';
+  const limit = kind === 'image' ? imageLimit : kind === 'invoice' ? invoiceLimit : fileLimit;
+  const limitMsg = kind === 'image'
+    ? '每张参考图片上限为 16 MiB。'
+    : kind === 'invoice'
+      ? '单份发票文件上限为 32 MiB。'
+      : '附件大小上限为 64 MiB。';
   if (Number(req.headers['content-length']) > limit) fail(413, limitMsg);
   if (/^(application\/json|multipart\/form-data)\b/i.test(req.headers['content-type'] || '')) fail(415, '请直接发送文件字节。');
   const id = randomUUID(), path = join(fileDirectory, id);
@@ -2911,6 +3272,15 @@ async function upload(req, params, owner) {
         const baseName = name.slice(0, Math.max(1, name.length - curExt.length)).slice(0, 255 - detected.ext.length);
         name = baseName + detected.ext;
       }
+    } else if (kind === 'invoice') {
+      const curExt = extname(name).toLowerCase();
+      const detected = detectInvoiceFormat(await readFile(path), curExt);
+      if (!detected) fail(400, '无法识别发票文件内容，请上传有效的 PDF、PNG、JPG、WebP、OFD 或 XML 电子发票。');
+      mimeType = detected.mime;
+      if (!detected.exts.includes(curExt)) {
+        const baseName = name.slice(0, Math.max(1, name.length - curExt.length)).slice(0, 255 - detected.ext.length);
+        name = baseName + detected.ext;
+      }
     }
     // Registration follows a complete write and a second credential check on long uploads.
     if (account(req).id !== owner.id) fail(403, '上传账号已变更。');
@@ -2935,7 +3305,9 @@ function authorizeFile(user, id) {
       db.prepare(`SELECT 1 FROM pc_item_images im JOIN pc_items i ON i.id=im.item_id JOIN pc_requests r ON r.id=i.request_id
       WHERE im.file_id=$id AND ${visibleScope} LIMIT 1`).get(args) ||
       db.prepare(`SELECT 1 FROM pc_request_images ri JOIN pc_requests r ON r.id=ri.request_id
-      WHERE ri.file_id=$id AND ${visibleScope} LIMIT 1`).get(args);
+      WHERE ri.file_id=$id AND ${visibleScope} LIMIT 1`).get(args) ||
+      db.prepare(`SELECT 1 FROM pc_request_invoices inv JOIN pc_requests r ON r.id=inv.request_id
+      WHERE inv.file_id=$id AND ${visibleScope} LIMIT 1`).get(args);
     const history = !allowed && db.prepare(`SELECT 1 FROM pc_revision_history h JOIN pc_requests r ON r.id=h.request_id
       WHERE (h.file_id=$id OR h.drawing_file_id=$id) AND ${visibleScope} LIMIT 1`).get(args);
     if (!allowed && !history) fail(404, '找不到可访问的附件。');
@@ -2950,10 +3322,10 @@ async function download(user, res, id, params) {
   catch (error) { if (error.code === 'ENOENT') fail(404, '存储中找不到该附件。'); throw error; }
   try {
     const name = encodeURIComponent(file.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
-    const isSafeImage = imageMimes.has(file.mimeType);
+    const isSafeInline = imageMimes.has(file.mimeType) || file.mimeType === 'application/pdf';
     const forceDownload = params?.get('download') === '1';
-    const contentType = isSafeImage ? file.mimeType : 'application/octet-stream';
-    const disposition = isSafeImage && !forceDownload ? 'inline' : 'attachment';
+    const contentType = isSafeInline ? file.mimeType : 'application/octet-stream';
+    const disposition = isSafeInline && !forceDownload ? 'inline' : 'attachment';
     res.writeHead(200, {'Content-Type': contentType, 'Content-Length': file.size,
       'Content-Disposition': `${disposition}; filename*=UTF-8''${name}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'});
     await pipeline(handle.createReadStream({autoClose:false}), res);
@@ -3074,13 +3446,28 @@ async function exportItems(req, res, user) {
   const ids = [...new Set(input.itemIds.map(id => text(id,'明细 ID',64,true)))];
   const bindings = scope(user);
   ids.forEach((id,index) => { bindings['$item' + index] = id; });
-  const rows = db.prepare(`SELECT i.*,(${activeLine}) AS isActive,r.title,r.notes AS requestNotes,r.created_at,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
+  const rows = db.prepare(`SELECT i.*,(${activeLine}) AS isActive,r.title,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.state AS requestState,r.created_at,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
   if (rows.length !== ids.length) fail(404,'部分明细不存在或无权导出，请刷新列表。');
+  const uniqueReqIds = [...new Set(rows.map(r => r.request_id))];
   const itemImagesMap = loadItemImagesMap(rows.map(r => r.id));
-  const reqImagesMap = loadRequestImagesMap([...new Set(rows.map(r => r.request_id))]);
+  const reqImagesMap = loadRequestImagesMap(uniqueReqIds);
+  const reqInvoicesMap = loadRequestInvoicesMap(uniqueReqIds);
   const inboundAt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'}) : '';
-  const columns = ['日期','提交人','申请批次','明细状态','采购类别','厂商/渠道','物料名称','规格','单件备注','数量','单位','预算单价（元）','购买链接','材料','入库人','入库时间','库位','申请说明'];
-  const csv = '\uFEFF' + [columns, ...rows.map(row => [new Date(row.created_at).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),row.applicantName,row.title,row.isActive ? '有效' : '已退回',itemCategory(row),row.vendor || '',row.name,row.spec,row.note || '',row.quantity,row.unit,(row.unit_price_cents / 100).toFixed(2),row.url,row.material,row.receivedBy || '',inboundAt(row.receivedAt),row.stockLocation || '',row.requestNotes || ''])].map(row => row.map(csvValue).join(',')).join('\r\n');
+  const channelText = row => row.requestKind === 'cnc'
+    ? 'CNC 加工'
+    : row.procurementChannel === 'public_account'
+      ? '走公账'
+      : row.procurementChannel === 'agency'
+        ? '走公司代理'
+        : '未区分';
+  const invoiceText = row => {
+    if (row.requestKind === 'cnc' || row.procurementChannel !== 'public_account') return '—';
+    const invs = reqInvoicesMap.get(row.request_id) || [];
+    if (invs.length) return `已传 ${invs.length} 份`;
+    return invoiceStates.has(row.requestState) ? '待补发票' : '审批后上传';
+  };
+  const columns = ['日期','提交人','申请批次','采购分支','公账发票','明细状态','采购类别','厂商/渠道','物料名称','规格','单件备注','数量','单位','预算单价（元）','购买链接','材料','入库人','入库时间','库位','申请说明'];
+  const csv = '\uFEFF' + [columns, ...rows.map(row => [new Date(row.created_at).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),row.applicantName,row.title,channelText(row),invoiceText(row),row.isActive ? '有效' : '已退回',itemCategory(row),row.vendor || '',row.name,row.spec,row.note || '',row.quantity,row.unit,(row.unit_price_cents / 100).toFixed(2),row.url,row.material,row.receivedBy || '',inboundAt(row.receivedAt),row.stockLocation || '',row.requestNotes || ''])].map(row => row.map(csvValue).join(',')).join('\r\n');
   const zip = new ZipFile();
   zip.addBuffer(Buffer.from(csv,'utf8'),'BOM.csv');
   const segment = value => (String(value).replace(/[\\/<>:"|?*\x00-\x1f]/g,'_').replace(/^\.+$/,'_').slice(0,100) || '未命名');
@@ -3124,6 +3511,10 @@ async function exportItems(req, res, user) {
       for (const img of (reqImagesMap.get(row.request_id) || [])) {
         const diskPath = join(fileDirectory,img.id);
         if (existsSync(diskPath)) zip.addFile(diskPath,uniqueZipPath(reqFolder + '/采购单附图', img.name));
+      }
+      for (const inv of (reqInvoicesMap.get(row.request_id) || [])) {
+        const diskPath = join(fileDirectory, inv.fileId);
+        if (existsSync(diskPath)) zip.addFile(diskPath, uniqueZipPath(reqFolder + '/公账发票', inv.fileName));
       }
     }
   }
@@ -3233,6 +3624,12 @@ export async function procurementApi(req, res, pathname, params, changed) {
     if (!parcelId && req.method === 'POST') return write((actor, input) => logistics.addParcel(actor, reqId, input), 201);
     if (parcelId && req.method === 'PATCH') return write((actor, input) => logistics.updateParcel(actor, reqId, parcelId, input));
     if (parcelId && req.method === 'DELETE') return json(res, transaction(() => logistics.removeParcel(account(req), reqId, parcelId)));
+  }
+  const invoiceMatch = /^\/requests\/([\w-]+)\/invoices(?:\/([\w-]+))?$/.exec(route);
+  if (invoiceMatch) {
+    const [, reqId, invoiceId] = invoiceMatch;
+    if (!invoiceId && req.method === 'POST') return write((actor, input) => addInvoice(actor, reqId, input), 201);
+    if (invoiceId && req.method === 'DELETE') return json(res, await deleteInvoiceAction(account(req), reqId, invoiceId));
   }
   if (route === '/reports' && req.method === 'GET') return read(() => ({requests:reportRequests(user,params), items:reportItems(user,params)}));
   if (route === '/reports/export' && req.method === 'GET') return exportReport(res,user,params);
@@ -3402,6 +3799,8 @@ export const procurementService = {
   createRequest,
   editRequest,
   act,
+  addInvoice,
+  removeInvoice: deleteInvoiceAction,
   trashRequest,
   restoreRequest,
   canQuote,

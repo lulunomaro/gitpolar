@@ -271,6 +271,18 @@ function rolePromptText(payload) {
   return `您是全队采购负责人；当前待${leadLabel}完成初审，初审通过后将流转至您审批。`;
 }
 
+function channelDisplayText(channel) {
+  if (channel === 'agency') return '走公司代理';
+  if (channel === 'public_account') return '走公账（审批后需提供发票）';
+  return '';
+}
+
+function channelShortTag(channel) {
+  if (channel === 'agency') return '走公司代理';
+  if (channel === 'public_account') return '走公账';
+  return '';
+}
+
 function formatBudgetText(payload) {
   if (payload.totalCents === 0 && payload.unpricedCount === payload.itemCount) {
     return '待核价';
@@ -309,10 +321,14 @@ function buildPlainText(payload) {
   if (payload.itemCount > itemLines.length) {
     itemLines.push(`  …等共 ${payload.itemCount} 项${isCnc ? '零件' : '物料'}`);
   }
+  const channelLine = !isCnc && channelDisplayText(payload.procurementChannel)
+    ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
+    : [];
   const lines = [
     heading,
     `所属车组：${payload.teamName}`,
     `申请人：${applicantLine}`,
+    ...channelLine,
     `提交类型：${submitTypeLabel(payload)}`,
     ...(isCnc ? [] : [`预算合计：${formatBudgetText(payload)}`]),
     `${isCnc ? '加工零件明细' : '物料明细'}（共 ${payload.itemCount} 项）：`,
@@ -365,10 +381,14 @@ export function buildNotificationCard(payload) {
     itemLines.push(`…等共 ${payload.itemCount} 项${isCnc ? '零件' : '物料'}`);
   }
 
+  const channelLine = !isCnc && channelDisplayText(payload.procurementChannel)
+    ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
+    : [];
   const bodyLines = [
     `${isCnc ? 'CNC 加工单' : '采购单'}：${payload.title}`,
     `所属车组：${payload.teamName}`,
     `申请人：${applicantLine}`,
+    ...channelLine,
     `提交类型：${submitTypeLabel(payload)}`,
     ...(isCnc ? [] : [`预算合计：${formatBudgetText(payload)}`]),
     `${isCnc ? '加工零件清单' : '物料清单'}（共 ${payload.itemCount} 项）：\n${itemLines.join('\n')}`,
@@ -380,6 +400,7 @@ export function buildNotificationCard(payload) {
   const buttonText = isCnc
     ? (isCncApprovedPhase ? '前往审批并安排加工' : isLead ? '前往审批 CNC 单' : '查看 CNC 加工单')
     : (isLead ? '前往审批采购单' : '查看采购单详情');
+  const cardChannelTag = !isCnc && channelShortTag(payload.procurementChannel) ? ` · ${channelShortTag(payload.procurementChannel)}` : '';
 
   return {
     config: { wide_screen_mode: true },
@@ -387,7 +408,7 @@ export function buildNotificationCard(payload) {
       template: headerTemplate,
       title: {
         tag: 'plain_text',
-        content: `${headerPrefix} · ${payload.teamName}`.slice(0, 100),
+        content: `${headerPrefix} · ${payload.teamName}${cardChannelTag}`.slice(0, 100),
       },
     },
     elements: [
@@ -462,7 +483,7 @@ export function enqueueSubmissionNotificationsTx({
   cancelPendingNotificationsForRequestTx(requestId, '已被同一采购单的最新提交替代。', submitEventId);
 
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.team_id AS teamId, t.name AS teamName,
+    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName,
            r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name, ''), u.username) AS applicantName
     FROM pc_requests r
@@ -566,6 +587,7 @@ export function enqueueSubmissionNotificationsTx({
     const payload = {
       requestId,
       requestKind: isCnc ? 'cnc' : 'procurement',
+      procurementChannel: isCnc ? '' : (reqRow.procurementChannel || ''),
       notifyPhase: 'submit',
       title: singleLine(reqRow.title, 120),
       teamId: reqRow.teamId,
@@ -619,7 +641,7 @@ export function enqueueCncLeadApprovedNotificationsTx({
   cancelPendingNotificationsForRequestTx(requestId, '组长已审批通过，转为待 CNC 负责人审批通知。', approveEventId);
 
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.team_id AS teamId, t.name AS teamName,
+    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName,
            r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name, ''), u.username) AS applicantName
     FROM pc_requests r

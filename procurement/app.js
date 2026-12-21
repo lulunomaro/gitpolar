@@ -11,8 +11,8 @@ import {
   summarizeScrewGrades
 } from './screw-grade.js';
 import {
-  hydrateStepThumbnails, inferPartClues, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
-  renderBatchThumb, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderVisualThumb
+  hydrateStepThumbnails, inferPartClues, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
+  renderBatchThumb, renderChannelApprovalCallout, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderVisualThumb
 } from './progress.js';
 import {
   MAX_IMAGES_PER_SLOT, buildInspectorImageEntries, extractClipboardImages, prepareImageUploadFile,
@@ -37,7 +37,7 @@ const cncLabels = { draft: '发起采购（草稿）', submitted: '待组长批'
 const roles = { member: '组员', lead: '审核组长', storekeeper: '库管' };
 const colors = { submitted: 'amber', approved: 'green', rejected: 'red', ordered: 'blue', received: 'blue', stocked: 'green' };
 const cncColors = { submitted: 'amber', approved: 'amber', rejected: 'red', ordered: 'blue', received: 'green', stocked: 'green' };
-const actionLabels = { create: '创建草稿', update: '修改申请', submit: '提交组长审批', withdraw: '主动撤回修改', approve: '组长审批通过', reject: '退回修改', chiefApprove: '采购审批通过', chiefReject: '采购退回', orderReject: '未下单退回', cncApprove: 'CNC负责人批通过（开始加工）', cncReject: 'CNC负责人退回', cncComplete: 'CNC加工完成（转入待入库）', cncProcessingReject: 'CNC加工中退回', reject_note: '补充退回备注', item_return: '单件退回', order: '登记下单', receive: '确认到货', parcel_add: '登记订单包裹', parcel_update: '更新物流与取件码', parcel_remove: '移除包裹', stockItem: '拍照入库', stock: '整单已入库', trash: '撤销移入回收站', superseded: '被新单顶掉', restore: '从回收站恢复' };
+const actionLabels = { create: '创建草稿', update: '修改申请', submit: '提交组长审批', withdraw: '主动撤回修改', approve: '组长审批通过', reject: '退回修改', chiefApprove: '采购审批通过', chiefReject: '采购退回', orderReject: '未下单退回', cncApprove: 'CNC负责人批通过（开始加工）', cncReject: 'CNC负责人退回', cncComplete: 'CNC加工完成（转入待入库）', cncProcessingReject: 'CNC加工中退回', reject_note: '补充退回备注', item_return: '单件退回', order: '登记下单', receive: '确认到货', parcel_add: '登记订单包裹', parcel_update: '更新物流与取件码', parcel_remove: '移除包裹', invoice_add: '上传公账发票', invoice_remove: '删除公账发票', stockItem: '拍照入库', stock: '整单已入库', trash: '撤销移入回收站', superseded: '被新单顶掉', restore: '从回收站恢复' };
 const formatter = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -196,7 +196,7 @@ function setDiscipline(disc, mode) {
   syncDisciplineTeam();
 }
 const filters = { q: '', state: '', mine: false };
-const progressFilters = { stage: '', teamId: '', requestKind: '', q: '', mine: false, hideStocked: false, viewMode: 'requests' };
+const progressFilters = { stage: '', teamId: '', requestKind: '', procurementChannel: '', q: '', mine: false, hideStocked: false, viewMode: 'requests' };
 const trashFilters = { q: '', type: '', mine: false };
 const progressExpandedIds = new Set();
 let stockQuery = '', stockKind = '';
@@ -260,6 +260,7 @@ function teamField(current, editable = true, requestKind = 'procurement') {
 }
 const freshCart = (requestKind = 'procurement') => ({
   requestKind,
+  procurementChannel:'',
   title:'',
   teamId:'',
   notes:'',
@@ -635,7 +636,7 @@ async function trashPage(signal) {
           const isSuperseded = row.trashType === 'superseded';
           const typeBadge = isSuperseded ? badge('已被顶掉', 'purple') : badge('已撤销', 'amber');
           const origBadge = badge(`原状态：${rowStateLabel(row)}`);
-          const kindBadge = isCncRow(row) ? badge('CNC', 'purple') : '';
+          const kindBadge = isCncRow(row) ? badge('CNC', 'purple') : renderChannelBadges(row, { esc });
           const days = Number(row.remainingDays ?? 0);
           const expiryTone = days <= 3 ? 'red' : days <= 7 ? 'amber' : '';
           const expiryLabel = days > 0 ? `剩余 ${days} 天清理` : '即将自动清理';
@@ -687,6 +688,7 @@ async function progressPage(signal) {
   if (progressFilters.stage) qs.set('stage', progressFilters.stage);
   if (progressFilters.teamId) qs.set('teamId', progressFilters.teamId);
   if (progressFilters.requestKind) qs.set('requestKind', progressFilters.requestKind);
+  if (progressFilters.procurementChannel) qs.set('procurementChannel', progressFilters.procurementChannel);
   if (progressFilters.q) qs.set('q', progressFilters.q);
   if (progressFilters.mine) qs.set('mine', '1');
   if (progressFilters.hideStocked) qs.set('hideStocked', '1');
@@ -713,7 +715,7 @@ async function progressPage(signal) {
 function requestTable(rows) {
   return table(['批次截图与包含物料', '单件备注 / 申请备注', '所属组 / 申请人', '明细与预算', '整批进度追踪 / 入库情况', '更新时间'], rows.map(row =>
     `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.id))}" tabindex="0">
-      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><div class="pc-item-head">${isCncRow(row) ? badge('CNC', 'purple') : ''}<a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a></div>${renderBatchItemsDigest(row, { esc })}</div></div></td>
+      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><div class="pc-item-head">${isCncRow(row) ? badge('CNC', 'purple') : renderChannelBadges(row, { esc })}<a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a></div>${renderBatchItemsDigest(row, { esc })}</div></div></td>
       <td class="pc-note-cell">${renderBatchNotesSummary(row, { esc }) || '<span class="muted">—</span>'}</td>
       <td><div><strong>${esc(row.applicantName)}</strong></div><div class="subline">${esc(row.teamName)}</div></td>
       <td class="num"><div><strong>${esc(row.itemCount)} 项</strong></div><div class="subline">${row.totalCents ? money(row.totalCents) : isCncRow(row) ? 'CNC 加工' : '待核价'}</div></td>
@@ -774,6 +776,7 @@ async function reportsPage(signal) {
   const controls = '<form id="report-filter" class="panel-body actions">' +
     (reportView === 'requests' ? '<input type="hidden" name="view" value="requests">' : '') +
     field('所属组','<select name="teamId">' + option('','全部可见车组') + teams.map(t=>option(t.id,t.name,params.get('teamId'))).join('') + '</select>') +
+    field('采购分支','<select name="procurementChannel">' + option('','全部采购分支',params.get('procurementChannel')) + option('agency','走公司代理',params.get('procurementChannel')) + option('public_account','走公账',params.get('procurementChannel')) + option('invoice_pending','公账 · 待补发票',params.get('procurementChannel')) + option('invoice_uploaded','公账 · 已传发票',params.get('procurementChannel')) + '</select>') +
     field('采购类别','<select name="category">' + option('','全部类别') + categoryOptions(params.get('category')) + '</select>') +
     field('状态','<select name="state">' + option('','全部状态') + meta.states.filter(s=>s!=='draft').map(s=>option(s,labels[s],params.get('state'))).join('') + '</select>') +
     field('起始日期','<input type="date" name="from" value="'+esc(params.get('from'))+'">') +
@@ -801,7 +804,7 @@ async function reportsPage(signal) {
       const totalCents = Number(row.quantity || 0) * Number(row.unitPriceCents || 0);
       return `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.requestId))}" tabindex="0">
         <td><div><strong>${esc(row.teamName)}</strong></div><div class="subline">${esc(row.applicantName)} · ${esc(time(row.createdAt))}</div></td>
-        <td><div>${isCnc ? badge('CNC', 'purple') + ' ' : ''}<a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row)}</div></td>
+        <td><div>${isCnc ? badge('CNC', 'purple') + ' ' : ''}<a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row)}${isCnc ? '' : renderChannelBadges(row, { esc })}</div></td>
         <td>
           <div class="pc-item-head"><strong>${esc(row.name)}</strong>${badge(row.category)}${row.vendor ? badge(row.vendor, 'blue') : ''}</div>
           ${row.spec ? `<div class="pc-item-spec">${esc(row.spec.slice(0, 140))}${row.spec.length > 140 ? '…' : ''}</div>` : ''}
@@ -929,6 +932,7 @@ function inlineSubmissionPanel(compact = false) {
   const form = `<form id="cart-form" class="pc-submit-box">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
     ${field(isCnc ? 'CNC 加工单标题' : '采购单标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
+    ${isCnc ? '' : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
     ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
     ${field(draft.revisionOf ? '本次修复说明' : isCnc ? 'CNC 加工说明（选填）' : '申请备注（选填）', `<textarea name="notes" rows="2" maxlength="4000" placeholder="${draft.revisionOf ? '写明本次修正的位置或参数' : isCnc ? '用途、期望完工时间、配作或装夹说明等' : '用途说明、期望到货时间等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
@@ -1914,6 +1918,7 @@ function cartPage() {
   const form = `<form id="cart-form">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
     ${field(isCnc ? 'CNC 加工单标题' : '申请标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
+    ${isCnc ? '' : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
     ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
     ${field(draft.revisionOf?'本次修复说明':isCnc?'CNC 加工说明（选填）':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明本次修正的位置或参数':isCnc?'用途、期望完工时间、配作或装夹说明等':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
@@ -1962,12 +1967,18 @@ async function saveCart(form, submit) {
   const f = inputs(form);
   const titleText = f.title.trim();
   if (!titleText) throw new Error('请填写申请标题。');
+  const procurementChannel = isCnc ? '' : String(f.procurementChannel || current.procurementChannel || '').trim();
+  if (submit && !isCnc && !['agency', 'public_account'].includes(procurementChannel)) {
+    form.querySelector('input[name="procurementChannel"]')?.focus?.();
+    throw new Error('请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
+  }
   // 正在左侧编辑某条物料时，直接点击「提交组长审批」/「保存草稿」自动一并保存该条修改，避免漏改。
   const flushed = await flushActiveItemEditor({ submit });
   if (!flushed) return;
   const imageFileIds = (current.images || []).filter(img => img?.id).map(img => img.id);
   const payload = { title: titleText, notes: f.notes.trim(), items: current.items.map(sendLine), imageFileIds };
   if (current.requestId == null) payload.requestKind = isCnc ? 'cnc' : 'procurement';
+  if (!isCnc) payload.procurementChannel = procurementChannel;
   if (Object.hasOwn(f,'teamId')) payload.teamId = f.teamId;
   if (submit && !isCnc) {
     const checkTeamId = payload.teamId || current.teamId || '';
@@ -2027,6 +2038,7 @@ function editRequest() {
     const editableItems = request.items.filter(it => it.quoteState !== 'returned' && !it.returnReason);
     baskets.drafts[key] = {
       requestKind: request.requestKind || 'procurement',
+      procurementChannel: (request.requestKind || 'procurement') === 'cnc' ? '' : (request.procurementChannel || ''),
       requestId: request.id,
       revisionOf: request.revisionOf,
       title: request.title,
@@ -2109,6 +2121,7 @@ async function supersedeRequest(targetRow) {
   const activeItems = (row.items || []).filter(it => it.quoteState !== 'returned' && !it.returnReason);
   baskets.drafts[key] = {
     requestKind: row.requestKind || 'procurement',
+    procurementChannel: (row.requestKind || 'procurement') === 'cnc' ? '' : (row.procurementChannel || ''),
     title: row.title,
     teamId: row.teamId,
     notes: row.notes || '',
@@ -2227,6 +2240,9 @@ function actionForm(actions, row = request) {
   const onlyReject = actions.every(a => REJECT_ACTIONS.has(a));
   const hasReject = actions.some(a => REJECT_ACTIONS.has(a));
   let fields = '';
+  if (actions.includes('submit') && !isCnc && !row?.procurementChannel) {
+    fields += renderChannelPicker({ value: '', esc });
+  }
   if (actions.includes('chiefApprove')) {
     fields += field('采购单号 / 订单号（选填）', '<input name="orderReference" maxlength="120">', true);
     fields += field('供应商（选填）', '<input name="supplier" maxlength="120">', true);
@@ -2251,7 +2267,8 @@ function actionForm(actions, row = request) {
       : '审批处理';
   const headingIcon = onlyReject ? 'back' : actions.includes('cncComplete') ? 'cube' : 'check';
   fields += field(noteLabel, `<textarea name="note" maxlength="1000"${onlyReject ? ' required' : ''} placeholder="${esc(notePlaceholder)}"></textarea>`, true);
-  return bodyPanel(headingTitle, headingIcon, `<form id="action-form" class="action-form" data-request-id="${esc(row?.id || '')}"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${REJECT_ACTIONS.has(a) ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
+  const branchCallout = renderChannelApprovalCallout(row, { esc });
+  return bodyPanel(headingTitle, headingIcon, `${branchCallout}<form id="action-form" class="action-form" data-request-id="${esc(row?.id || '')}"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${REJECT_ACTIONS.has(a) ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
 }
 function renderRejectionNotesPanel(row) {
   if (!row || row.trashedAt || row.state !== 'rejected') return '';
@@ -2356,6 +2373,89 @@ async function selectDetailItem(index, userInitiated = false) {
   }
 }
 
+function formatFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderInvoicePanel(row) {
+  if (!row || isCncRow(row) || row.procurementChannel !== 'public_account') return '';
+  const invoices = Array.isArray(row.invoices) ? row.invoices : [];
+  if (row.trashedAt && !invoices.length) return '';
+  const postApproval = ['approved', 'ordered', 'received', 'stocked'].includes(row.state);
+  if (!row.trashedAt && !postApproval) {
+    return `<section class="panel pc-invoice-panel" id="pc-invoice-panel" aria-label="公账发票凭证">
+      <div class="panel-head">
+        <h2>${icon('file')}公账发票凭证</h2>
+        ${badge('走公账 · 审批后上传', 'amber')}
+      </div>
+      <div class="panel-body">
+        <p class="muted">本单已选择<strong>走公账</strong>分支。待组长审批通过进入后续流程后，申请人、本组组长或采购负责人可在此上传 PDF、PNG/JPG/WebP 图片、OFD 或 XML 电子发票凭证。</p>
+      </div>
+    </section>`;
+  }
+  const totalCents = Number(row.invoiceTotalCents || 0);
+  const headRight = `<div class="buttons">
+    ${invoices.length ? badge(`已传 ${invoices.length} 份`, 'green') : badge('待补发票', 'red')}
+    ${totalCents > 0 ? badge(`发票合计 ${money(totalCents)}`, 'blue') : ''}
+  </div>`;
+  const listHtml = invoices.length
+    ? `<div class="pc-invoice-list">${invoices.map(inv => {
+        const isImg = /^image\//.test(inv.mimeType || '');
+        const isPdf = inv.mimeType === 'application/pdf';
+        const thumb = isImg
+          ? `<button type="button" class="pc-invoice-thumb" data-do="view-invoice-image" data-invoice-id="${esc(inv.id)}" title="查看大图：${esc(inv.fileName)}"><img src="${esc(fileUrl(inv.fileId))}" alt="${esc(inv.fileName)}" loading="lazy"></button>`
+          : `<div class="pc-invoice-file-icon">${icon('file')}<span>${isPdf ? 'PDF' : inv.mimeType === 'application/ofd' ? 'OFD' : inv.mimeType === 'application/xml' ? 'XML' : '发票'}</span></div>`;
+        const metaBits = [
+          inv.invoiceNo ? `发票号：${inv.invoiceNo}` : '',
+          inv.amountCents > 0 ? `金额：${money(inv.amountCents)}` : '',
+          formatFileSize(inv.fileSize),
+          `上传人：${inv.uploaderName}`,
+          time(inv.createdAt),
+        ].filter(Boolean);
+        return `<div class="pc-invoice-card">
+          ${thumb}
+          <div class="pc-invoice-info">
+            <div class="pc-invoice-name"><strong>${esc(inv.fileName)}</strong></div>
+            <div class="subline">${esc(metaBits.join(' · '))}</div>
+            ${inv.note ? `<div class="subline pc-invoice-note">备注：${esc(inv.note)}</div>` : ''}
+          </div>
+          <div class="buttons pc-invoice-actions">
+            ${isImg ? `<button type="button" class="btn compact" data-do="view-invoice-image" data-invoice-id="${esc(inv.id)}">${icon('image')}预览</button>` : ''}
+            ${isPdf ? `<a class="btn compact" href="${esc(fileUrl(inv.fileId))}" target="_blank" rel="noopener">${icon('file')}预览 PDF</a>` : ''}
+            <a class="btn compact" href="${esc(fileUrl(inv.fileId))}?download=1" download>下载</a>
+            ${inv.canDelete ? `<button type="button" class="btn compact danger" data-do="delete-invoice" data-invoice-id="${esc(inv.id)}" data-file-name="${esc(inv.fileName)}">删除</button>` : ''}
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="pc-invoice-empty">
+        <p class="muted">当前尚未上传公账发票凭证。请在下单或收到电子/纸质发票后及时补传，便于团队公账报销归档。</p>
+      </div>`;
+  const uploadFormHtml = !row.trashedAt && row.canManageInvoices
+    ? `<form id="invoice-upload-form" class="pc-invoice-form" data-request-id="${esc(row.id)}">
+        <div class="fields">
+          ${field('选择发票文件（支持 PDF / 图片 / OFD / XML，最大 32 MiB）', '<input type="file" name="invoiceFile" accept=".pdf,.png,.jpg,.jpeg,.webp,.ofd,.xml,application/pdf,image/png,image/jpeg,image/webp" required>', true)}
+          ${field('发票号码（选填）', '<input name="invoiceNo" maxlength="80" placeholder="例如：24112000000123456789">')}
+          ${field('发票金额（元，选填）', '<input name="amount" inputmode="decimal" maxlength="16" placeholder="例如：128.50">')}
+          ${field('发票备注（选填）', '<input name="note" maxlength="500" placeholder="例如：含运费专票 / 普票 / 第一批货款">', true)}
+        </div>
+        <div class="form-foot">
+          <small>支持分批多次上传多张发票；已入库归档后仍可继续补充。</small>
+          <button type="submit" class="btn primary">${icon('upload')}上传公账发票</button>
+        </div>
+      </form>`
+    : '';
+  return `<section class="panel pc-invoice-panel" id="pc-invoice-panel" aria-label="公账发票凭证">
+    <div class="panel-head">
+      <h2>${icon('file')}公账发票凭证</h2>
+      ${headRight}
+    </div>
+    <div class="panel-body stack">${listHtml}${uploadFormHtml}</div>
+  </section>`;
+}
+
 async function detailPage(id, signal) {
   view.innerHTML = loading('正在读取申请详情…');
   const result = await api(`${reqUrl(id)}?includeTrashed=1`, { signal });
@@ -2367,7 +2467,13 @@ async function detailPage(id, signal) {
   const timeline = row.events.length ? `<ol class="timeline">${row.events.map(event => `<li>${icon('clock')}<div><strong>${esc(eventNames[event.action] || event.action)}</strong> · ${esc(event.actorName)} ${event.adminOverride ? badge('代办') : ''}<div class="subline">${esc(time(event.createdAt))}</div>${event.note ? `<p class="preserve">${esc(event.note)}</p>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">暂无操作记录。</p>';
   const allChiefNames = row.chiefName || (meta.chiefs?.length ? meta.chiefs.map(c => c.name).join('、') : meta.chief?.name) || '待管理员指定';
   const allCncNames = row.cncManagerName || (meta.cncManagers?.length ? meta.cncManagers.map(c => c.name).join('、') : meta.cncPrincipal?.name) || '待管理员指定';
-  const data = `<dl class="data-pairs">${pair('申请类型', isCnc ? 'CNC 加工申请' : '普通采购申请')}${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${isCnc ? pair('CNC 负责人', allCncNames) : pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${isCnc ? '' : pair('已填预算', money(row.totalCents))}${!isCnc && row.orderReference ? pair('订单号', row.orderReference) : ''}${!isCnc && row.supplier ? pair('供应商', row.supplier) : ''}${!isCnc && row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
+  const branchLabel = isCnc ? '' : (procurementChannelLabel(row.procurementChannel) || '未区分（旧单）');
+  const invoicePairText = !isCnc && row.procurementChannel === 'public_account'
+    ? (Number(row.invoiceCount || 0) > 0
+        ? `已上传 ${row.invoiceCount} 份${Number(row.invoiceTotalCents || 0) > 0 ? `（合计 ${money(row.invoiceTotalCents)}）` : ''}`
+        : (['approved', 'ordered', 'received', 'stocked'].includes(row.state) ? '待补发票' : '审批后需提供'))
+    : '';
+  const data = `<dl class="data-pairs">${pair('申请类型', isCnc ? 'CNC 加工申请' : '普通采购申请')}${isCnc ? '' : pair('采购分支', branchLabel)}${invoicePairText ? pair('公账发票', invoicePairText) : ''}${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${isCnc ? pair('CNC 负责人', allCncNames) : pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${isCnc ? '' : pair('已填预算', money(row.totalCents))}${!isCnc && row.orderReference ? pair('订单号', row.orderReference) : ''}${!isCnc && row.supplier ? pair('供应商', row.supplier) : ''}${!isCnc && row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
   const canEdit = mayEdit(row), actions = actionsFor(row), canWithdraw = canWithdrawRow(row), canTrash = canTrashRow(row), canManageTrash = canManageTrashRow(row);
   const withdrawBox = canWithdraw
     ? bodyPanel(
@@ -2441,7 +2547,7 @@ async function detailPage(id, signal) {
     : '';
 
   const headerActions = [
-    isCnc ? badge('CNC 加工单', 'purple') : '',
+    isCnc ? badge('CNC 加工单', 'purple') : renderChannelBadges(row, { esc }),
     row.trashedAt ? badge('回收站中', 'amber') : (row.activeItemCount===0?badge('全部零件已退回','amber'):stateBadge(row)),
     canEdit ? '<button type="button" class="btn" data-do="edit-request">编辑申请</button>' : '',
     canWithdraw ? `<button type="button" class="btn primary" data-do="withdraw-request">${icon('back')}撤回并修改</button>` : '',
@@ -2453,8 +2559,9 @@ async function detailPage(id, signal) {
   const backLink = row.trashedAt
     ? `<a href="#trash">${icon('back')} 返回回收站</a> · <a href="#requests">采购工作台</a>`
     : `<a href="#requests">${icon('back')} 返回采购工作台</a>`;
+  const invoiceBox = renderInvoicePanel(row);
 
-  view.innerHTML = `<div class="breadcrumb">${backLink}</div>` + title(row.title, '', headerActions) + trashBanner + (row.trashedAt ? '' : renderRequestTrackerBanner(row, meta, { esc, icon })) + `<div class="layout pc-detail-layout"><div class="stack">${rejectNotesBox}${repair}${itemRepair}${logisticsBox}${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request', row, detailSelectedIndex))}${reqImagesPanel}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><aside class="stack pc-detail-side">${row.items.length ? '<section class="panel" id="detail-preview-panel"></section>' : ''}${bodyPanel('申请信息', 'file', data)}${actionForm(actions, row)}${withdrawBox}${warehouseBox}</aside></div>`;
+  view.innerHTML = `<div class="breadcrumb">${backLink}</div>` + title(row.title, '', headerActions) + trashBanner + (row.trashedAt ? '' : renderRequestTrackerBanner(row, meta, { esc, icon })) + `<div class="layout pc-detail-layout"><div class="stack">${rejectNotesBox}${repair}${itemRepair}${invoiceBox}${logisticsBox}${panel(`申请条目（${row.items.length}）`, 'list', lineTable(row.items, 'request', row, detailSelectedIndex))}${reqImagesPanel}${row.notes ? bodyPanel('申请说明', 'file', `<p class="preserve">${esc(row.notes)}</p>`) : ''}${bodyPanel('操作记录', 'clock', timeline)}</div><aside class="stack pc-detail-side">${row.items.length ? '<section class="panel" id="detail-preview-panel"></section>' : ''}${bodyPanel('申请信息', 'file', data)}${actionForm(actions, row)}${withdrawBox}${warehouseBox}</aside></div>`;
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
   if (row.items.length) selectDetailItem(detailSelectedIndex, false);
 }
@@ -2466,6 +2573,14 @@ async function applyAction(form, action) {
   const f = inputs(form);
   if (REJECT_ACTIONS.has(action) && !f.note.trim()) throw new Error('请填写退回备注 / 原因，便于申请人修改。');
   const data = { action };
+  if (action === 'submit' && !isCncRow(request) && !request.procurementChannel) {
+    const ch = String(f.procurementChannel || '').trim();
+    if (!['agency', 'public_account'].includes(ch)) {
+      form.querySelector('input[name="procurementChannel"]')?.focus?.();
+      throw new Error('请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
+    }
+    data.procurementChannel = ch;
+  }
   for (const key of ['note', 'supplier', 'orderReference', 'trackingNumber', 'location']) if (f[key]?.trim()) data[key] = f[key].trim();
   const id = request.id;
   const isCnc = isCncRow(request);
@@ -2575,6 +2690,7 @@ function renderItemDetailMetaPairs(item, row) {
   }
   const receipt = row.itemReceipts?.[item.id];
   pairs.push(
+    ...(isCncRow(row) ? [] : [pair('采购分支', procurementChannelLabel(row.procurementChannel) || '未区分（旧单）')]),
     pair('申请人', row.applicantName),
     pair('所属车组', row.teamName || '待匹配'),
     pair('所属采购单', row.title),
@@ -3057,8 +3173,13 @@ function showInput(form, selector, control, show) {
 }
 function saveFormTyping(element) {
   const form = element.form;
-  if (form?.id === 'cart-form' && ['title', 'notes', 'teamId', 'supersedesRequestId'].includes(element.name)) {
+  if (form?.id === 'cart-form' && ['title', 'notes', 'teamId', 'supersedesRequestId', 'procurementChannel'].includes(element.name)) {
     cart()[element.name] = element.value;
+    if (element.name === 'procurementChannel') {
+      for (const lbl of form.querySelectorAll('.pc-channel-option')) {
+        lbl.classList.toggle('is-selected', Boolean(lbl.querySelector('input:checked')));
+      }
+    }
     if (element.name === 'supersedesRequestId') {
       const match = (meta?.revocableRequests || []).find(r => r.id === element.value);
       cart().supersedesTitle = match?.title || '';
@@ -3155,6 +3276,7 @@ view.addEventListener('change', async event => {
       progressFilters.q = (f.q || '').trim();
       progressFilters.teamId = f.teamId || '';
       progressFilters.requestKind = f.requestKind || '';
+      progressFilters.procurementChannel = progressFilters.requestKind === 'cnc' ? '' : (f.procurementChannel || '');
       if (prevKind !== progressFilters.requestKind) progressFilters.stage = '';
       progressFilters.mine = Boolean(f.mine);
       progressFilters.hideStocked = Boolean(f.hideStocked);
@@ -3301,6 +3423,7 @@ view.addEventListener('submit', async event => {
         progressFilters.q = (f.q || '').trim();
         progressFilters.teamId = f.teamId || '';
         progressFilters.requestKind = f.requestKind || '';
+        progressFilters.procurementChannel = progressFilters.requestKind === 'cnc' ? '' : (f.procurementChannel || '');
         if (prevKind !== progressFilters.requestKind) progressFilters.stage = '';
         progressFilters.mine = Boolean(f.mine);
         progressFilters.hideStocked = Boolean(f.hideStocked);
@@ -3336,6 +3459,34 @@ view.addEventListener('submit', async event => {
         if (intent !== 'save' && intent !== 'submit') return;
         await write(button, () => saveCart(form, intent === 'submit'));
         return;
+      case 'invoice-upload-form': {
+        const reqId = form.dataset.requestId;
+        const fileInput = form.elements.namedItem('invoiceFile');
+        const chosen = fileInput?.files?.[0];
+        if (!reqId) throw new Error('申请单信息无效，请刷新页面后重试。');
+        if (!chosen) throw new Error('请先选择要上传的发票文件。');
+        if (!/\.(pdf|png|jpe?g|webp|ofd|xml)$/i.test(chosen.name)) {
+          throw new Error('公账发票仅支持 PDF、PNG、JPG、WebP、OFD 或 XML 格式。');
+        }
+        if (!chosen.size || chosen.size > 32 * 1024 * 1024) {
+          throw new Error('单份发票文件须为 1 字节～32 MiB。');
+        }
+        const f = inputs(form);
+        const rawAmount = String(f.amount || '').trim();
+        const amountCents = rawAmount ? cents(rawAmount) : 0;
+        const invoiceNo = String(f.invoiceNo || '').trim();
+        const note = String(f.note || '').trim();
+        await write(button, async () => {
+          const saved = await uploadFileMeta(chosen, chosen.name, 'invoice');
+          await api(`${reqUrl(reqId)}/invoices`, {
+            method: 'POST',
+            data: { fileId: saved.id, invoiceNo, amountCents, note },
+          });
+          notify(`公账发票「${saved.name}」已上传并存档。`);
+          await render();
+        });
+        return;
+      }
       case 'action-form': await write(button, () => applyAction(form, intent)); return;
       case 'reject-note-form': {
         const reqId = form.dataset.requestId;
@@ -3545,7 +3696,36 @@ document.addEventListener('click', async event => {
       case 'boot': await boot(); return;
       case 'reload': await render(); return;
       case 'reset-filters': Object.assign(filters, { q: '', state: '', mine: false }); await render(); return;
-      case 'reset-progress-filters': Object.assign(progressFilters, { stage: '', teamId: '', requestKind: '', q: '', mine: false, hideStocked: false }); await render(); return;
+      case 'reset-progress-filters': Object.assign(progressFilters, { stage: '', teamId: '', requestKind: '', procurementChannel: '', q: '', mine: false, hideStocked: false }); await render(); return;
+      case 'scroll-invoice': {
+        $('#pc-invoice-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      case 'view-invoice-image': {
+        const invImgs = (request?.invoices || [])
+          .filter(inv => /^image\//.test(inv.mimeType || ''))
+          .map(inv => ({
+            id: inv.fileId,
+            invoiceId: inv.id,
+            name: inv.fileName || '公账发票',
+            url: fileUrl(inv.fileId),
+            downloadUrl: `${fileUrl(inv.fileId)}?download=1`,
+          }));
+        const targetIdx = Math.max(0, invImgs.findIndex(x => x.invoiceId === el.dataset.invoiceId));
+        if (invImgs.length) openImagePreview(invImgs, targetIdx, `${request?.title || ''} · 公账发票`);
+        return;
+      }
+      case 'delete-invoice': {
+        const invoiceId = el.dataset.invoiceId;
+        const fname = el.dataset.fileName || '该发票凭证';
+        if (!request || !invoiceId || !window.confirm(`确认删除公账发票「${fname}」？`)) return;
+        await write(el, async () => {
+          await api(`${reqUrl(request.id)}/invoices/${enc(invoiceId)}`, { method: 'DELETE' });
+          notify(`已删除公账发票「${fname}」。`);
+          await render();
+        });
+        return;
+      }
       case 'remove-line': {
         cart().items.splice(index, 1);
         remember();

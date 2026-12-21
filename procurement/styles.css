@@ -2569,3 +2569,224 @@ html.gp-android-app dialog.pc-image-modal[open] {
   font-size: 12.5px;
   line-height: 1.45;
 }
+
+/* 采购分支选择（走公司代理 / 走公账）与公账发票凭证 */
+.pc-channel-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.pc-channel-fieldset > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pc-req-star {
+  color: var(--danger);
+}
+.pc-channel-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 480px) {
+  .pc-channel-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pc-channel-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  background: var(--gp-bg, #fff);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.pc-channel-option:hover {
+  border-color: color-mix(in srgb, var(--link, #0969da) 55%, var(--line));
+  background: var(--bg);
+}
+.pc-channel-option input[type="radio"] {
+  margin: 3px 0 0;
+  min-height: auto;
+  padding: 0;
+  flex: none;
+  accent-color: var(--link, #0969da);
+  cursor: pointer;
+}
+.pc-channel-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pc-channel-option-body strong {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.pc-channel-option-body small {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.pc-channel-option.is-agency.is-selected,
+.pc-channel-option.is-agency:has(input:checked) {
+  border-color: #0969da;
+  background: #f0f7ff;
+  box-shadow: 0 0 0 1px #0969da26;
+}
+.pc-channel-option.is-public_account.is-selected,
+.pc-channel-option.is-public_account:has(input:checked) {
+  border-color: #bf8700;
+  background: #fffbeb;
+  box-shadow: 0 0 0 1px #bf87002e;
+}
+.pc-channel-callout {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.pc-channel-callout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pc-channel-callout.is-agency {
+  border-color: #9ecbff;
+  background: #f0f7ff;
+}
+.pc-channel-callout.is-agency strong {
+  color: #0550ae;
+}
+.pc-channel-callout.is-public {
+  border-color: #e3b341;
+  background: #fff8c5;
+}
+.pc-channel-callout.is-public strong {
+  color: #7d4e00;
+}
+.pc-invoice-tracker-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 13px;
+}
+.pc-invoice-tracker-callout.is-pending {
+  border-color: #e3b341;
+  background: #fff8c5;
+}
+.pc-invoice-tracker-callout.is-done {
+  border-color: #4ac26b;
+  background: #dafbe1;
+}
+.pc-invoice-tracker-callout.is-agency {
+  border-color: #b6e3ff;
+  background: #f0f7ff;
+}
+.pc-invoice-list {
+  display: grid;
+  gap: 10px;
+}
+.pc-invoice-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--soft-line);
+  border-radius: 8px;
+  background: var(--bg);
+  flex-wrap: wrap;
+}
+.pc-invoice-thumb,
+.pc-invoice-file-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--gp-bg, #fff);
+  overflow: hidden;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--link);
+}
+.pc-invoice-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pc-invoice-file-icon span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  margin-top: 2px;
+}
+.pc-invoice-info {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.pc-invoice-name {
+  word-break: break-all;
+}
+.pc-invoice-note {
+  color: var(--ink);
+}
+.pc-invoice-actions {
+  margin-left: auto;
+}
+.pc-invoice-form {
+  padding-top: 12px;
+  border-top: 1px solid var(--soft-line);
+}
+.pc-invoice-empty {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px dashed var(--line);
+  background: var(--bg);
+}
+
+:root[data-theme='dark'] .pc-channel-option.is-agency.is-selected,
+:root[data-theme='dark'] .pc-channel-option.is-agency:has(input:checked),
+:root[data-theme='dark'] .pc-channel-callout.is-agency,
+:root[data-theme='dark'] .pc-invoice-tracker-callout.is-agency {
+  background: rgba(56, 139, 253, 0.14);
+  border-color: rgba(88, 166, 255, 0.55);
+}
+:root[data-theme='dark'] .pc-channel-callout.is-agency strong {
+  color: #79c0ff;
+}
+:root[data-theme='dark'] .pc-channel-option.is-public_account.is-selected,
+:root[data-theme='dark'] .pc-channel-option.is-public_account:has(input:checked),
+:root[data-theme='dark'] .pc-channel-callout.is-public,
+:root[data-theme='dark'] .pc-invoice-tracker-callout.is-pending {
+  background: rgba(187, 128, 9, 0.18);
+  border-color: rgba(210, 153, 34, 0.58);
+}
+:root[data-theme='dark'] .pc-channel-callout.is-public strong {
+  color: #f2cc60;
+}
+:root[data-theme='dark'] .pc-invoice-tracker-callout.is-done {
+  background: rgba(46, 160, 67, 0.18);
+  border-color: rgba(63, 185, 80, 0.55);
+}

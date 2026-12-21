@@ -1818,7 +1818,7 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
     const hideStocked = params.get('hideStocked') === '1';
 
     const baseParams = new URLSearchParams();
-    for (const k of ['teamId', 'mine', 'q', 'requestKind']) {
+    for (const k of ['teamId', 'mine', 'q', 'requestKind', 'procurementChannel']) {
       if (params.get(k)) baseParams.set(k, params.get(k));
     }
 
@@ -1886,6 +1886,9 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
       activeTotal: 0,
       cncTotal: 0,
       procurementTotal: 0,
+      agencyTotal: 0,
+      publicAccountTotal: 0,
+      invoicePendingCount: 0,
       draft: 0,
       submitted: 0,
       approved: 0,
@@ -1907,7 +1910,16 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
     for (const row of baseRequests) {
       const isCnc = row.requestKind === 'cnc';
       if (isCnc) stageCounts.cncTotal++;
-      else stageCounts.procurementTotal++;
+      else {
+        stageCounts.procurementTotal++;
+        if (row.procurementChannel === 'agency') stageCounts.agencyTotal++;
+        else if (row.procurementChannel === 'public_account') {
+          stageCounts.publicAccountTotal++;
+          if (['approved', 'ordered', 'received', 'stocked'].includes(row.state) && Number(row.invoiceCount || 0) === 0) {
+            stageCounts.invoicePendingCount++;
+          }
+        }
+      }
       const items = itemsByReq.get(row.id) || [];
       const itemReceipts = receiptsByReq.get(row.id) || {};
       const activeIds = items.filter(it => it.quoteState !== 'returned' && !it.returnReason).map(it => it.id);
