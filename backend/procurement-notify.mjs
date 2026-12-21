@@ -81,7 +81,31 @@ db.exec(`
     ON pc_feishu_notifications(status, lease_until);
   CREATE INDEX IF NOT EXISTS pc_feishu_notifications_request
     ON pc_feishu_notifications(request_id, id);
+
+  CREATE TABLE IF NOT EXISTS user_notification_settings (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    feishu_notify_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+  );
 `);
+
+import {
+  deliverFeishuCardToTargets,
+  feishuNotifyConfigured,
+  isUserFeishuNotifyEnabled,
+  resolveFeishuBotApps,
+  resolveRecipientTargets,
+  setUserFeishuNotifyEnabled,
+} from './feishu-bot.mjs';
+
+export {
+  deliverFeishuCardToTargets,
+  feishuNotifyConfigured,
+  isUserFeishuNotifyEnabled,
+  resolveFeishuBotApps,
+  resolveRecipientTargets,
+  setUserFeishuNotifyEnabled,
+};
 
 const tokenCache = new Map();
 const tokenInflight = new Map();
@@ -136,54 +160,8 @@ function readExplicitCliApp() {
 /**
  * @brief      收集可用于发送飞书机器人消息的候选应用凭据，同时记录各来源标记以便匹配签发 open_id 的应用
  */
-export function resolveFeishuBotApps() {
-  const loginId = process.env.FEISHU_LOGIN_APP_ID?.trim() || '';
-  const loginSecret = process.env.FEISHU_LOGIN_APP_SECRET?.trim() || '';
-  const dedicatedLogin = Boolean(loginId || loginSecret);
-
-  const raw = [
-    {
-      appId: process.env.FEISHU_NOTIFY_APP_ID?.trim(),
-      appSecret: process.env.FEISHU_NOTIFY_APP_SECRET?.trim(),
-      source: 'notify',
-    },
-    {
-      appId: process.env.FEISHU_APP_ID?.trim(),
-      appSecret: process.env.FEISHU_APP_SECRET?.trim(),
-      source: 'app',
-      issuesWebOpenId: !dedicatedLogin,
-    },
-    {
-      appId: loginId,
-      appSecret: loginSecret,
-      source: 'login',
-      issuesWebOpenId: dedicatedLogin,
-    },
-    readExplicitCliApp(),
-  ].filter(entry => typeof entry?.appId === 'string' && entry.appId && typeof entry?.appSecret === 'string' && entry.appSecret);
-
-  const byId = new Map();
-  for (const entry of raw) {
-    const existing = byId.get(entry.appId);
-    if (existing) {
-      existing.sources.add(entry.source);
-      if (entry.issuesWebOpenId) existing.issuesWebOpenId = true;
-    } else {
-      byId.set(entry.appId, {
-        appId: entry.appId,
-        appSecret: entry.appSecret,
-        source: entry.source,
-        sources: new Set([entry.source]),
-        issuesWebOpenId: Boolean(entry.issuesWebOpenId),
-      });
-    }
-  }
-  return [...byId.values()];
-}
-
-export function feishuNotifyConfigured() {
-  return resolveFeishuBotApps().length > 0;
-}
+// 核心应用解析与消息发送已统一收口至 ./feishu-bot.mjs
+function _unusedLegacyStub() {}
 
 async function fetchAppTenantToken(app, signal) {
   const cached = tokenCache.get(app.appId);
@@ -192,7 +170,10 @@ async function fetchAppTenantToken(app, signal) {
     const work = (async () => {
       const timeoutSignal = AbortSignal.timeout(10_000);
       const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const response = await fetch('https://accounts.feishu.cn/oauth/v3/token', {
+      const accountsBase = process.env.NODE_ENV === 'test' && process.env.FEISHU_MOCK_ORIGIN
+        ? process.env.FEISHU_MOCK_ORIGIN.replace(/\/+$/, '')
+        : 'https://accounts.feishu.cn';
+      const response = await fetch(accountsBase + '/oauth/v3/token', {
         method: 'POST',
         redirect: 'error',
         signal: combinedSignal,
@@ -740,232 +721,7 @@ export function enqueueCncLeadApprovedNotificationsTx({
  *             2. 核验租户与准入策略，排除未获准的外租户个人工作台；
  *             3. 优先返回跨同租户应用通用的 union_id；仅对已验证登录的成员回退 open_id。
  */
-export function resolveRecipientTargets(userId, { roleLabel = '负责人', kindLabel = '采购通知' } = {}) {
-  const row = db.prepare(`
-    SELECT
-      u.id AS userId,
-      f.open_id AS fiOpenId,
-      f.tenant_key AS fiTenant,
-      w.open_id AS pwOpenId,
-      w.tenant_key AS pwTenant,
-      d.union_id AS dirUnionId,
-      d.tenant_key AS dirTenant,
-      d.listed AS dirListed,
-      d.pending AS dirPending,
-      sf.union_id AS fiUnionId,
-      sw.union_id AS pwUnionId,
-      EXISTS(SELECT 1 FROM site_administrators sa WHERE sa.user_id = u.id) AS isSuperAdmin
-    FROM users u
-    LEFT JOIN feishu_identities f ON f.user_id = u.id
-    LEFT JOIN personal_workspaces w ON w.user_id = u.id
-    LEFT JOIN feishu_directory_members d ON d.user_id = u.id
-    LEFT JOIN feishu_login_subjects sf ON sf.tenant_key = f.tenant_key AND sf.open_id = f.open_id
-    LEFT JOIN feishu_login_subjects sw ON sw.tenant_key = w.tenant_key AND sw.open_id = w.open_id
-    WHERE u.id = ?
-  `).get(userId);
-  if (!row) return { targets: [], reason: '找不到接收人账号。' };
-
-  // 从完整通讯录移除的成员若无独立管理员豁免，不再接收团队内部明细通知。
-  if (row.dirListed === 0 && (!row.fiOpenId || !row.isSuperAdmin)) {
-    return { targets: [], reason: `该成员已不在飞书可见通讯录中，跳过${kindLabel}。` };
-  }
-
-  const policy = feishuPolicy();
-  const tenantAllowed = (tenant, ...openIds) => {
-    if (!tenant) return false;
-    if (row.fiOpenId && row.fiTenant === tenant) return true;
-    const trusted = Boolean(db.prepare('SELECT 1 FROM feishu_trusted_tenants WHERE tenant_key = ?').get(tenant));
-    return policy.admits(tenant, trusted, ...openIds.filter(Boolean));
-  };
-
-  const targets = [];
-
-  let unionId = '';
-  if (row.fiUnionId && tenantAllowed(row.fiTenant, row.fiOpenId)) {
-    unionId = row.fiUnionId;
-  } else if (row.pwUnionId && row.dirPending !== 1 && tenantAllowed(row.pwTenant, row.pwOpenId)) {
-    unionId = row.pwUnionId;
-  } else if (row.dirUnionId && row.dirListed === 1 && tenantAllowed(row.dirTenant, row.pwOpenId)) {
-    unionId = row.dirUnionId;
-  }
-  if (unionId) {
-    targets.push({ receiveIdType: 'union_id', receiveId: unionId });
-  }
-
-  // 仅对已完成真实登录验证的账号提供 open_id 候选（预建未登录账号的 open_id 不用于跨应用盲发）。
-  let openId = '';
-  if (row.fiOpenId && tenantAllowed(row.fiTenant, row.fiOpenId)) {
-    openId = row.fiOpenId;
-  } else if (row.pwOpenId && row.dirPending !== 1 && tenantAllowed(row.pwTenant, row.pwOpenId)) {
-    openId = row.pwOpenId;
-  }
-  if (openId) {
-    targets.push({ receiveIdType: 'open_id', receiveId: openId });
-  }
-
-  if (!targets.length) {
-    return { targets: [], reason: `该${roleLabel}账号尚未绑定可投递的团队飞书身份。` };
-  }
-  return { targets, reason: '' };
-}
-
-function parseRateLimitSeconds(headers) {
-  const retryAfter = Number(headers?.get?.('retry-after'));
-  if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter;
-  const feishuReset = Number(headers?.get?.('x-ogw-ratelimit-reset'));
-  if (Number.isFinite(feishuReset) && feishuReset > 0) return feishuReset;
-  return 0;
-}
-
-function formatFeishuError(statusCode, bodyValue) {
-  const code = bodyValue?.code ?? statusCode;
-  if (code === 99991672 || code === 230027) {
-    return '飞书应用缺少发消息权限（请在飞书开放平台开通 im:message:send_as_bot 权限并发布版本）。';
-  }
-  if (code === 230002 || code === 230006 || code === 230017 || code === 10011) {
-    return '飞书应用尚未启用机器人能力（请在飞书开放平台开启「机器人」应用能力并发布版本）。';
-  }
-  if (code === 230013) {
-    return '接收人不在当前飞书应用的可见范围内（请在飞书开放平台扩大应用可用性范围）。';
-  }
-  if (code === 99992364 || INVALID_OPEN_ID_CODES.has(code)) {
-    return `接收人飞书身份标识与当前发信应用不匹配或无效（错误码 ${code}）。`;
-  }
-  if (statusCode === 429 || code === 99991400) {
-    return '飞书消息接口触发频率限制，稍后将按限流窗口自动补发。';
-  }
-  return `飞书消息发送失败（错误码 ${code}）。`;
-}
-
-async function sendViaApp(app, target, row, cardContent, signal) {
-  for (let tokenTry = 0; tokenTry < 2; tokenTry++) {
-    const token = await fetchAppTenantToken(app, signal);
-    const timeoutSignal = AbortSignal.timeout(12_000);
-    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const url = 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=' + encodeURIComponent(target.receiveIdType);
-    const response = await fetch(url, {
-      method: 'POST',
-      redirect: 'error',
-      signal: combinedSignal,
-      headers: {
-        Authorization: 'Bearer ' + token,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        receive_id: target.receiveId,
-        msg_type: 'interactive',
-        content: cardContent,
-        uuid: row.id,
-      }),
-    });
-    const value = await response.json().catch(() => ({}));
-    if (response.ok && value.code === 0) {
-      return {
-        ok: true,
-        appId: app.appId,
-        receiveIdType: target.receiveIdType,
-        receiveId: target.receiveId,
-        messageId: typeof value.data?.message_id === 'string' ? value.data.message_id : '',
-      };
-    }
-    const code = value.code ?? response.status;
-    if ((response.status === 401 || TOKEN_INVALID_CODES.has(code)) && tokenTry === 0) {
-      tokenCache.delete(app.appId);
-      continue;
-    }
-    if (response.status === 401 || TOKEN_INVALID_CODES.has(code)) {
-      tokenCache.delete(app.appId);
-    }
-    return {
-      ok: false,
-      code,
-      appFallback: APP_FALLBACK_CODES.has(code),
-      invalidOpenId: target.receiveIdType === 'open_id' && INVALID_OPEN_ID_CODES.has(code),
-      invalidUnionId: target.receiveIdType === 'union_id' && code === 99992364,
-      retryAfterSec: parseRateLimitSeconds(response.headers),
-      errorMessage: formatFeishuError(response.status, value),
-    };
-  }
-  return { ok: false, errorMessage: '飞书应用令牌刷新失败。', retryAfterSec: 0 };
-}
-
-/**
- * @brief      针对仅具 open_id 的收件人，优先将其排给签发网页登录身份的应用，避免将甲应用的 open_id 盲发给乙应用
- */
-function orderAppsForOpenId(apps) {
-  return [...apps].sort((a, b) => Number(b.issuesWebOpenId) - Number(a.issuesWebOpenId));
-}
-
-/**
- * @brief      将交互卡片按 union_id 优先、open_id 兜底与多应用降级策略投递给目标飞书标识列表
- */
-export async function deliverFeishuCardToTargets({ targets, uuid, cardContent, apps, signal }) {
-  const unionTarget = targets.find(t => t.receiveIdType === 'union_id') || null;
-  const openTarget = targets.find(t => t.receiveIdType === 'open_id') || null;
-  const rowRef = { id: uuid };
-
-  let primaryError = '';
-  let retryAfterSec = 0;
-
-  if (unionTarget) {
-    for (let i = 0; i < apps.length; i++) {
-      const app = apps[i];
-      try {
-        let outcome = await sendViaApp(app, unionTarget, rowRef, cardContent, signal);
-        if (!outcome.ok && outcome.invalidUnionId && openTarget && app.issuesWebOpenId) {
-          outcome = await sendViaApp(app, openTarget, rowRef, cardContent, signal);
-        }
-        if (outcome.ok) {
-          return { kind: 'sent', ...outcome };
-        }
-        if (!primaryError) primaryError = outcome.errorMessage;
-        if (outcome.retryAfterSec > retryAfterSec) retryAfterSec = outcome.retryAfterSec;
-        if (!(outcome.appFallback && i + 1 < apps.length)) {
-          break;
-        }
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        if (!primaryError) {
-          primaryError = error?.appFallback ? error.message : '飞书消息服务暂不可达，将自动重试。';
-        }
-        if (!(error?.appFallback && i + 1 < apps.length)) {
-          break;
-        }
-      }
-    }
-  } else if (openTarget) {
-    // 无 union_id 时优先交给签发网页登录 open_id 的应用，仅当报应用权限或跨应用 open_id 不匹配时才尝试其余同租户应用。
-    const orderedApps = orderAppsForOpenId(apps);
-    for (let i = 0; i < orderedApps.length; i++) {
-      const app = orderedApps[i];
-      try {
-        const outcome = await sendViaApp(app, openTarget, rowRef, cardContent, signal);
-        if (outcome.ok) {
-          return { kind: 'sent', ...outcome };
-        }
-        if (!primaryError) primaryError = outcome.errorMessage;
-        if (outcome.retryAfterSec > retryAfterSec) retryAfterSec = outcome.retryAfterSec;
-        if (!((outcome.appFallback || outcome.invalidOpenId) && i + 1 < orderedApps.length)) {
-          break;
-        }
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        if (!primaryError) {
-          primaryError = error?.appFallback ? error.message : '飞书消息服务暂不可达，将自动重试。';
-        }
-        if (!(error?.appFallback && i + 1 < orderedApps.length)) {
-          break;
-        }
-      }
-    }
-  }
-
-  return {
-    kind: 'failed',
-    errorMessage: primaryError || '飞书消息发送失败。',
-    retryAfterSec,
-  };
-}
+// resolveRecipientTargets & deliverFeishuCardToTargets 由 ./feishu-bot.mjs 统一导出
 
 async function deliverSingleNotification(claimedRow, apps, signal) {
   // 重新核对数据库中的当前行与租约（兼容目录预建账号合并后的 recipient_user_id 变更）

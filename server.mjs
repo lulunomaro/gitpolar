@@ -31,9 +31,19 @@ const runtimeStartedAt = new Date().toISOString();
 const applicationVersion = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8')).version;
 async function runtimeFingerprint() {
   const modules = (await readdir(new URL('./backend/', import.meta.url))).filter(name => name.endsWith('.mjs')).sort();
+  const uiDir = fileURLToPath(new URL('./ui/', import.meta.url));
+  const uiFiles = existsSync(uiDir)
+    ? (await readdir(uiDir)).filter(name => /\.(?:js|css|json)$/.test(name)).sort().map(name => 'ui/' + name)
+    : [];
   const digest = createHash('sha256');
   for (const name of ['server.mjs', 'package.json', ...modules.map(name => 'backend/' + name)]) {
     digest.update(name).update('\0').update(await readFile(new URL(name, import.meta.url)));
+  }
+  for (const name of ['index.html', 'app.js', 'styles.css', ...uiFiles]) {
+    const abs = fileURLToPath(new URL(name, import.meta.url));
+    if (existsSync(abs)) {
+      digest.update(name).update('\0').update(await readFile(abs));
+    }
   }
   return digest.digest('hex').slice(0, 16);
 }

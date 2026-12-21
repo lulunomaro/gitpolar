@@ -28,7 +28,7 @@ try {
     apkPath = '/api/app/android/download'
     sha256 = $sha
     sizeBytes = (Get-Item -LiteralPath $target).Length
-    releaseNotes = @('新增独立「设置」模块（位于左侧导航栏最下方横线之下），统一管理外观设置、开发者设置、自动审批与应用设置', '新增底部悬浮 Dock 栏开关：可在「设置」中随时开启或关闭 Dock 栏，关闭后不再遮挡页面底部按钮', '同步优化控制中心「设置」快捷入口与个人资料瘦身，保留后台实时通知与 SHA-256 校验线上更新', '沿用原版签名证书，支持老版本直接覆盖升级')
+    releaseNotes = @('修复 Android WebView 后台线程桥接异常，在「设置 → 外观设置」中稳定显示隐藏/显示底部悬浮 Dock 栏开关', '升级「设置 → 通知设置」：新增通知权限跳转开关、后台电源耗电管理（允许一切后台行为）跳转开关、接收飞书通知开关及多任务后台锁定提示', '全站其余通知与私信接入飞书机器人联动：仅在检测到 App 后台离线时自动通过飞书补发，后台在线时不重复打扰', '从系统设置返回 App 时自动刷新通知与省电策略开关状态，沿用原签名证书支持直接覆盖升级')
     publishedAt = (Get-Date).ToUniversalTime().ToString('o')
     minSupportedVersionCode = 1
     mandatory = $false

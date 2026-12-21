@@ -243,15 +243,20 @@ test('standalone Settings sits below left-drawer bottom hr, strips profile items
       GitpolarCollab: { inbox: () => '<div>inbox</div>' },
       GitpolarAndroid: {
         getInfo: () => JSON.stringify({
-          versionName: '1.0.5',
-          versionCode: 6,
+          versionName: '1.0.6',
+          versionCode: 7,
           dockEnabled,
           bgPushEnabled: true,
           notificationsEnabled: true,
+          batteryUnrestricted: false,
+          oemBrand: '小米 / 澎湃OS',
           pushConnected: true,
           pushStatus: 'SSE 已连接',
         }),
         setDockEnabled(next) { dockEnabled = Boolean(next); },
+        setBgPushEnabled() {},
+        openNotificationSettings() { sandbox.__openedNotif = (sandbox.__openedNotif || 0) + 1; },
+        openBatterySettings() { sandbox.__openedBattery = (sandbox.__openedBattery || 0) + 1; },
       },
     },
   };
@@ -311,7 +316,59 @@ test('standalone Settings sits below left-drawer bottom hr, strips profile items
   }
   assert.equal(dockEnabled, false);
   assert.ok(rerenders >= 1);
-  assert.ok(toasts.some((m) => m.includes('已关闭底部 Dock 栏')));
+  assert.ok(toasts.some((m) => m.includes('已隐藏底部 Dock 栏')));
   const appPanelAfter = gh.settings(ctx, 'app');
   assert.match(appPanelAfter, /aria-checked="false"[^>]*data-gh-action="app-toggle-dock"/);
+
+  // 5. Notification Settings (#/settings/notifications) renders 3 switches + 1 background lock tip and dispatches jumps & cloud toggle
+  let savedFeishuPref = null;
+  const serverCtx = {
+    ...ctx,
+    onServer: true,
+    async api(path, opts) {
+      if (path === 'notifications/settings' && (!opts || !opts.method || opts.method === 'GET')) {
+        return { ok: true, feishuNotifyEnabled: savedFeishuPref ?? true, feishuBound: true, feishuBotConfigured: true };
+      }
+      if (path === 'notifications/settings' && opts?.method === 'PUT') {
+        savedFeishuPref = Boolean(opts.body.feishuNotifyEnabled);
+        return { ok: true, feishuNotifyEnabled: savedFeishuPref, feishuBound: true, feishuBotConfigured: true };
+      }
+      return {};
+    },
+  };
+  gh.settings(serverCtx, 'notifications');
+  await new Promise((r) => setTimeout(r, 15));
+  const notifHtml = gh.settings(serverCtx, 'notifications');
+  assert.equal(notifHtml.includes('通知开关'), true);
+  assert.equal(notifHtml.includes('data-gh-action="notif-jump-permission"'), true);
+  assert.equal(notifHtml.includes('后台电源耗电管理（允许一切后台行为）'), true);
+  assert.equal(notifHtml.includes('data-gh-action="notif-jump-battery"'), true);
+  assert.equal(notifHtml.includes('接收飞书通知'), true);
+  assert.equal(notifHtml.includes('data-gh-action="notif-toggle-feishu"'), true);
+  assert.equal(notifHtml.includes('后台锁定提示'), true);
+  assert.equal(notifHtml.includes('is-current-oem'), true);
+
+  const clickAction = async (ghAction, ariaChecked = 'true') => {
+    const btn = {
+      dataset: { ghAction },
+      disabled: false,
+      getAttribute(k) { return k === 'aria-checked' ? ariaChecked : null; },
+      closest(sel) { return sel === '[data-gh-action]' ? this : null; },
+    };
+    for (const handler of docListeners.get('click') || []) {
+      await handler({ target: btn });
+    }
+  };
+  await clickAction('notif-jump-permission', 'true');
+  assert.equal(sandbox.__openedNotif, 1);
+  await clickAction('notif-jump-battery', 'false');
+  assert.equal(sandbox.__openedBattery, 1);
+  await clickAction('notif-toggle-feishu', 'true');
+  assert.equal(savedFeishuPref, false);
+
+  // 6. Even in plain web browser (no window.GitpolarAndroid), 外观设置 still displays the Dock bar setting row
+  delete sandbox.window.GitpolarAndroid;
+  const webAppearanceHtml = gh.settings(ctx, 'appearance');
+  assert.equal(webAppearanceHtml.includes('底部悬浮 Dock 栏'), true);
+  assert.equal(webAppearanceHtml.includes('data-gh-action="app-toggle-dock"'), true);
 });

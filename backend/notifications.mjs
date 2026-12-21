@@ -4,7 +4,15 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { db, getAccountAccess, listAccountAccess, now } from './store.mjs';
 import { authenticate, body, contentDisposition, cookie, cookies, fail, hash, json, requireOrigin } from './auth.mjs';
-import { authProvider, avatarRoot, cookieName, messageFilesRoot, personalWorkspacesEnabled } from './config.mjs';
+import { authProvider, avatarRoot, cookieName, messageFilesRoot, origin, personalWorkspacesEnabled } from './config.mjs';
+import {
+  deliverFeishuCardToTargets,
+  feishuNotifyConfigured,
+  isUserFeishuNotifyEnabled,
+  resolveFeishuBotApps,
+  resolveRecipientTargets,
+  setUserFeishuNotifyEnabled,
+} from './feishu-bot.mjs';
 
 function isFullSiteAdmin(user) {
   return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
@@ -157,9 +165,52 @@ function runTx(work) {
 // ---------------------------------------------------------------------------
 // Per-user SSE realtime notification hub (credential-validated & rollback-safe)
 // ---------------------------------------------------------------------------
-const sseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash }>
-const androidBgSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash }>
+const sseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, isAndroidApp }>
+const androidBgSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, isAndroidApp }>
 const auxSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, requireTeam }>
+const lastAndroidPullNotifId = new Map(); // userId -> highest notifId pulled via /changes
+const lastAndroidPullChatId = new Map(); // userId -> highest chatId pulled via /changes
+const lastAndroidActivityAt = new Map(); // userId -> epochMs
+const pendingFeishuTimers = new Set();
+let feishuFallbackAbort = new AbortController();
+
+function isAndroidAppRequest(req) {
+  return /GitpolarAndroid\//i.test(String(req?.headers?.['user-agent'] || ''));
+}
+
+function hasActiveAndroidStream(userId) {
+  const uid = Number(userId);
+  if (!Number.isSafeInteger(uid) || uid < 1) return false;
+  let alive = false;
+  const bgSet = androidBgSseClients.get(uid);
+  if (bgSet && bgSet.size) {
+    for (const entry of [...bgSet]) {
+      if (entry.res.writableEnded || entry.res.destroyed || !isSseEntryValid(entry)) {
+        closeSseEntry(bgSet, entry);
+      } else {
+        alive = true;
+      }
+    }
+    if (!bgSet.size) androidBgSseClients.delete(uid);
+  }
+  if (alive) return true;
+  const fgSet = sseClients.get(uid);
+  if (fgSet && fgSet.size) {
+    for (const entry of [...fgSet]) {
+      if (entry.res.writableEnded || entry.res.destroyed || !isSseEntryValid(entry)) {
+        closeSseEntry(fgSet, entry);
+      } else if (entry.isAndroidApp) {
+        alive = true;
+      }
+    }
+    if (!fgSet.size) sseClients.delete(uid);
+  }
+  return alive;
+}
+
+export function isUserAndroidAppOnline(userId) {
+  return hasActiveAndroidStream(userId);
+}
 const MAX_NOTIFY_SSE_PER_CREDENTIAL = 3;
 const MAX_ANDROID_BG_SSE_PER_CREDENTIAL = 1;
 const MAX_AUX_SSE_PER_CREDENTIAL = 2;
@@ -319,6 +370,10 @@ export function disconnectUserNotificationStreams(userId, { sessionHash = null, 
 }
 
 export function closeNotificationStreams() {
+  for (const timer of pendingFeishuTimers) clearTimeout(timer);
+  pendingFeishuTimers.clear();
+  try { feishuFallbackAbort.abort(); } catch {}
+  feishuFallbackAbort = new AbortController();
   for (const registry of [sseClients, androidBgSseClients, auxSseClients]) {
     for (const set of registry.values()) {
       for (const entry of set) {
@@ -482,6 +537,181 @@ function cleanText(val, max = 500) {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+const FEISHU_FALLBACK_CATEGORY_META = {
+  task: { label: '任务与考评通知', template: 'blue' },
+  repo: { label: '代码仓库动态', template: 'indigo' },
+  issue: { label: 'Issue 与开发问题', template: 'orange' },
+  procurement_approval: { label: '采购与加工审批', template: 'purple' },
+  procurement_progress: { label: '采购与入库进度', template: 'turquoise' },
+  duty: { label: '组织与职务指派', template: 'wathet' },
+  mention: { label: '@提及提醒', template: 'carmine' },
+  dm: { label: '站内私信提醒', template: 'blue' },
+};
+
+function hasDedicatedFeishuCard(category, eventType) {
+  if (eventType === 'homework_published' || eventType === 'homework_reminded') return true;
+  if (eventType === 'procurement_submit' || eventType === 'cnc_submit') return true;
+  if (eventType === 'cnc_lead_approved' && category === 'procurement_approval') return true;
+  return false;
+}
+
+function buildGeneralFeishuFallbackCard({ category, title, body: detailBody, actorName, linkUrl, createdAt }) {
+  const meta = FEISHU_FALLBACK_CATEGORY_META[category] || { label: 'Gitpolar 站内通知', template: 'blue' };
+  const timeText = createdAt
+    ? new Date(createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+    : new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+  const lines = [`通知标题：${title}`];
+  if (detailBody) lines.push(`详细内容：${detailBody}`);
+  lines.push(`触发成员：${actorName || '系统'} · ${timeText}`);
+  lines.push('投递说明：检测到你的 Gitpolar 客户端当前后台离线，已自动通过飞书补发此提醒。');
+  let fullUrl;
+  try {
+    fullUrl = new URL(linkUrl || '/notifications/', origin).href;
+  } catch {
+    fullUrl = new URL('/notifications/', origin).href;
+  }
+  return {
+    config: { wide_screen_mode: true },
+    header: {
+      template: meta.template,
+      title: {
+        tag: 'plain_text',
+        content: `Gitpolar · ${meta.label}`.slice(0, 100),
+      },
+    },
+    elements: [
+      {
+        tag: 'div',
+        text: {
+          tag: 'plain_text',
+          content: lines.join('\n'),
+        },
+      },
+      {
+        tag: 'action',
+        actions: [
+          {
+            tag: 'button',
+            text: {
+              tag: 'plain_text',
+              content: '前往 Gitpolar 查看',
+            },
+            type: 'primary',
+            url: fullUrl,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function isFeishuOfflineFallbackActive() {
+  const explicit = process.env.GITPOLAR_FEISHU_OFFLINE_FALLBACK?.trim().toLowerCase();
+  if (explicit === 'true' || explicit === '1') return true;
+  if (explicit === 'false' || explicit === '0') return false;
+  return process.env.NODE_ENV !== 'test';
+}
+
+function scheduleFeishuOfflineFallback({
+  uid,
+  kind,
+  itemId,
+  conversationId = '',
+  category,
+  title,
+  body: detailBody,
+  actorName,
+  linkUrl,
+  createdAt,
+}) {
+  if (!isFeishuOfflineFallbackActive()) return;
+  const createdAtMs = Date.now();
+  const signal = feishuFallbackAbort.signal;
+  setImmediate(() => {
+    try {
+      if (signal.aborted || !db.isOpen || !isFeishuOfflineFallbackActive() || !feishuNotifyConfigured() || !isUserFeishuNotifyEnabled(uid)) return;
+      const stillUnread = () => {
+        try {
+          if (!db.isOpen) return false;
+          if (kind === 'notif') {
+            const row = db.prepare('SELECT is_read FROM user_notifications WHERE id = ? AND user_id = ?').get(itemId, uid);
+            return Boolean(row && row.is_read === 0);
+          }
+          const row = db.prepare(`
+            SELECT m.id, cm.last_read_message_id AS lastReadId
+            FROM chat_messages m
+            JOIN chat_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?
+            WHERE m.id = ? AND m.conversation_id = ?
+          `).get(uid, itemId, conversationId);
+          return Boolean(row && Number(row.lastReadId || 0) < itemId);
+        } catch {
+          return false;
+        }
+      };
+      if (!stillUnread()) return;
+      const { targets } = resolveRecipientTargets(uid, { roleLabel: '成员', kindLabel: '站内通知' });
+      if (!targets.length) return;
+
+      const deliverNow = async () => {
+        try {
+          if (signal.aborted || !db.isOpen || !feishuNotifyConfigured() || !isUserFeishuNotifyEnabled(uid) || !stillUnread()) return;
+          const freshTargets = resolveRecipientTargets(uid, { roleLabel: '成员', kindLabel: '站内通知' }).targets;
+          if (!freshTargets.length) return;
+          const apps = resolveFeishuBotApps();
+          if (!apps.length) return;
+          const card = buildGeneralFeishuFallbackCard({
+            category,
+            title,
+            body: detailBody,
+            actorName,
+            linkUrl,
+            createdAt,
+          });
+          await deliverFeishuCardToTargets({
+            targets: freshTargets,
+            uuid: `gp-${kind}-${uid}-${itemId}`,
+            cardContent: JSON.stringify(card),
+            apps,
+            signal,
+          });
+        } catch (err) {
+          if (!signal.aborted) {
+            console.error('notifications feishu offline fallback:', err?.message || err);
+          }
+        }
+      };
+
+      if (!hasActiveAndroidStream(uid)) {
+        void deliverNow();
+        return;
+      }
+
+      // App has an open SSE socket: wait briefly to verify it actually pulls /changes (guards against ROM frozen zombie sockets)
+      const rawGrace = Number(process.env.GITPOLAR_FEISHU_OFFLINE_GRACE_MS);
+      const graceMs = Number.isFinite(rawGrace) && rawGrace >= 20 ? rawGrace : 4000;
+      const timer = setTimeout(() => {
+        pendingFeishuTimers.delete(timer);
+        if (signal.aborted || !db.isOpen) return;
+        const pulledId = kind === 'notif'
+          ? (lastAndroidPullNotifId.get(uid) || 0)
+          : (lastAndroidPullChatId.get(uid) || 0);
+        const activeAt = lastAndroidActivityAt.get(uid) || 0;
+        if (pulledId >= itemId || activeAt >= createdAtMs) {
+          return;
+        }
+        const bgSet = androidBgSseClients.get(uid);
+        if (bgSet && bgSet.size) {
+          for (const entry of [...bgSet]) closeSseEntry(bgSet, entry);
+          androidBgSseClients.delete(uid);
+        }
+        void deliverNow();
+      }, graceMs);
+      timer.unref?.();
+      pendingFeishuTimers.add(timer);
+    } catch {}
+  });
+}
+
 export function createNotification({
   recipients,
   category,
@@ -492,6 +722,7 @@ export function createNotification({
   actor = null,
   meta = {},
   excludeActor = true,
+  skipFeishuFallback = false,
   at = now(),
 }) {
   if (!validCategories.has(category)) return 0;
@@ -529,9 +760,12 @@ export function createNotification({
   `);
 
   const insertedIds = [];
+  const insertedPairs = [];
   for (const uid of validTargets) {
     const r = insert.run(uid, category, safeEvent, safeTitle, safeBody, safeLink, actorId, actorName, metaJson, at);
-    insertedIds.push(Number(r.lastInsertRowid));
+    const rowId = Number(r.lastInsertRowid);
+    insertedIds.push(rowId);
+    insertedPairs.push([uid, rowId]);
   }
   if (insertedIds.length > 0) {
     const firstId = insertedIds[0];
@@ -541,6 +775,21 @@ export function createNotification({
       { category, eventType: safeEvent },
       () => Boolean(db.prepare('SELECT 1 FROM user_notifications WHERE id=?').get(firstId))
     );
+    if (!skipFeishuFallback && !hasDedicatedFeishuCard(category, safeEvent)) {
+      for (const [uid, rowId] of insertedPairs) {
+        scheduleFeishuOfflineFallback({
+          uid,
+          kind: 'notif',
+          itemId: rowId,
+          category,
+          title: safeTitle,
+          body: safeBody,
+          actorName,
+          linkUrl: safeLink || '/notifications/',
+          createdAt: at,
+        });
+      }
+    }
   }
   return insertedIds.length;
 }
@@ -1630,6 +1879,23 @@ function insertChatMessageTx({
         at,
       });
     }
+  } else if (conv.kind === 'dm' && kind !== 'system') {
+    const dmTargets = memberIds.filter((id) => id !== sender.id);
+    const dmBody = preview || (kind === 'image' ? '[图片]' : kind === 'file' ? '[文件]' : kind === 'solitaire' ? '[接龙]' : '发来一条新私信');
+    for (const uid of dmTargets) {
+      scheduleFeishuOfflineFallback({
+        uid,
+        kind: 'dm',
+        itemId: messageId,
+        conversationId: conv.id,
+        category: 'dm',
+        title: `${senderName} 发来一条站内私信`,
+        body: dmBody,
+        actorName: senderName,
+        linkUrl: `/notifications/#chat/${encodeURIComponent(conv.id)}`,
+        createdAt: at,
+      });
+    }
   }
 
   return { messageId, memberIds };
@@ -2500,11 +2766,45 @@ export async function notificationsApi(req, res, pathname, params) {
   const sub = pathname.slice('/api/notifications'.length);
 
   if ((sub === '' || sub === '/' || sub === '/summary') && req.method === 'GET') {
+    if (isAndroidAppRequest(req)) lastAndroidActivityAt.set(user.id, Date.now());
     return json(res, getNotificationSummary(user));
   }
 
+  if (sub === '/settings' && req.method === 'GET') {
+    const targetCheck = resolveRecipientTargets(user.id, { roleLabel: '成员', kindLabel: '站内通知', ignoreUserSwitch: true });
+    return json(res, {
+      ok: true,
+      feishuNotifyEnabled: isUserFeishuNotifyEnabled(user.id),
+      feishuBound: targetCheck.targets.length > 0,
+      feishuReason: targetCheck.reason || '',
+      feishuBotConfigured: feishuNotifyConfigured(),
+      androidAppOnline: hasActiveAndroidStream(user.id),
+    });
+  }
+
+  if (sub === '/settings' && req.method === 'PUT') {
+    const { input, user: freshUser } = await readMutateBody(req);
+    if (!input || typeof input.feishuNotifyEnabled !== 'boolean') {
+      fail(400, '请提供有效的飞书通知开关状态。');
+    }
+    setUserFeishuNotifyEnabled(freshUser.id, input.feishuNotifyEnabled);
+    const targetCheck = resolveRecipientTargets(freshUser.id, { roleLabel: '成员', kindLabel: '站内通知', ignoreUserSwitch: true });
+    return json(res, {
+      ok: true,
+      feishuNotifyEnabled: isUserFeishuNotifyEnabled(freshUser.id),
+      feishuBound: targetCheck.targets.length > 0,
+      feishuReason: targetCheck.reason || '',
+      feishuBotConfigured: feishuNotifyConfigured(),
+      androidAppOnline: hasActiveAndroidStream(freshUser.id),
+    });
+  }
+
   if (sub === '/changes' && req.method === 'GET') {
-    return json(res, getNotificationChanges(user, params));
+    const changes = getNotificationChanges(user, params);
+    lastAndroidActivityAt.set(user.id, Date.now());
+    lastAndroidPullNotifId.set(user.id, Math.max(lastAndroidPullNotifId.get(user.id) || 0, Number(changes.latestNotifId || 0)));
+    lastAndroidPullChatId.set(user.id, Math.max(lastAndroidPullChatId.get(user.id) || 0, Number(changes.latestChatId || 0)));
+    return json(res, changes);
   }
 
   if (sub === '/stream' && req.method === 'GET') {
@@ -2517,6 +2817,8 @@ export async function notificationsApi(req, res, pathname, params) {
     res.write(`event: connected\ndata: ${JSON.stringify({ userId: user.id, serverTimeMs: Date.now() })}\n\n`);
     req.socket.setTimeout(0);
     const isAndroidBg = params.get('client') === 'android-bg';
+    const isAndroidApp = isAndroidBg || isAndroidAppRequest(req);
+    if (isAndroidApp) lastAndroidActivityAt.set(user.id, Date.now());
     const registry = isAndroidBg ? androidBgSseClients : sseClients;
     const maxConn = isAndroidBg ? MAX_ANDROID_BG_SSE_PER_CREDENTIAL : MAX_NOTIFY_SSE_PER_CREDENTIAL;
     const entry = {
@@ -2524,6 +2826,7 @@ export async function notificationsApi(req, res, pathname, params) {
       userId: user.id,
       sessionHash: auth.sessionHash,
       tokenHash: auth.tokenHash,
+      isAndroidApp,
     };
     let set = registry.get(user.id);
     if (!set) {

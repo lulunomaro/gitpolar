@@ -844,3 +844,161 @@ test('android background notification changes API bootstraps cleanly and isolate
   acBg.abort();
   acWeb.abort();
 });
+
+test('general notifications and DMs fallback to Feishu bot ONLY when Android App background is offline and user switch is enabled', { timeout: 40000 }, async (t) => {
+  const { createServer } = await import('node:http');
+  const { DatabaseSync } = await import('node:sqlite');
+
+  // Spin up local mock Feishu Open API server
+  const feishuMessages = [];
+  const mockFeishu = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (req.url.startsWith('/oauth/v3/token')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, access_token: 'mock-tenant-token', expires_in: 7200 }));
+      return;
+    }
+    if (req.url.startsWith('/open-apis/im/v1/messages')) {
+      feishuMessages.push({ url: req.url, body: parsed });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { message_id: 'om_mock_' + feishuMessages.length } }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  mockFeishu.listen(0, '127.0.0.1');
+  await once(mockFeishu, 'listening');
+  const feishuOrigin = `http://127.0.0.1:${mockFeishu.address().port}`;
+  t.after(() => new Promise((r) => mockFeishu.close(r)));
+
+  const dir = await mkdtemp(join(tmpdir(), 'gitpolar-notify-feishu-fallback-'));
+  const child = fork(new URL('./procurement-fixture.mjs', import.meta.url), [], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      DATA_DIR: dir,
+      AUTH_PROVIDER: 'local',
+      WORKSPACE_NAME: 'polar-lab',
+      FEISHU_MOCK_ORIGIN: feishuOrigin,
+      FEISHU_NOTIFY_APP_ID: 'cli_mock_notify_app',
+      FEISHU_NOTIFY_APP_SECRET: 'mock_notify_secret',
+      GITPOLAR_FEISHU_OFFLINE_FALLBACK: 'true',
+      GITPOLAR_FEISHU_OFFLINE_GRACE_MS: '120',
+    },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  let errBuf = '';
+  child.stderr.on('data', (b) => { errBuf += b; });
+  child.stdout.resume();
+  t.after(async () => {
+    if (child.exitCode === null) {
+      const done = once(child, 'exit');
+      child.send('stop');
+      await done;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  const origin = await Promise.race([
+    once(child, 'message').then(([v]) => v),
+    once(child, 'exit').then(() => { throw new Error(errBuf || 'server exited'); }),
+  ]);
+
+  const setup = await fetch(origin + '/api/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'owner', password: 'owner-password-123' }),
+  });
+  assert.equal(setup.status, 201);
+  const ownerCookie = setup.headers.get('set-cookie').split(';')[0];
+
+  const createdUser = await fetch(origin + '/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ username: 'member', name: '李四', role: 'writer', password: 'member-password-123' }),
+  });
+  assert.equal(createdUser.status, 201);
+  const memberId = (await createdUser.json()).user.id;
+
+  // Bind Feishu identity for member
+  const db = new DatabaseSync(join(dir, 'gitpolar.sqlite'));
+  const at = new Date().toISOString();
+  db.prepare('INSERT INTO feishu_identities(open_id, tenant_key, user_id, created_at) VALUES(?, ?, ?, ?)').run('ou_member_123', 'tenant_test', memberId, at);
+  db.close();
+
+  const memberLogin = await fetch(origin + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'member', password: 'member-password-123' }),
+  });
+  const memberCookie = memberLogin.headers.get('set-cookie').split(';')[0];
+
+  // Check initial GET /api/notifications/settings
+  const initPref = await fetch(origin + '/api/notifications/settings', { headers: { Cookie: memberCookie } }).then((r) => r.json());
+  assert.equal(initPref.feishuNotifyEnabled, true);
+  assert.equal(initPref.feishuBound, true);
+  assert.equal(initPref.androidAppOnline, false);
+
+  // 1. Android App is OFFLINE -> DM triggers Feishu bot fallback push immediately!
+  const dmOpen = await fetch(origin + '/api/notifications/dm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ targetUserId: memberId }),
+  }).then((r) => r.json());
+  const convId = dmOpen.conversation.id;
+
+  const dmSend1 = await fetch(origin + `/api/notifications/conversations/${convId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ body: '离线时发来的私信，应转发飞书' }),
+  });
+  assert.equal(dmSend1.status, 201);
+  for (let i = 0; i < 30 && feishuMessages.length < 1; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.equal(feishuMessages.length, 1);
+  assert.equal(feishuMessages[0].body.receive_id, 'ou_member_123');
+  assert.match(feishuMessages[0].body.content, /离线时发来的私信，应转发飞书/);
+
+  // 2. Android App connects background SSE (?client=android-bg) AND pulls /changes -> ONLINE, NO Feishu duplicate!
+  const acBg = new AbortController();
+  t.after(() => acBg.abort());
+  const bgStream = await fetch(origin + '/api/notifications/stream?client=android-bg', {
+    headers: { Cookie: memberCookie, 'User-Agent': 'Mozilla/5.0 GitpolarAndroid/1.0.6' },
+    signal: acBg.signal,
+  });
+  assert.equal(bgStream.status, 200);
+  const onlinePref = await fetch(origin + '/api/notifications/settings', { headers: { Cookie: memberCookie } }).then((r) => r.json());
+  assert.equal(onlinePref.androidAppOnline, true);
+
+  const dmSend2 = await fetch(origin + `/api/notifications/conversations/${convId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ body: 'App 后台在线时的消息，不应发飞书' }),
+  });
+  assert.equal(dmSend2.status, 201);
+  // Simulate alive GitpolarPushService pulling /changes immediately upon SSE ping
+  await fetch(origin + '/api/notifications/changes?sinceNotifId=0&sinceChatId=0', { headers: { Cookie: memberCookie } });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(feishuMessages.length, 1, 'Online Android App that pulled /changes must NOT receive duplicate Feishu push');
+
+  // 3. Disconnect Android App background SSE + turn OFF 接收飞书通知 -> NO Feishu push even when offline!
+  acBg.abort();
+  await new Promise((r) => setTimeout(r, 50));
+  const offRes = await fetch(origin + '/api/notifications/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: memberCookie },
+    body: JSON.stringify({ feishuNotifyEnabled: false }),
+  }).then((r) => r.json());
+  assert.equal(offRes.feishuNotifyEnabled, false);
+
+  const dmSend3 = await fetch(origin + `/api/notifications/conversations/${convId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: ownerCookie },
+    body: JSON.stringify({ body: '关闭飞书通知开关后的离线消息' }),
+  });
+  assert.equal(dmSend3.status, 201);
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(feishuMessages.length, 1, 'Opted-out user must NOT receive Feishu push even when offline');
+});

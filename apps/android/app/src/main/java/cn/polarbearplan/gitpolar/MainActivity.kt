@@ -83,6 +83,7 @@ class MainActivity : AppCompatActivity() {
     private var imeVisible = false
     private var toastToken = 0
     private var dockDestination = DockDestination.WORKBENCH
+    @Volatile private var latestWebUrl: String = "https://work.polarbearplan.cn/login/?returnTo=%2F%23%2Fworkbench"
     private val scope = MainScope()
     private val prefs by lazy { getSharedPreferences("gitpolar", MODE_PRIVATE) }
     private val defaultUrl = "https://work.polarbearplan.cn/login/?returnTo=%2F%23%2Fworkbench"
@@ -118,8 +119,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class AndroidBridge {
+        // Must NEVER call webView.* directly here because @JavascriptInterface runs on 'JavaBridge' background thread!
         private fun isAllowedOrigin(): Boolean {
-            val host = Uri.parse(currentUrl()).host.orEmpty()
+            val host = Uri.parse(latestWebUrl).host.orEmpty()
             val baseHost = Uri.parse(baseUrl()).host.orEmpty()
             return host.isNotBlank() && (host.equals(baseHost, true) || host in setOf("work.polarbearplan.cn", "10.24.4.208", "gitpolar.10-24-4-208.sslip.io"))
         }
@@ -127,17 +129,19 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInfo(): String {
             if (!isAllowedOrigin()) return "{}"
-            val manager = getSystemService(android.app.NotificationManager::class.java)
+            val appCtx = applicationContext
             return JSONObject().apply {
-                put("versionName", UpdateChecker.installedVersionName(this@MainActivity))
-                put("versionCode", UpdateChecker.installedVersionCode(this@MainActivity))
+                put("versionName", UpdateChecker.installedVersionName(appCtx))
+                put("versionCode", UpdateChecker.installedVersionCode(appCtx))
                 put("baseUrl", baseUrl())
-                put("dockEnabled", PushPrefs.isDockEnabled(this@MainActivity))
-                put("bgPushEnabled", PushPrefs.isBackgroundPushEnabled(this@MainActivity))
-                put("notificationsEnabled", manager?.areNotificationsEnabled() == true)
+                put("dockEnabled", PushPrefs.isDockEnabled(appCtx))
+                put("bgPushEnabled", PushPrefs.isBackgroundPushEnabled(appCtx))
+                put("notificationsEnabled", OemKeepAliveHelper.areNotificationsFullyEnabled(appCtx))
+                put("batteryUnrestricted", OemKeepAliveHelper.isIgnoringBatteryOptimizations(appCtx))
+                put("oemBrand", OemKeepAliveHelper.detectBrandLabel())
                 put("pushConnected", GitpolarPushService.streamConnected)
-                put("pushStatus", GitpolarPushService.getDiagnosticSummary(this@MainActivity))
-                put("unreadCount", PushPrefs.getUnreadCount(this@MainActivity))
+                put("pushStatus", GitpolarPushService.getDiagnosticSummary(appCtx))
+                put("unreadCount", PushPrefs.getUnreadCount(appCtx))
             }.toString()
         }
 
@@ -153,7 +157,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 applyDockVisibility(animated = true)
                 syncWebDockPadding(currentUrl(), enabled)
-                showToastBanner(if (enabled) "已开启底部 Dock 栏" else "已关闭底部 Dock 栏")
+                showToastBanner(if (enabled) "已显示底部 Dock 栏" else "已隐藏底部 Dock 栏")
             }
         }
 
@@ -184,6 +188,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openKeepAliveSettings() {
             if (isAllowedOrigin()) runOnUiThread { OemKeepAliveHelper.openAutoStartOrAppDetails(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun openBatterySettings() {
+            if (isAllowedOrigin()) runOnUiThread { OemKeepAliveHelper.openBatteryManagementSettings(this@MainActivity) }
         }
 
         @JavascriptInterface
@@ -233,8 +242,9 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = route(request.url)
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { hideOffline(); updateDockSelection(url); checkWebUpdate() }
-                override fun onPageFinished(view: WebView, url: String) { CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline() }
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { latestWebUrl = url; hideOffline(); updateDockSelection(url); checkWebUpdate() }
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { latestWebUrl = url; super.doUpdateVisitedHistory(view, url, isReload) }
+                override fun onPageFinished(view: WebView, url: String) { latestWebUrl = url; CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline() }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) { if (request.isForMainFrame) showOffline() }
             }
             webChromeClient = object : WebChromeClient() {
@@ -281,11 +291,16 @@ class MainActivity : AppCompatActivity() {
         }
         ViewCompat.requestApplyInsets(root)
         showLaunchCurtain()
+        latestWebUrl = homeUrl()
         val openUrlExtra = intent?.getStringExtra(EXTRA_OPEN_URL)
         when {
             intent?.data?.let(UrlRouter::parseAppAuthCallback) != null -> handleAuthCallbackIntent(intent)
-            !openUrlExtra.isNullOrBlank() -> webView.loadUrl(openUrlExtra)
-            else -> webView.loadUrl(prefs.getString("url", homeUrl()) ?: homeUrl())
+            !openUrlExtra.isNullOrBlank() -> { latestWebUrl = openUrlExtra; webView.loadUrl(openUrlExtra) }
+            else -> {
+                val initial = prefs.getString("url", homeUrl()) ?: homeUrl()
+                latestWebUrl = initial
+                webView.loadUrl(initial)
+            }
         }
         updateDockBadge(PushPrefs.getUnreadCount(this))
         scheduleUpdateCheck()
@@ -619,7 +634,19 @@ class MainActivity : AppCompatActivity() {
     }
     private fun hideOffline() { offlineCard?.let { root.removeView(it); offlineCard = null } }
     override fun onPause() { PushPrefs.isAppInForeground = false; CookieManager.getInstance().flush(); super.onPause() }
-    override fun onResume() { super.onResume(); PushPrefs.isAppInForeground = true; applyDockVisibility(animated = false); GitpolarPushService.clearUnreadNotifications(this); updateDockBadge(PushPrefs.getUnreadCount(this)); UpdateManager.resumePendingInstallIfPermitted(this); checkWebUpdate(); if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false) }
+    override fun onResume() {
+        super.onResume()
+        PushPrefs.isAppInForeground = true
+        applyDockVisibility(animated = false)
+        GitpolarPushService.clearUnreadNotifications(this)
+        updateDockBadge(PushPrefs.getUnreadCount(this))
+        UpdateManager.resumePendingInstallIfPermitted(this)
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('gitpolar:android-resume'));", null)
+        }
+        checkWebUpdate()
+        if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false)
+    }
     override fun onDestroy() { runCatching { unregisterReceiver(unreadReceiver) }; scope.cancel(); webView.destroy(); super.onDestroy() }
 
     companion object {

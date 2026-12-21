@@ -5,6 +5,7 @@
     requestCache = new Map(),
     autoApprovalCache = new Map(),
     tokenCache = new Map(),
+    notifSettingsCache = new Map(),
     lastCreatedToken = null,
     feed = 'all';
   const label = window.GitpolarLabel;
@@ -162,17 +163,36 @@
   }
   function readAndroidBridgeInfo() {
     const bridge = window.GitpolarAndroid;
-    if (!bridge || typeof bridge.getInfo !== 'function') return null;
-    try {
-      const parsed = JSON.parse(String(bridge.getInfo() || '{}'));
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+    const uaMatch = /GitpolarAndroid\/([^\s]+)/i.exec(ua);
+    if (bridge && typeof bridge.getInfo === 'function') {
+      try {
+        const parsed = JSON.parse(String(bridge.getInfo() || '{}'));
+        if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+          return parsed;
+        }
+      } catch {}
     }
+    if (bridge || uaMatch) {
+      return {
+        versionName: uaMatch ? uaMatch[1] : '1.0.x',
+        legacyBridge: true,
+        dockEnabled: true,
+        bgPushEnabled: true,
+        notificationsEnabled: false,
+        batteryUnrestricted: false,
+        pushStatus: '请升级至最新客户端以同步系统权限与隐藏 Dock 栏',
+      };
+    }
+    return null;
   }
   function dockToggleRow(c, info) {
+    if (!info) {
+      return `<div class="gh-aa-rule" data-setting="android-dock"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>显示底部悬浮 Dock 栏（关闭可隐藏）</h3><span class="gh-aa-badge is-scope">Android 客户端专属</span></div><p class="gh-aa-rule-desc">控制 Android 客户端底部的液态玻璃悬浮导航栏，关闭即可彻底隐藏 Dock 栏并释放页面底部空间。当前处于网页浏览器环境，请在手机客户端打开「设置 → 外观设置」切换。</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="true" class="gh-switch" data-gh-action="app-toggle-dock" data-web-only="true"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">仅客户端</span></button></div></div>`;
+    }
     const dockEnabled = info.dockEnabled !== false;
-    return `<div class="gh-aa-rule ${dockEnabled ? 'is-enabled' : ''}" data-setting="android-dock"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>底部悬浮 Dock 栏</h3><span class="gh-aa-badge is-scope">Android 客户端</span></div><p class="gh-aa-rule-desc">控制屏幕底部的悬浮液态玻璃导航栏。关闭后将彻底隐藏底部 Dock 栏并释放网页底部空间，可随时从左侧导航栏最下方「设置」重新开启。</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${dockEnabled ? 'true' : 'false'}" class="gh-switch ${dockEnabled ? 'is-on' : ''}" data-gh-action="app-toggle-dock"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${dockEnabled ? '已开启' : '已关闭'}</span></button></div></div>`;
+    const needsUpgrade = Boolean(info.legacyBridge) || typeof window.GitpolarAndroid?.setDockEnabled !== 'function';
+    return `<div class="gh-aa-rule ${dockEnabled ? 'is-enabled' : ''}" data-setting="android-dock"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>显示底部悬浮 Dock 栏（关闭即可隐藏）</h3><span class="gh-aa-badge is-scope">Android 客户端</span></div><p class="gh-aa-rule-desc">控制屏幕底部的悬浮液态玻璃导航栏。关闭后将彻底隐藏底部 Dock 栏并释放网页底部空间，可随时从左侧导航栏最下方「设置 → 外观设置」重新开启。${needsUpgrade ? '（当前客户端版本较旧，请先点击右侧升级至最新版后即可隐藏 Dock 栏）' : ''}</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${dockEnabled ? 'true' : 'false'}" class="gh-switch ${dockEnabled ? 'is-on' : ''}" data-gh-action="app-toggle-dock"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${dockEnabled ? '已显示' : '已隐藏'}</span></button>${needsUpgrade ? `<button type="button" class="button small" data-gh-action="app-check-update">${c.icon('sync')}升级客户端</button>` : ''}</div></div>`;
   }
   function appSettingsPanel(c) {
     const info = readAndroidBridgeInfo();
@@ -289,7 +309,7 @@
         ([id, label]) =>
           `<button class="gh-color-choice color-${id}" data-gh-action="color" data-mode="${id}" aria-pressed="${mode.colorMode === id}"><span><i></i><b></b><b></b></span><strong>${label}</strong></button>`
       )
-      .join('')}</div>${appInfo ? `<h2 class="gh-setting-section">客户端导航栏</h2><section class="gh-box gh-aa-group"><div class="gh-aa-rule-list">${dockToggleRow(c, appInfo)}</div></section>` : ''}<p id="gh-setting-feedback" class="gh-setting-feedback" role="status"></p>`;
+      .join('')}</div><h2 class="gh-setting-section">底部悬浮 Dock 栏</h2><section class="gh-box gh-aa-group"><div class="gh-aa-rule-list">${dockToggleRow(c, appInfo)}</div></section><p id="gh-setting-feedback" class="gh-setting-feedback" role="status"></p>`;
   }
   function autoApprovalPanel(c, { embeddedInProfile = false } = {}) {
     if (!c.onServer) {
@@ -342,6 +362,58 @@
             : panel(empty(c, '暂无已生成的个人访问令牌', '可在上方输入名称生成你的第一个 Git 个人访问令牌。', 'lock')));
     return `<h1 class="gh-settings-title">开发者设置</h1><p class="gh-aa-intro">生成并管理用于 Git HTTPS 克隆推送及 API 访问的个人访问令牌。你的 Git 用户名：<strong>${c.escape(username)}</strong>。</p>${createdBanner}<form id="gh-token-form" class="gh-box gh-token-card"><label class="field">新建个人访问令牌（名称）<input class="form-input" name="name" required maxlength="100" placeholder="例如：主力工作站 / CI 脚本"></label><div><button class="button primary" type="submit">${c.icon('lock')}生成访问令牌</button></div></form>${tokensList}`;
   }
+  function notificationSettingsPanel(c) {
+    const appInfo = readAndroidBridgeInfo();
+    const cacheKey = String(c.session?.user?.id || 'me');
+    const prefResult = c.onServer && c.session?.user
+      ? loadCached(c, cacheKey, 'notifications/settings', notifSettingsCache)
+      : { data: { feishuNotifyEnabled: true, feishuBound: true, feishuReason: '', feishuBotConfigured: true, androidAppOnline: Boolean(appInfo?.pushConnected) } };
+    const pref = prefResult.data || { feishuNotifyEnabled: true, feishuBound: false, feishuReason: '', feishuBotConfigured: true, androidAppOnline: false };
+
+    const notifOn = Boolean(appInfo && appInfo.notificationsEnabled && appInfo.bgPushEnabled !== false);
+    const batteryOn = Boolean(appInfo && appInfo.batteryUnrestricted);
+    const feishuOn = pref.feishuNotifyEnabled !== false;
+    const oemBrand = appInfo?.oemBrand || '';
+
+    const notifStatusDesc = appInfo
+      ? (appInfo.legacyBridge
+          ? '请先升级至最新 Android 客户端以读取系统通知状态，点击右侧可跳转系统通知设置页。'
+          : (notifOn
+              ? `当前状态：系统通知与后台实时推送已开启（${c.escape(appInfo.pushStatus || '运行中')}）。点击可跳转系统应用通知设置。`
+              : '当前状态：系统通知权限尚未开启或已被静音。点击开关立即跳转至手机系统「应用通知设置」开启横幅、响铃与角标。'))
+      : '开启手机端系统通知栏横幅提醒、声音与桌面未读角标（请在 Android 客户端中点击此开关以跳转手机系统通知设置）。';
+
+    const batteryStatusDesc = appInfo
+      ? (appInfo.legacyBridge
+          ? '请先升级至最新 Android 客户端以检测省电策略状态，点击右侧可跳转后台耗电设置页。'
+          : (batteryOn
+              ? '当前状态：已允许后台无限制运行（已忽略电池优化）。点击可跳转系统耗电管理查看或调整自启动权限。'
+              : '当前状态：受系统省电限制，息屏后后台通知长连接可能被冻结。点击开关立即跳转至「后台电源耗电管理 / 省电策略」设为允许一切后台行为（无限制）。'))
+      : '将手机端省电策略设为「无限制 / 允许完全后台行为」，防止息屏后系统切断通知长连接（请在 Android 客户端中点击跳转对应设置）。';
+
+    const feishuStatusDesc = `开启后，其余站内通知（任务、Issue、仓库动态、采购进度、职务指派、@提及）及站内私信产生时，若检测到你的 Android 客户端处于后台离线状态，将自动通过飞书机器人补发通知卡片；App 后台在线时仅弹手机状态栏通知，不重复推送飞书。${
+      prefResult.loading
+        ? ''
+        : !pref.feishuBound && pref.feishuReason
+          ? `（提示：${c.escape(pref.feishuReason)}）`
+          : ''
+    }`;
+
+    const switchesCard = `<section class="gh-box gh-aa-group"><header class="gh-aa-group-head"><div><h2>${c.icon('bell')}通知权限与飞书离线补发设置</h2><p>管理客户端系统通知权限、后台电源无限制运行策略，以及 App 后台离线时的飞书机器人自动补发。</p></div></header><div class="gh-aa-rule-list"><div class="gh-aa-rule ${notifOn ? 'is-enabled' : ''}" data-setting="notif-permission"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>通知开关</h3><span class="gh-aa-badge is-scope">点击跳转系统设置</span></div><p class="gh-aa-rule-desc">${notifStatusDesc}</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${notifOn ? 'true' : 'false'}" class="gh-switch ${notifOn ? 'is-on' : ''}" data-gh-action="notif-jump-permission"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${appInfo ? (notifOn ? '已开启' : '去开启') : '客户端设置'}</span></button></div></div><div class="gh-aa-rule ${batteryOn ? 'is-enabled' : ''}" data-setting="battery-unrestricted"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>后台电源耗电管理（允许一切后台行为）</h3><span class="gh-aa-badge is-scope">点击跳转系统设置</span></div><p class="gh-aa-rule-desc">${batteryStatusDesc}</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${batteryOn ? 'true' : 'false'}" class="gh-switch ${batteryOn ? 'is-on' : ''}" data-gh-action="notif-jump-battery"><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${appInfo ? (batteryOn ? '已开启' : '去开启') : '客户端设置'}</span></button></div></div><div class="gh-aa-rule ${feishuOn ? 'is-enabled' : ''}" data-setting="feishu-fallback"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>接收飞书通知</h3><span class="gh-aa-badge ${pref.feishuBound ? 'is-role' : 'is-pending'}">${prefResult.loading ? '同步中' : pref.feishuBound ? '已绑定飞书' : '未绑定飞书'}</span></div><p class="gh-aa-rule-desc">${feishuStatusDesc}</p></div><div class="gh-aa-rule-ctrl"><button type="button" role="switch" aria-checked="${feishuOn ? 'true' : 'false'}" class="gh-switch ${feishuOn ? 'is-on' : ''}" data-gh-action="notif-toggle-feishu" ${prefResult.loading ? 'disabled' : ''}><span class="gh-switch-track"><span class="gh-switch-thumb"></span></span><span class="gh-switch-label">${feishuOn ? '已开启' : '已关闭'}</span></button></div></div></div></section>`;
+
+    const oemItems = [
+      ['小米 / 澎湃OS', '小米 / 澎湃 OS（HyperOS / MIUI）：从屏幕底部上滑停顿进入「最近任务」→ 长按（或下拉）Gitpolar 卡片 → 点击「锁形图标」完成锁定。'],
+      ['OPPO / 一加 / 真我', 'OPPO / 一加 / 真我（ColorOS）：进入「最近任务」多任务界面 → 点击 Gitpolar 卡片右上角「⋮」菜单 → 选择「锁定」。'],
+      ['华为 / 鸿蒙', '华为 / 鸿蒙 & 荣耀（HarmonyOS / MagicOS）：进入「最近任务」界面 → 将 Gitpolar 卡片向下拉动松手，卡片顶部出现「小锁图标」即已锁定。'],
+      ['vivo / iQOO', 'vivo / iQOO（OriginOS）：进入「最近任务」界面 → 点击 Gitpolar 卡片顶部应用名称右侧箭头 → 选择「锁定后台」。'],
+    ];
+    const lockTipCard = `<section class="gh-box gh-keepalive-tip" role="note" aria-label="后台锁定提示"><h2>${c.icon('pin')}后台锁定提示（防止一键清理误杀后台）</h2><p>即使已开启通知与无限制后台耗电，在手机多任务视图点击「一键清理 / 全部清除」仍可能直接杀掉应用进程（进程离线期间若已开启上方「接收飞书通知」，系统会自动改由飞书机器人为你补发提醒）。如需保持手机状态栏实时原生推送，建议将 Gitpolar 加入<strong>后台任务锁定</strong>：</p><ul>${oemItems.map(([brand, text]) => `<li class="${oemBrand && (oemBrand === brand || (brand === '华为 / 鸿蒙' && oemBrand === '荣耀')) ? 'is-current-oem' : ''}">${c.escape(text)}</li>`).join('')}</ul></section>`;
+
+    const actionsBar = `<section class="gh-box gh-app-settings-actions"><a class="button primary" href="/notifications/">${c.icon('inbox')}打开通知中心</a>${appInfo ? `<button type="button" class="button" data-gh-action="app-test-notify">${c.icon('bell')}发送测试通知</button><button type="button" class="button" data-gh-action="app-open-keepalive">${c.icon('shield-check')}自启动管理设置</button>` : `<a class="button" href="/app/">${c.icon('download')}下载 Android 客户端</a>`}</section>`;
+    const inboxPreview = c.onServer && canTeam(c) && window.GitpolarCollab?.inbox ? `<div style="margin-top:16px">${window.GitpolarCollab.inbox(c, true)}</div>` : '';
+
+    return `<h1 class="gh-settings-title">通知设置</h1><p class="gh-aa-intro">配置手机端状态栏实时推送权限、后台耗电管理及离线飞书机器人补发规则。</p>${switchesCard}${lockTipCard}${actionsBar}${inboxPreview}`;
+  }
   function settings(c, section = 'appearance') {
     current = c;
     if (section === 'profile') {
@@ -371,10 +443,8 @@
             ? developerSettings(c)
             : activeSection === 'app'
               ? appSettingsPanel(c)
-              : c.onServer && canTeam(c)
-                ? `${window.GitpolarCollab.inbox(c, true)} <a class="button primary" href="/notifications/">打开通知中心</a>`
-                : `<h1 class="gh-settings-title">通知设置</h1><a class="button primary" href="/notifications/">打开通知中心</a>`;
-    return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.icon('gear', 24)}<div><strong>设置</strong><span>统一管理外观设置、开发者设置、自动审批${inAndroidApp ? '与应用 Dock 栏' : ''}</span></div></header><div class="gh-settings-layout"><aside><nav>${options.map(([key, sym, label]) => `<a href="#/settings/${key}" ${activeSection === key ? 'aria-current="page"' : ''}>${c.icon(sym)}${label}</a>`).join('')}</nav></aside><main>${content}</main></div></div>`;
+              : notificationSettingsPanel(c);
+    return `<div class="gh-settings-wrap"><header class="gh-settings-head">${c.icon('gear', 24)}<div><strong>设置</strong><span>统一管理外观设置、开发者设置、自动审批与通知设置</span></div></header><div class="gh-settings-layout"><aside><nav>${options.map(([key, sym, label]) => `<a href="#/settings/${key}" ${activeSection === key ? 'aria-current="page"' : ''}>${c.icon(sym)}${label}</a>`).join('')}</nav></aside><main>${content}</main></div></div>`;
   }
   const queryFields = [
     ['is', '类型', {issue:'问题', pr:'合并请求', open:'未关闭', closed:'已关闭', merged:'已合并'}],
@@ -531,14 +601,45 @@
         profileCache.clear();
         c.rerender();
       } else if (action === 'app-toggle-dock') {
-        if (typeof window.GitpolarAndroid?.setDockEnabled !== 'function') {
-          c.notify('当前客户端版本暂不支持隐藏 Dock 栏，请先点击「检查线上更新」升级至最新版。');
+        if (b.dataset.webOnly === 'true' || !readAndroidBridgeInfo()) {
+          c.notify('底部悬浮 Dock 栏仅存在于 Android 客户端中，请在手机客户端内打开「设置 → 外观设置」切换。');
+        } else if (typeof window.GitpolarAndroid?.setDockEnabled !== 'function') {
+          c.notify('当前客户端版本暂不支持隐藏 Dock 栏，请点击「升级客户端」更新至 v1.0.6 及以上版本。');
+          window.GitpolarAndroid?.checkUpdate?.();
         } else {
           const nextEnabled = b.getAttribute('aria-checked') !== 'true';
           window.GitpolarAndroid.setDockEnabled(nextEnabled);
           c.rerender();
-          c.notify(nextEnabled ? '已开启底部 Dock 栏。' : '已关闭底部 Dock 栏。');
+          c.notify(nextEnabled ? '已显示底部 Dock 栏。' : '已隐藏底部 Dock 栏。');
         }
+      } else if (action === 'notif-jump-permission') {
+        if (!readAndroidBridgeInfo() || !window.GitpolarAndroid?.openNotificationSettings) {
+          c.notify('请在 Gitpolar Android 客户端中打开「设置 → 通知设置」，点击即可直达手机系统通知设置。');
+        } else {
+          window.GitpolarAndroid.setBgPushEnabled?.(true);
+          window.GitpolarAndroid.openNotificationSettings();
+        }
+      } else if (action === 'notif-jump-battery') {
+        if (!readAndroidBridgeInfo() || (!window.GitpolarAndroid?.openBatterySettings && !window.GitpolarAndroid?.openKeepAliveSettings)) {
+          c.notify('请在 Gitpolar Android 客户端中打开「设置 → 通知设置」，点击即可直达手机后台电源耗电管理。');
+        } else if (typeof window.GitpolarAndroid.openBatterySettings === 'function') {
+          window.GitpolarAndroid.openBatterySettings();
+        } else {
+          window.GitpolarAndroid.openKeepAliveSettings?.();
+        }
+      } else if (action === 'notif-toggle-feishu') {
+        const nextEnabled = b.getAttribute('aria-checked') !== 'true';
+        if (c.onServer && c.session?.user) {
+          const data = await c.api('notifications/settings', {
+            method: 'PUT',
+            body: { feishuNotifyEnabled: nextEnabled },
+          });
+          notifSettingsCache.set(String(c.session.user.id || 'me'), { data });
+        } else {
+          notifSettingsCache.set('me', { data: { feishuNotifyEnabled: nextEnabled, feishuBound: true } });
+        }
+        c.rerender();
+        c.notify(nextEnabled ? '已开启接收飞书通知（App 后台离线时自动补发）。' : '已关闭接收飞书通知。');
       } else if (action === 'app-check-update') {
         window.GitpolarAndroid?.checkUpdate?.();
       } else if (action === 'app-toggle-push') {
@@ -679,6 +780,16 @@
     } catch(error){current.notify(error.message);}
   });
   document.addEventListener('click',e=>{if(e.target.id==='gh-avatar-reset')current.api('me/avatar',{method:'DELETE'}).then(()=>current.refresh()).catch(err=>current.notify(err.message));});
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('gitpolar:android-resume', () => {
+      if (current) current.rerender();
+    });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && current && /^#\/settings(?:\/|$)/.test(location.hash || '')) {
+      current.rerender();
+    }
+  });
   window.GitpolarGithub = {
     isGithub,
     dashboard,
@@ -700,6 +811,7 @@
       requestCache.clear();
       autoApprovalCache.clear();
       tokenCache.clear();
+      notifSettingsCache.clear();
       lastCreatedToken = null;
     },
   };
