@@ -1,17 +1,17 @@
 {
-    "versionCode":  8,
-    "versionName":  "1.0.7",
-    "apkFile":  "gitpolar-android-v1.0.7.apk",
-    "apkPath":  "/api/app/android/download",
-    "sha256":  "edea44ddeff67e4fb6c21658c229fcf2adc38e1f0127318f68bf7ae34e017a55",
-    "sizeBytes":  5375357,
-    "releaseNotes":  [
-                         "底部悬浮 Dock 栏升级为真实 GPU 渲染的极透液态玻璃：0 模糊纯透底、边缘曲率光学折射与 7 通道彩虹棱镜色散",
-                         "新增跟手拖拽切换与弹簧回弹的水滴折射滑块，原生支持 Android 13+ AGSL RuntimeShader 与 Android 8–12 OpenGL ES 双后端",
-                         "控制中心与全局界面保持原生 GitPolar 风格布局，外框壳同步升级为同源光学玻璃材质",
-                         "完整保留 v1.0.6 通知保活与飞书补发修复，沿用原版签名证书支持直接覆盖升级"
-                     ],
-    "publishedAt":  "2026-12-21T12:21:54.2326487Z",
-    "minSupportedVersionCode":  1,
-    "mandatory":  false
+  "sha256": "39efb9d440db95b802c600b67a4703c28fc8a0b0f1a9d7757972f2e5715963bf",
+  "sizeBytes": 5377725,
+  "apkPath": "/api/app/android/download",
+  "publishedAt": "2026-12-21T14:47:11.9656417Z",
+  "minSupportedVersionCode": 1,
+  "releaseNotes": [
+    "紧急修复 Android 13–16 真机闪屏、黑屏与顶部状态栏全黑抽搐问题",
+    "彻底移除 WebView 离屏 RenderNode/AGSL 重放与软件光栅截帧，改用 100% 异步硬件安全 PixelCopy + 后台 OpenGL ES 线程渲染",
+    "底部悬浮 Dock 改为原生 120Hz 真透底玻璃窗口 + 边缘光学折射与 7 通道色散，零 UI 线程阻塞、零卡顿",
+    "顶部状态栏独立于 WebView 容器、匹配主题实色底并去除布局抖动，沿用原版签名支持直接覆盖升级"
+  ],
+  "versionName": "1.0.8",
+  "mandatory": false,
+  "apkFile": "gitpolar-android-v1.0.8.apk",
+  "versionCode": 9
 }

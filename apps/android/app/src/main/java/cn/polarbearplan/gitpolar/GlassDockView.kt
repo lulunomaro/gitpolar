@@ -48,6 +48,7 @@ class GlassDockView(
     )
 
     private var selected = 0
+    private var lastUnreadCount = -1
     private var lastCellW = -1
     private var lastInnerH = -1
     private var springAnim: SpringAnimation? = null
@@ -120,10 +121,11 @@ class GlassDockView(
     }
 
     fun setUnreadCount(count: Int) {
+        if (count == lastUnreadCount) return
+        lastUnreadCount = count
         unreadDot.visibility = if (count > 0) View.VISIBLE else View.GONE
         unreadDot.contentDescription = if (count > 0) "${count} 条未读通知" else "无未读通知"
         unreadDot.bringToFront()
-        requestLayout()
     }
 
     fun select(destination: DockDestination, animated: Boolean = true) {
@@ -243,44 +245,50 @@ class GlassDockView(
     companion object {
         fun outerStyle(palette: GlassPalette) = LiquidGlassStyle(
             cornerRadiusDp = 999f,
-            refractionHeightDp = 18f,
-            refractionAmountDp = 42f,
+            refractionHeightDp = 17f,
+            refractionAmountDp = 40f,
             depthEffect = 0.88f,
             chromaticAberration = 1.15f,
             vibrancy = 1.48f,
-            brightnessBoost = 0f,
+            brightnessBoost = 0.02f,
             rimCausticStrength = 0.16f,
             microBlurDp = 0f,
-            tintColor = if (palette.isDark) Color.argb(6, 255, 255, 255) else Color.argb(8, 255, 255, 255),
+            tintColor = if (palette.isDark) Color.argb(46, 26, 34, 48) else Color.argb(54, 255, 255, 255),
             highlightAngleDeg = 45f,
             highlightFalloff = 2.6f,
-            highlightIntensity = 0.62f,
-            rimBaseAlpha = 0.22f,
-            highlightWidthDp = 0.62f,
+            highlightIntensity = 0.65f,
+            rimBaseAlpha = 0.24f,
+            highlightWidthDp = 0.65f,
             innerShadowAlpha = 0.05f,
             useBlurredBackdrop = false,
             elevationDp = 6f,
+            samplingMode = GlassSamplingMode.DOCK_STRIP,
+            interiorOpacity = if (palette.isDark) 0.20f else 0.18f,
+            bevelOpacity = 0.88f,
         )
 
         fun thumbStyle(palette: GlassPalette) = LiquidGlassStyle(
             cornerRadiusDp = 999f,
-            refractionHeightDp = 16f,
-            refractionAmountDp = 52f,
+            refractionHeightDp = 15f,
+            refractionAmountDp = 48f,
             depthEffect = 1.0f,
-            chromaticAberration = 1.55f,
+            chromaticAberration = 1.45f,
             vibrancy = 1.56f,
-            brightnessBoost = 0.02f,
-            rimCausticStrength = 0.20f,
+            brightnessBoost = 0.06f,
+            rimCausticStrength = 0.22f,
             microBlurDp = 0f,
-            tintColor = Color.argb(8, 255, 255, 255),
+            tintColor = if (palette.isDark) Color.argb(44, 255, 255, 255) else Color.argb(66, 255, 255, 255),
             highlightAngleDeg = 42f,
             highlightFalloff = 2.3f,
-            highlightIntensity = 0.70f,
-            rimBaseAlpha = 0.24f,
-            highlightWidthDp = 0.66f,
+            highlightIntensity = 0.72f,
+            rimBaseAlpha = 0.28f,
+            highlightWidthDp = 0.68f,
             innerShadowAlpha = 0.06f,
             useBlurredBackdrop = false,
             elevationDp = 0f,
+            samplingMode = GlassSamplingMode.DOCK_STRIP,
+            interiorOpacity = if (palette.isDark) 0.24f else 0.22f,
+            bevelOpacity = 0.92f,
         )
     }
 }

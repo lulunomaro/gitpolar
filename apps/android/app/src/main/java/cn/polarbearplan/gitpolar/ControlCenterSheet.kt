@@ -53,6 +53,9 @@ class ControlCenterSheet(
             innerShadowAlpha = 0.06f,
             useBlurredBackdrop = true,
             elevationDp = 10f,
+            samplingMode = GlassSamplingMode.PANEL_FULL,
+            interiorOpacity = 1.0f,
+            bevelOpacity = 1.0f,
         )
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL

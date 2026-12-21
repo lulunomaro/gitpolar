@@ -1,19 +1,15 @@
 package cn.polarbearplan.gitpolar
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -25,28 +21,37 @@ import android.opengl.GLUtils
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.Window
 import android.widget.FrameLayout
-import androidx.annotation.RequiresApi
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+enum class GlassSamplingMode {
+    /** Samples the unobstructed live WebView strip captured via PixelCopy strictly above the Dock. */
+    DOCK_STRIP,
+    /** Samples the full-viewport live WebView snapshot captured via PixelCopy when opening Control Center. */
+    PANEL_FULL,
+}
+
 /**
  * Optical macOS 26 Liquid Glass parameters:
- * - Crisp unblurred screen outside the glass; smooth optical diffusion inside glass
- * - Clean tight convex perimeter refraction with luminous edge caustic glow
- * - Refined subtle 7-band chromatic dispersion (jewel-like prism, never muddy)
- * - Silky thin macOS double-arc diagonal Fresnel specular rim
+ * - Zero WebView.draw() / zero RenderNode(WebView) interference (100% hardware-safe on Android 8–16)
+ * - Crystal-clear live-through Dock interior (low interiorOpacity) + refractive 7-band dispersive curved bevel
+ * - Full-backdrop blurred + refracted optical glass for Control Center sheet
+ * - Silky thin diagonal double-arc Fresnel specular rim
  */
 data class LiquidGlassStyle(
     val cornerRadiusDp: Float = 28f,
@@ -67,38 +72,86 @@ data class LiquidGlassStyle(
     val innerShadowAlpha: Float = 0.06f,
     val useBlurredBackdrop: Boolean = true,
     val elevationDp: Float = 8f,
+    val samplingMode: GlassSamplingMode = GlassSamplingMode.PANEL_FULL,
+    val interiorOpacity: Float = 1.0f,
+    val bevelOpacity: Float = 1.0f,
 )
 
 /**
- * Captures the live underlying content (Aurora + WebView) WITHOUT blurring the visible background,
- * while preparing a clean silky GPU-blurred backdrop texture strictly for floating macOS glass tiles.
+ * Hardware-safe backdrop coordinator for floating optical Liquid Glass views.
+ *
+ * CRITICAL INVARIANT:
+ * - NEVER calls WebView.draw(Canvas) or View.draw(softwareCanvas) on a live hardware WebView
+ * - NEVER records a WebView inside a detached RenderNode or replays it through AGSL RenderEffect
+ * - Uses ONLY async PixelCopy.request(Window, ...) on a background HandlerThread, with strict
+ *   non-overlapping source rectangles (zero feedback loop, zero UI thread blocking, zero flicker).
  */
 class LiquidBackdropHost(context: Context) : FrameLayout(context) {
     private val listeners = mutableListOf<WeakReference<LiquidGlassView>>()
-    private var captureBitmap: Bitmap? = null
-    private var captureCanvas: Canvas? = null
-    private var backdropRenderNode: RenderNode? = if (Build.VERSION.SDK_INT >= 33) RenderNode("LiquidBackdropHost") else null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val dockCaptureInFlight = AtomicBoolean(false)
+    private val panelCaptureInFlight = AtomicBoolean(false)
 
     @Volatile
-    var backdropVersion: Long = 0L
+    var dockBackdropVersion: Long = 0L
         private set
 
     @Volatile
-    var captureScale: Float = 0.75f
+    var panelBackdropVersion: Long = 0L
         private set
 
     @Volatile
-    var blurredReady: Boolean = false
+    var panelBlurredReady: Boolean = false
         private set
 
-    private var lastCaptureMs = 0L
-    private var pendingCapture = false
-    private var isCapturing = false
-    private var interiorBlurDp = 1.5f
+    @Volatile
+    var dockStripScale: Float = 0.5f
+        private set
 
-    private val throttledCapture = Runnable {
-        pendingCapture = false
-        captureNow(prepareBlurred = false)
+    @Volatile
+    var dockStripOriginX: Int = 0
+        private set
+
+    @Volatile
+    var dockRefTopWindowY: Int = 0
+        private set
+
+    @Volatile
+    var panelScale: Float = 0.5f
+        private set
+
+    @Volatile
+    var panelOriginX: Int = 0
+        private set
+
+    @Volatile
+    var panelOriginY: Int = 0
+        private set
+
+    private var lastDockCaptureMs = 0L
+    private var pendingDockCapture = false
+    private var dockAnchorProvider: (() -> DockCaptureBounds?)? = null
+    private var panelBoundsProvider: (() -> Rect?)? = null
+    private var windowProvider: (() -> Window?)? = null
+
+    data class DockCaptureBounds(
+        val stripRect: Rect,
+        val dockTopWindowY: Int,
+    )
+
+    private val dockCaptureRunnable = Runnable {
+        pendingDockCapture = false
+        captureDockStripAsync()
+    }
+
+    fun attachCaptureProviders(
+        window: () -> Window?,
+        dockBounds: () -> DockCaptureBounds?,
+        panelBounds: () -> Rect?,
+    ) {
+        windowProvider = window
+        dockAnchorProvider = dockBounds
+        panelBoundsProvider = panelBounds
     }
 
     fun register(view: LiquidGlassView) {
@@ -110,95 +163,147 @@ class LiquidBackdropHost(context: Context) : FrameLayout(context) {
         listeners.removeAll { it.get() == null || it.get() === view }
     }
 
-    /**
-     * macOS 26 style: keep the underlying screen 100% SHARP & unblurred outside the glass tiles,
-     * and only prepare the smooth interior glass diffusion texture on the GPU.
-     */
-    fun prepareControlCenterBackdrop(blurDp: Float = 1.5f) {
-        interiorBlurDp = blurDp
-        if (Build.VERSION.SDK_INT >= 31) {
-            setRenderEffect(null)
-        }
-        captureNow(prepareBlurred = true)
+    fun cancelPendingCaptures() {
+        pendingDockCapture = false
+        mainHandler.removeCallbacks(dockCaptureRunnable)
     }
 
-    fun scheduleCapture(delayMs: Long = 16L) {
-        if (pendingCapture) return
-        val elapsed = SystemClock.uptimeMillis() - lastCaptureMs
-        val wait = if (elapsed >= delayMs) 0L else (delayMs - elapsed)
-        pendingCapture = true
-        postDelayed(throttledCapture, wait)
+    fun scheduleDockCapture(delayMs: Long = 220L) {
+        if (pendingDockCapture) return
+        val elapsed = SystemClock.uptimeMillis() - lastDockCaptureMs
+        val wait = if (elapsed >= delayMs) 16L else (delayMs - elapsed)
+        pendingDockCapture = true
+        mainHandler.postDelayed(dockCaptureRunnable, wait)
     }
 
-    fun captureNow(prepareBlurred: Boolean = true) {
-        if (isCapturing || width <= 0 || height <= 0) return
-        isCapturing = true
-        lastCaptureMs = SystemClock.uptimeMillis()
-        try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                recordHardwareNode()
-            }
-            val scale = captureScale
-            val bw = max(1, (width * scale).roundToInt())
-            val bh = max(1, (height * scale).roundToInt())
-            val bmp = captureBitmap?.takeIf { it.width == bw && it.height == bh && !it.isRecycled }
-                ?: Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also {
-                    captureBitmap?.recycle()
-                    captureBitmap = it
-                    captureCanvas = Canvas(it)
-                }
-            val canvas = captureCanvas ?: Canvas(bmp).also { captureCanvas = it }
-            canvas.save()
-            canvas.scale(scale, scale)
-            draw(canvas)
-            canvas.restore()
+    fun captureDockStripAsync() {
+        val win = validWindow() ?: return
+        val bounds = dockAnchorProvider?.invoke() ?: return
+        val src = clampRectToDecor(win, bounds.stripRect) ?: return
+        if (!dockCaptureInFlight.compareAndSet(false, true)) return
+        lastDockCaptureMs = SystemClock.uptimeMillis()
 
-            val blurPx = if (prepareBlurred) interiorBlurDp * resources.displayMetrics.density * scale else 0f
-            GlLiquidGlassEngine.uploadBackdrop(bmp, prepareBlurred, blurPx, 0f)
-            blurredReady = prepareBlurred
-            backdropVersion++
-            notifyListeners()
+        val scale = 0.5f
+        val bw = max(2, (src.width() * scale).roundToInt())
+        val bh = max(2, (src.height() * scale).roundToInt())
+        val bmp = try {
+            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         } catch (_: Throwable) {
-        } finally {
-            isCapturing = false
+            dockCaptureInFlight.set(false)
+            return
         }
-    }
 
-    @RequiresApi(33)
-    private fun recordHardwareNode() {
-        val node = backdropRenderNode ?: return
-        if (width <= 0 || height <= 0) return
-        node.setPosition(0, 0, width, height)
-        val rec = node.beginRecording(width, height)
         try {
-            draw(rec)
-        } finally {
-            node.endRecording()
+            PixelCopy.request(
+                win,
+                src,
+                bmp,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        GlLiquidGlassEngine.uploadDockStripAsync(bmp) {
+                            dockStripScale = scale
+                            dockStripOriginX = src.left
+                            dockRefTopWindowY = bounds.dockTopWindowY
+                            dockBackdropVersion++
+                            dockCaptureInFlight.set(false)
+                            mainHandler.post { notifyListeners(GlassSamplingMode.DOCK_STRIP) }
+                        }
+                    } else {
+                        dockCaptureInFlight.set(false)
+                    }
+                },
+                GlLiquidGlassEngine.workerHandler,
+            )
+        } catch (_: Throwable) {
+            dockCaptureInFlight.set(false)
         }
     }
 
-    @RequiresApi(33)
-    internal fun getHardwareNode(): RenderNode? = backdropRenderNode
+    /**
+     * Captures the unobstructed live WebView area asynchronously via PixelCopy when opening
+     * the Control Center sheet (after the Dock is hidden), and prepares the GPU micro-blur.
+     */
+    fun prepareControlCenterBackdrop(blurDp: Float = 2.6f, onReady: (() -> Unit)? = null) {
+        val win = validWindow() ?: return
+        val requested = panelBoundsProvider?.invoke() ?: Rect(0, 0, win.decorView.width, win.decorView.height)
+        val src = clampRectToDecor(win, requested) ?: return
+        if (!panelCaptureInFlight.compareAndSet(false, true)) return
 
-    private fun notifyListeners() {
+        val scale = 0.5f
+        val bw = max(2, (src.width() * scale).roundToInt())
+        val bh = max(2, (src.height() * scale).roundToInt())
+        val bmp = try {
+            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            panelCaptureInFlight.set(false)
+            return
+        }
+        val blurPx = blurDp * resources.displayMetrics.density * scale
+
+        try {
+            PixelCopy.request(
+                win,
+                src,
+                bmp,
+                { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        GlLiquidGlassEngine.uploadPanelBackdropAsync(bmp, blurPx) {
+                            panelScale = scale
+                            panelOriginX = src.left
+                            panelOriginY = src.top
+                            panelBlurredReady = true
+                            panelBackdropVersion++
+                            panelCaptureInFlight.set(false)
+                            mainHandler.post {
+                                notifyListeners(GlassSamplingMode.PANEL_FULL)
+                                onReady?.invoke()
+                            }
+                        }
+                    } else {
+                        panelCaptureInFlight.set(false)
+                    }
+                },
+                GlLiquidGlassEngine.workerHandler,
+            )
+        } catch (_: Throwable) {
+            panelCaptureInFlight.set(false)
+        }
+    }
+
+    private fun validWindow(): Window? {
+        val win = windowProvider?.invoke() ?: return null
+        val act = context as? Activity
+        if (act != null && (act.isFinishing || act.isDestroyed)) return null
+        val decor = win.decorView
+        if (!decor.isAttachedToWindow || decor.width <= 0 || decor.height <= 0) return null
+        return win
+    }
+
+    private fun clampRectToDecor(win: Window, input: Rect): Rect? {
+        val dw = win.decorView.width
+        val dh = win.decorView.height
+        val l = input.left.coerceIn(0, dw)
+        val t = input.top.coerceIn(0, dh)
+        val r = input.right.coerceIn(0, dw)
+        val b = input.bottom.coerceIn(0, dh)
+        if (r - l < 4 || b - t < 4) return null
+        return Rect(l, t, r, b)
+    }
+
+    private fun notifyListeners(mode: GlassSamplingMode) {
         val iter = listeners.iterator()
         while (iter.hasNext()) {
             val v = iter.next().get()
-            if (v == null) iter.remove() else v.onBackdropUpdated()
-        }
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
-        if (changed && width > 0 && height > 0) {
-            post { captureNow(prepareBlurred = true) }
+            if (v == null) iter.remove()
+            else if (v.style.samplingMode == mode) v.onBackdropUpdated()
         }
     }
 }
 
 /**
- * Real optical macOS 26 Liquid Glass container view (AGSL RuntimeShader on API 33+,
- * 1:1 OpenGL ES 2.0/3.0 GPU fragment shader on API 26–32 including MuMu 12).
+ * Hardware-safe optical macOS 26 Liquid Glass container view.
+ * Renders completely asynchronously on GlLiquidGlassEngine's offscreen EGL thread so the
+ * UI thread NEVER blocks and Chromium WebView NEVER experiences draw/RenderNode corruption.
  */
 open class LiquidGlassView(
     context: Context,
@@ -210,28 +315,23 @@ open class LiquidGlassView(
         set(value) {
             if (field != value) {
                 field = value
-                lastRenderedVersion = -1L
+                lastRenderedKey = ""
                 applyOutlineAndElevation()
                 invalidate()
             }
         }
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val hostLoc = IntArray(2)
+    private val fallbackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val fallbackRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val fallbackRect = RectF()
+    private val dstRect = Rect()
     private val selfLoc = IntArray(2)
-    private var cachedGlassBitmap: Bitmap? = null
-    private var lastRenderedVersion = -1L
-    private var lastOriginX = Int.MIN_VALUE
-    private var lastOriginY = Int.MIN_VALUE
-    private var lastW = -1
-    private var lastH = -1
 
-    private var agslNode: RenderNode? = if (Build.VERSION.SDK_INT >= 33) RenderNode("LiquidGlassTile") else null
-    private var agslRefractionShader: RuntimeShader? = null
-    private var agslHighlightShader: RuntimeShader? = null
-    private val agslHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val clipPath = Path()
-    private val rectF = RectF()
+    private var displayBitmap: Bitmap? = null
+    private var lastRenderedKey = ""
+    private var renderInFlight = false
+    private val renderGeneration = AtomicLong(0L)
 
     init {
         setWillNotDraw(false)
@@ -246,45 +346,47 @@ open class LiquidGlassView(
                 if (v.width <= 0 || v.height <= 0) return
                 val r = min(style.cornerRadiusDp * density, min(v.width, v.height) * 0.5f)
                 outline.setRoundRect(0, 0, v.width, v.height, r)
-                outline.alpha = if (style.elevationDp > 0f) 0.24f else 0f
+                outline.alpha = if (style.elevationDp > 0f) 0.20f else 0f
             }
         }
         clipToOutline = false
         if (Build.VERSION.SDK_INT >= 28) {
-            outlineAmbientShadowColor = Color.argb(30, 8, 16, 32)
-            outlineSpotShadowColor = Color.argb(54, 8, 16, 32)
+            outlineAmbientShadowColor = Color.argb(28, 8, 16, 32)
+            outlineSpotShadowColor = Color.argb(48, 8, 16, 32)
         }
         invalidateOutline()
     }
 
     fun onBackdropUpdated() {
-        lastRenderedVersion = -1L
+        lastRenderedKey = ""
         invalidate()
     }
 
     fun invalidateGlass() {
-        lastRenderedVersion = -1L
+        lastRenderedKey = ""
         invalidate()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         backdropHost.register(this)
-        if (backdropHost.backdropVersion == 0L) {
-            backdropHost.post { backdropHost.captureNow() }
+        if (style.samplingMode == GlassSamplingMode.DOCK_STRIP && backdropHost.dockBackdropVersion == 0L) {
+            backdropHost.scheduleDockCapture(180L)
         }
     }
 
     override fun onDetachedFromWindow() {
         backdropHost.unregister(this)
-        cachedGlassBitmap?.recycle()
-        cachedGlassBitmap = null
+        renderGeneration.incrementAndGet()
+        renderInFlight = false
+        displayBitmap = null
+        lastRenderedKey = ""
         super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        lastRenderedVersion = -1L
+        lastRenderedKey = ""
         invalidateOutline()
     }
 
@@ -293,267 +395,130 @@ open class LiquidGlassView(
             super.onDraw(canvas)
             return
         }
-        backdropHost.getLocationInWindow(hostLoc)
-        getLocationInWindow(selfLoc)
-        val relX = selfLoc[0] - hostLoc[0]
-        val relY = selfLoc[1] - hostLoc[1]
 
-        if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated && drawNativeAgsl(canvas, relX.toFloat(), relY.toFloat())) {
-            super.onDraw(canvas)
-            return
+        val currentStyle = style
+        val isDock = currentStyle.samplingMode == GlassSamplingMode.DOCK_STRIP
+        val ver = if (isDock) backdropHost.dockBackdropVersion else backdropHost.panelBackdropVersion
+
+        if (ver > 0L) {
+            getLocationInWindow(selfLoc)
+            val scale = if (isDock) backdropHost.dockStripScale else backdropHost.panelScale
+            val originX = if (isDock) {
+                (selfLoc[0] - backdropHost.dockStripOriginX) * scale
+            } else {
+                (selfLoc[0] - backdropHost.panelOriginX) * scale
+            }
+            val originY = if (isDock) {
+                max(0, selfLoc[1] - backdropHost.dockRefTopWindowY) * scale
+            } else {
+                (selfLoc[1] - backdropHost.panelOriginY) * scale
+            }
+            val key = "$ver:${originX.roundToInt()}:${originY.roundToInt()}:$width:$height:${currentStyle.hashCode()}"
+            if (key != lastRenderedKey && !renderInFlight) {
+                triggerAsyncRender(
+                    key = key,
+                    originX = originX,
+                    originY = originY,
+                    scale = scale,
+                    styleSnapshot = currentStyle,
+                    useBlurred = !isDock && currentStyle.useBlurredBackdrop && backdropHost.panelBlurredReady,
+                )
+            }
+        } else if (isDock) {
+            backdropHost.scheduleDockCapture(160L)
         }
 
-        drawGlGlass(canvas, relX, relY)
+        val bmp = displayBitmap
+        if (bmp != null && !bmp.isRecycled) {
+            dstRect.set(0, 0, width, height)
+            canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+        } else {
+            drawCrystalFallback(canvas, currentStyle)
+        }
         super.onDraw(canvas)
     }
 
-    private fun drawGlGlass(canvas: Canvas, relX: Int, relY: Int) {
-        val ver = backdropHost.backdropVersion
-        if (ver <= 0L) {
-            backdropHost.scheduleCapture(0L)
-            return
-        }
-        val needRender = cachedGlassBitmap == null ||
-            cachedGlassBitmap?.isRecycled == true ||
-            ver != lastRenderedVersion ||
-            relX != lastOriginX ||
-            relY != lastOriginY ||
-            width != lastW ||
-            height != lastH
+    private fun triggerAsyncRender(
+        key: String,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        styleSnapshot: LiquidGlassStyle,
+        useBlurred: Boolean,
+    ) {
+        renderInFlight = true
+        val gen = renderGeneration.incrementAndGet()
+        val density = resources.displayMetrics.density
+        val outW = max(2, (width * scale).roundToInt())
+        val outH = max(2, (height * scale).roundToInt())
 
-        if (needRender) {
-            val scale = backdropHost.captureScale
-            val density = resources.displayMetrics.density
-            val outW = max(1, (width * scale).roundToInt())
-            val outH = max(1, (height * scale).roundToInt())
-            val reuse = cachedGlassBitmap?.takeIf { it.width == outW && it.height == outH && !it.isRecycled }
-            val rendered = GlLiquidGlassEngine.renderTile(
-                reuseBitmap = reuse,
-                outW = outW,
-                outH = outH,
-                originX = relX * scale,
-                originY = relY * scale,
-                style = style,
-                densityScale = density * scale,
-                useBlurred = style.useBlurredBackdrop && backdropHost.blurredReady,
-            )
-            if (rendered != null) {
-                if (cachedGlassBitmap != null && cachedGlassBitmap !== rendered) {
-                    cachedGlassBitmap?.recycle()
+        GlLiquidGlassEngine.renderTileAsync(
+            samplingMode = styleSnapshot.samplingMode,
+            outW = outW,
+            outH = outH,
+            originX = originX,
+            originY = originY,
+            style = styleSnapshot,
+            densityScale = density * scale,
+            useBlurred = useBlurred,
+        ) { rendered ->
+            post {
+                renderInFlight = false
+                if (!isAttachedToWindow || gen != renderGeneration.get()) return@post
+                if (rendered != null) {
+                    displayBitmap = rendered
+                    lastRenderedKey = key
+                    invalidate()
                 }
-                cachedGlassBitmap = rendered
-                lastRenderedVersion = ver
-                lastOriginX = relX
-                lastOriginY = relY
-                lastW = width
-                lastH = height
             }
-        }
-
-        cachedGlassBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
-            canvas.drawBitmap(bmp, null, Rect(0, 0, width, height), bitmapPaint)
         }
     }
 
-    @RequiresApi(33)
-    private fun drawNativeAgsl(canvas: Canvas, relX: Float, relY: Float): Boolean {
-        val hostNode = backdropHost.getHardwareNode() ?: return false
-        val tileNode = agslNode ?: return false
+    /**
+     * Ultra-clean lightweight crystal glass fallback painted during the first ~8ms while the
+     * async PixelCopy + GPU shader tile finishes rendering (or if PixelCopy is unavailable).
+     */
+    private fun drawCrystalFallback(canvas: Canvas, s: LiquidGlassStyle) {
         val density = resources.displayMetrics.density
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = min(style.cornerRadiusDp * density, min(w, h) * 0.5f)
+        val r = min(s.cornerRadiusDp * density, min(w, h) * 0.5f)
+        fallbackRect.set(0f, 0f, w, h)
 
-        val shader = agslRefractionShader ?: RuntimeShader(AGSL_REFRACTION_DISPERSION).also {
-            agslRefractionShader = it
+        val dark = (context.resources.configuration.uiMode and 0x30) == 0x20
+        val fillColor = if (s.samplingMode == GlassSamplingMode.PANEL_FULL) {
+            if (dark) Color.argb(214, 24, 29, 39) else Color.argb(226, 246, 249, 255)
+        } else {
+            if (dark) Color.argb(82, 28, 36, 52) else Color.argb(96, 245, 249, 255)
         }
-        shader.setFloatUniform("size", w, h)
-        shader.setFloatUniform("cornerRadius", r)
-        shader.setFloatUniform("refractionHeight", style.refractionHeightDp * density)
-        shader.setFloatUniform("refractionAmount", -style.refractionAmountDp * density)
-        shader.setFloatUniform("depthEffect", style.depthEffect)
-        shader.setFloatUniform("chromaticAberration", style.chromaticAberration)
-        shader.setFloatUniform("rimCaustic", style.rimCausticStrength)
+        fallbackFillPaint.shader = null
+        fallbackFillPaint.color = fillColor
+        canvas.drawRoundRect(fallbackRect, r, r, fallbackFillPaint)
 
-        var effect: RenderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
-
-        val cm = ColorMatrix().apply { setSaturation(style.vibrancy) }
-        val lift = style.brightnessBoost * 255f
-        val liftMatrix = ColorMatrix(
-            floatArrayOf(
-                1f, 0f, 0f, 0f, lift,
-                0f, 1f, 0f, 0f, lift,
-                0f, 0f, 1f, 0f, lift,
-                0f, 0f, 0f, 1f, 0f,
-            )
+        val strokeW = max(1f, s.highlightWidthDp * density * 1.4f)
+        fallbackRect.inset(strokeW * 0.5f, strokeW * 0.5f)
+        fallbackRimPaint.strokeWidth = strokeW
+        fallbackRimPaint.shader = LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(
+                Color.argb(if (dark) 185 else 235, 255, 255, 255),
+                Color.argb(if (dark) 48 else 82, 255, 255, 255),
+                Color.argb(if (dark) 155 else 205, 255, 255, 255),
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP,
         )
-        cm.postConcat(liftMatrix)
-        val vibrancyEffect = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm))
-        effect = RenderEffect.createChainEffect(vibrancyEffect, effect)
-
-        val blurDp = if (style.useBlurredBackdrop) 1.5f else style.microBlurDp
-        if (blurDp > 0.1f) {
-            val blurPx = blurDp * density
-            val blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-            effect = RenderEffect.createChainEffect(effect, blurEffect)
-        }
-
-        tileNode.setPosition(0, 0, width, height)
-        tileNode.setRenderEffect(effect)
-        val rec = tileNode.beginRecording(width, height)
-        try {
-            rec.translate(-relX, -relY)
-            rec.drawRenderNode(hostNode)
-        } finally {
-            tileNode.endRecording()
-        }
-
-        rectF.set(0f, 0f, w, h)
-        clipPath.reset()
-        clipPath.addRoundRect(rectF, r, r, Path.Direction.CW)
-
-        canvas.save()
-        canvas.clipPath(clipPath)
-        canvas.drawRenderNode(tileNode)
-
-        if (Color.alpha(style.tintColor) > 0) {
-            canvas.drawColor(style.tintColor)
-        }
-
-        val hShader = agslHighlightShader ?: RuntimeShader(AGSL_HIGHLIGHT).also {
-            agslHighlightShader = it
-        }
-        hShader.setFloatUniform("size", w, h)
-        hShader.setFloatUniform("cornerRadius", r)
-        hShader.setFloatUniform("angle", (style.highlightAngleDeg * PI / 180.0).toFloat())
-        hShader.setFloatUniform("falloff", style.highlightFalloff)
-        hShader.setFloatUniform("intensity", style.highlightIntensity)
-        hShader.setFloatUniform("baseAlpha", style.rimBaseAlpha)
-        agslHighlightPaint.shader = hShader
-        agslHighlightPaint.strokeWidth = max(1.0f, style.highlightWidthDp * density * 1.6f)
-        canvas.drawRoundRect(rectF, r, r, agslHighlightPaint)
-        canvas.restore()
-        return true
-    }
-
-    companion object {
-        private const val AGSL_REFRACTION_DISPERSION = """
-            uniform shader content;
-            uniform float2 size;
-            uniform float cornerRadius;
-            uniform float refractionHeight;
-            uniform float refractionAmount;
-            uniform float depthEffect;
-            uniform float chromaticAberration;
-            uniform float rimCaustic;
-
-            float sdRoundedRect(float2 p, float2 halfSize, float r) {
-                float2 q = abs(p) - (halfSize - float2(r));
-                return length(max(q, 0.0)) - r + min(max(q.x, q.y), 0.0);
-            }
-
-            float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
-                float2 q = abs(p) - (halfSize - float2(r));
-                if (q.x >= 0.0 || q.y >= 0.0) {
-                    return sign(p) * normalize(max(q, 0.0001));
-                } else {
-                    float gx = step(q.y, q.x);
-                    return sign(p) * float2(gx, 1.0 - gx);
-                }
-            }
-
-            float circleMap(float x) {
-                float c = clamp(x, 0.0, 0.9999);
-                return 1.0 - sqrt(1.0 - c * c);
-            }
-
-            half4 main(float2 coord) {
-                float2 halfSize = size * 0.5;
-                float2 centered = coord - halfSize;
-                float sd = sdRoundedRect(centered, halfSize, cornerRadius);
-                if (-sd >= refractionHeight || refractionHeight <= 0.5) {
-                    return content.eval(coord);
-                }
-                float clampedSd = min(sd, 0.0);
-                float rimT = clamp(1.0 - (-clampedSd) / refractionHeight, 0.0, 1.0);
-                float d = circleMap(rimT) * refractionAmount;
-                float gradRadius = min(cornerRadius * 1.5, min(halfSize.x, halfSize.y));
-                float2 radial = length(centered) > 0.001 ? normalize(centered) : float2(0.0);
-                float2 grad = normalize(gradSdRoundedRect(centered, halfSize, gradRadius) + depthEffect * radial);
-                float2 refracted = coord + d * grad;
-
-                half4 col;
-                if (chromaticAberration <= 0.001) {
-                    col = content.eval(refracted);
-                } else {
-                    float cornerTerm = (centered.x * centered.y) / max(halfSize.x * halfSize.y, 1.0);
-                    float diagNorm = (centered.x + centered.y) / max(halfSize.x + halfSize.y, 1.0);
-                    float smoothDir = smoothstep(-0.25, 0.25, diagNorm) * 2.0 - 1.0;
-                    float dispMag = chromaticAberration * (0.55 * cornerTerm + 0.35 * rimT * rimT * smoothDir);
-                    float2 disp = d * grad * dispMag;
-
-                    half4 c = half4(0.0);
-                    half4 red = content.eval(refracted + disp);
-                    c.r += red.r / 3.5; c.a += red.a / 7.0;
-                    half4 orange = content.eval(refracted + disp * (2.0 / 3.0));
-                    c.r += orange.r / 3.5; c.g += orange.g / 7.0; c.a += orange.a / 7.0;
-                    half4 yellow = content.eval(refracted + disp * (1.0 / 3.0));
-                    c.r += yellow.r / 3.5; c.g += yellow.g / 3.5; c.a += yellow.a / 7.0;
-                    half4 green = content.eval(refracted);
-                    c.g += green.g / 3.5; c.a += green.a / 7.0;
-                    half4 cyan = content.eval(refracted - disp * (1.0 / 3.0));
-                    c.g += cyan.g / 3.5; c.b += cyan.b / 3.0; c.a += cyan.a / 7.0;
-                    half4 blue = content.eval(refracted - disp * (2.0 / 3.0));
-                    c.b += blue.b / 3.0; c.a += blue.a / 7.0;
-                    half4 purple = content.eval(refracted - disp);
-                    c.r += purple.r / 7.0; c.b += purple.b / 3.0; c.a += purple.a / 7.0;
-                    col = c;
-                }
-                float caustic = pow(rimT, 2.2) * rimCaustic;
-                col.rgb = clamp(col.rgb * (1.0 + caustic * 1.4) + half3(caustic * 0.22), 0.0, 1.0);
-                return col;
-            }
-        """
-
-        private const val AGSL_HIGHLIGHT = """
-            uniform float2 size;
-            uniform float cornerRadius;
-            uniform float angle;
-            uniform float falloff;
-            uniform float intensity;
-            uniform float baseAlpha;
-
-            float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
-                float2 q = abs(p) - (halfSize - float2(r));
-                if (q.x >= 0.0 || q.y >= 0.0) {
-                    return sign(p) * normalize(max(q, 0.0001));
-                } else {
-                    float gx = step(q.y, q.x);
-                    return sign(p) * float2(gx, 1.0 - gx);
-                }
-            }
-
-            half4 main(float2 coord) {
-                float2 halfSize = size * 0.5;
-                float2 centered = coord - halfSize;
-                float gradRadius = min(cornerRadius * 1.5, min(halfSize.x, halfSize.y));
-                float2 grad = gradSdRoundedRect(centered, halfSize, gradRadius);
-                float d = dot(grad, float2(cos(angle), sin(angle)));
-                float a = clamp(baseAlpha + pow(abs(d), falloff) * intensity, 0.0, 1.0);
-                return half4(1.0, 1.0, 1.0, a);
-            }
-        """
+        canvas.drawRoundRect(fallbackRect, max(0f, r - strokeW * 0.5f), max(0f, r - strokeW * 0.5f), fallbackRimPaint)
     }
 }
 
 /**
- * Shared offscreen OpenGL ES 2.0/3.0 GPU renderer implementing macOS 26 Liquid Glass:
- * sharp backdrop + silky blurred interior + tight luminous edge refraction +
- * refined 7-band chromatic dispersion + double-arc Fresnel specular bevel.
+ * Shared 100%-async offscreen OpenGL ES 2.0 GPU renderer implementing macOS 26 Liquid Glass.
+ * All GL calls execute strictly on [glThread]; the UI thread NEVER blocks waiting on GL.
  */
 object GlLiquidGlassEngine {
     private val glThread = HandlerThread("LiquidGlassGL").apply { start() }
-    private val glHandler = Handler(glThread.looper)
+    internal val workerHandler = Handler(glThread.looper)
 
     private var initialized = false
     private var initFailed = false
@@ -565,12 +530,16 @@ object GlLiquidGlassEngine {
     private var blurProgram = 0
     private var quadBuffer: FloatBuffer? = null
 
-    private var sharpTex = 0
+    private var dockStripTex = 0
+    private var dockStripW = 0
+    private var dockStripH = 0
+
+    private var panelSharpTex = 0
     private var blurTempTex = 0
-    private var blurredTex = 0
+    private var panelBlurredTex = 0
     private var blurFbo = 0
-    private var backdropW = 0
-    private var backdropH = 0
+    private var panelW = 0
+    private var panelH = 0
     private var blurredAllocW = 0
     private var blurredAllocH = 0
 
@@ -580,25 +549,47 @@ object GlLiquidGlassEngine {
     private var tileAllocH = 0
     private var readBuf: ByteBuffer? = null
 
-    fun uploadBackdrop(bitmap: Bitmap, prepareBlurred: Boolean, blurPx: Float, dimAlpha: Float) {
-        if (initFailed) return
-        val latch = CountDownLatch(1)
-        glHandler.post {
+    fun uploadDockStripAsync(bitmap: Bitmap, onDone: () -> Unit) {
+        if (initFailed) {
+            onDone()
+            return
+        }
+        workerHandler.post {
             try {
                 ensureInit()
                 if (initialized && !bitmap.isRecycled) {
-                    uploadBackdropOnGl(bitmap, prepareBlurred, blurPx, dimAlpha)
+                    dockStripW = bitmap.width
+                    dockStripH = bitmap.height
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dockStripTex)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
                 }
             } catch (_: Throwable) {
             } finally {
-                latch.countDown()
+                onDone()
             }
         }
-        latch.await(120, TimeUnit.MILLISECONDS)
     }
 
-    fun renderTile(
-        reuseBitmap: Bitmap?,
+    fun uploadPanelBackdropAsync(bitmap: Bitmap, blurPx: Float, onDone: () -> Unit) {
+        if (initFailed) {
+            onDone()
+            return
+        }
+        workerHandler.post {
+            try {
+                ensureInit()
+                if (initialized && !bitmap.isRecycled) {
+                    uploadPanelBackdropOnGl(bitmap, blurPx)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    fun renderTileAsync(
+        samplingMode: GlassSamplingMode,
         outW: Int,
         outH: Int,
         originX: Float,
@@ -606,23 +597,29 @@ object GlLiquidGlassEngine {
         style: LiquidGlassStyle,
         densityScale: Float,
         useBlurred: Boolean,
-    ): Bitmap? {
-        if (initFailed || outW <= 0 || outH <= 0) return null
-        var result: Bitmap? = null
-        val latch = CountDownLatch(1)
-        glHandler.post {
+        onRendered: (Bitmap?) -> Unit,
+    ) {
+        if (initFailed || outW <= 0 || outH <= 0) {
+            onRendered(null)
+            return
+        }
+        workerHandler.post {
+            var result: Bitmap? = null
             try {
                 ensureInit()
-                if (initialized && backdropW > 0 && backdropH > 0) {
-                    result = renderTileOnGl(reuseBitmap, outW, outH, originX, originY, style, densityScale, useBlurred)
+                if (initialized) {
+                    val bw = if (samplingMode == GlassSamplingMode.DOCK_STRIP) dockStripW else panelW
+                    val bh = if (samplingMode == GlassSamplingMode.DOCK_STRIP) dockStripH else panelH
+                    if (bw > 0 && bh > 0) {
+                        result = renderTileOnGl(samplingMode, bw, bh, outW, outH, originX, originY, style, densityScale, useBlurred)
+                    }
                 }
             } catch (_: Throwable) {
+                result = null
             } finally {
-                latch.countDown()
+                onRendered(result)
             }
         }
-        latch.await(100, TimeUnit.MILLISECONDS)
-        return result
     }
 
     private fun ensureInit() {
@@ -649,11 +646,11 @@ object GlLiquidGlassEngine {
             val config = configs[0] ?: run { initFailed = true; return }
             eglContext = EGL14.eglCreateContext(
                 eglDisplay, config, EGL14.EGL_NO_CONTEXT,
-                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
             )
             eglSurface = EGL14.eglCreatePbufferSurface(
                 eglDisplay, config,
-                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
+                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
             )
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 initFailed = true
@@ -678,12 +675,13 @@ object GlLiquidGlassEngine {
                 return
             }
 
-            val texIds = IntArray(4)
-            GLES20.glGenTextures(4, texIds, 0)
-            sharpTex = texIds[0]
-            blurTempTex = texIds[1]
-            blurredTex = texIds[2]
-            tileTex = texIds[3]
+            val texIds = IntArray(5)
+            GLES20.glGenTextures(5, texIds, 0)
+            dockStripTex = texIds[0]
+            panelSharpTex = texIds[1]
+            blurTempTex = texIds[2]
+            panelBlurredTex = texIds[3]
+            tileTex = texIds[4]
             for (id in texIds) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -701,27 +699,24 @@ object GlLiquidGlassEngine {
         }
     }
 
-    private fun uploadBackdropOnGl(bitmap: Bitmap, prepareBlurred: Boolean, blurPx: Float, dimAlpha: Float) {
+    private fun uploadPanelBackdropOnGl(bitmap: Bitmap, blurPx: Float) {
         val w = bitmap.width
         val h = bitmap.height
-        backdropW = w
-        backdropH = h
+        panelW = w
+        panelH = h
 
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sharpTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, panelSharpTex)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-
-        if (!prepareBlurred) return
 
         if (w != blurredAllocW || h != blurredAllocH) {
             blurredAllocW = w
             blurredAllocH = h
-            for (tex in intArrayOf(blurTempTex, blurredTex)) {
+            for (tex in intArrayOf(blurTempTex, panelBlurredTex)) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
                 GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
             }
         }
 
-        // Ultra-light 1-pass separable micro-blur so glass interior stays crystal-clear & see-through!
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo)
         GLES20.glViewport(0, 0, w, h)
         GLES20.glUseProgram(blurProgram)
@@ -732,20 +727,22 @@ object GlLiquidGlassEngine {
         val stepY = (blurPx / h.toFloat()) * 0.28f
 
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, blurTempTex, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sharpTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, panelSharpTex)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uTexelStep"), stepX, 0f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(blurProgram, "uDimAlpha"), 0f)
         drawQuad(blurProgram)
 
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, blurredTex, 0)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, panelBlurredTex, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTempTex)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uTexelStep"), 0f, stepY)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(blurProgram, "uDimAlpha"), dimAlpha)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(blurProgram, "uDimAlpha"), 0f)
         drawQuad(blurProgram)
     }
 
     private fun renderTileOnGl(
-        reuseBitmap: Bitmap?,
+        samplingMode: GlassSamplingMode,
+        backdropW: Int,
+        backdropH: Int,
         outW: Int,
         outH: Int,
         originX: Float,
@@ -767,11 +764,17 @@ object GlLiquidGlassEngine {
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
+        val baseTex = when {
+            samplingMode == GlassSamplingMode.DOCK_STRIP -> dockStripTex
+            useBlurred -> panelBlurredTex
+            else -> panelSharpTex
+        }
+        val sharpTex = if (samplingMode == GlassSamplingMode.DOCK_STRIP) dockStripTex else panelSharpTex
+
         GLES20.glUseProgram(glassProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (useBlurred) blurredTex else sharpTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(glassProgram, "uBackdrop"), 0)
-        // Also bind sharpTex on unit 1 so the curved bevel edge catches razor-crisp refracted highlights like macOS 26!
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sharpTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(glassProgram, "uSharpBackdrop"), 1)
@@ -802,6 +805,8 @@ object GlLiquidGlassEngine {
         GLES20.glUniform1f(GLES20.glGetUniformLocation(glassProgram, "uRimBaseAlpha"), style.rimBaseAlpha)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(glassProgram, "uHighlightWidth"), max(0.80f, style.highlightWidthDp * densityScale))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(glassProgram, "uInnerShadowAlpha"), style.innerShadowAlpha)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(glassProgram, "uInteriorOpacity"), style.interiorOpacity.coerceIn(0f, 1f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(glassProgram, "uBevelOpacity"), style.bevelOpacity.coerceIn(0f, 1f))
 
         drawQuad(glassProgram)
 
@@ -813,8 +818,8 @@ object GlLiquidGlassEngine {
         GLES20.glReadPixels(0, 0, outW, outH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
         buf.rewind()
 
-        val bmp = reuseBitmap?.takeIf { it.width == outW && it.height == outH && !it.isRecycled }
-            ?: Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        // Immutable fresh bitmap per async render so UI/RenderThread never races with GL thread.
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(buf)
         return bmp
     }
@@ -920,6 +925,8 @@ object GlLiquidGlassEngine {
         uniform float uRimBaseAlpha;
         uniform float uHighlightWidth;
         uniform float uInnerShadowAlpha;
+        uniform float uInteriorOpacity;
+        uniform float uBevelOpacity;
 
         varying vec2 vUv;
 
@@ -1001,7 +1008,6 @@ object GlLiquidGlassEngine {
                 vec2 radial = length(centered) > 0.001 ? normalize(centered) : vec2(0.0);
                 vec2 grad = normalize(sdfGrad + uDepthEffect * radial);
                 vec2 refracted = screenCoord + d * grad;
-                // Pure crystal bevel: outer curved rim samples 100% razor-sharp unblurred backdrop for crisp liquid bending!
                 float bevelCrisp = pow(rimT, 1.15) * 0.92;
 
                 if (uChromaticAberration > 0.001) {
@@ -1036,32 +1042,33 @@ object GlLiquidGlassEngine {
             float luma = dot(color.rgb, vec3(0.213, 0.715, 0.072));
             color.rgb = clamp(mix(vec3(luma), color.rgb, uVibrancy) + vec3(uBrightnessBoost), 0.0, 1.0);
 
-            // Luminous curved internal caustic glow hugging the glass bevel (signature macOS 26 orange/blue glowing rim!)
             if (uRimCaustic > 0.001 && rimT > 0.0) {
                 float caustic = pow(rimT, 2.2) * uRimCaustic;
                 color.rgb = clamp(color.rgb * (1.0 + caustic * 1.45) + vec3(caustic * 0.20), 0.0, 1.0);
             }
 
-            // Whisper-soft translucent pearlescent glass veil
             color.rgb = mix(color.rgb, uTintColor.rgb, uTintColor.a);
 
-            // Subtle inner glass depth shading
             if (uInnerShadowAlpha > 0.001 && -sd < uRefractionHeight * 0.35) {
                 float sRim = 1.0 - clamp((-sd) / (uRefractionHeight * 0.35), 0.0, 1.0);
                 color.rgb *= (1.0 - sRim * sRim * uInnerShadowAlpha);
             }
 
-            // Authentic macOS 26 silky glass border: crisp thin continuous hairline + bright diagonal Fresnel double-arc!
+            float rimGlow = 0.0;
             if (uHighlightIntensity > 0.001 && -sd <= uHighlightWidth * 2.2) {
                 float rimMask = 1.0 - smoothstep(0.0, uHighlightWidth * 0.90, abs(sd + uHighlightWidth * 0.42));
                 vec2 lightDir = vec2(cos(uHighlightAngle), sin(uHighlightAngle));
                 float ndotl = dot(sdfGrad, lightDir);
                 float spec = pow(abs(ndotl), uHighlightFalloff) * uHighlightIntensity;
-                float rimGlow = (uRimBaseAlpha + spec) * rimMask;
-                color.rgb = clamp(color.rgb + vec3(1.0) * rimGlow, 0.0, 1.0);
+                rimGlow = clamp((uRimBaseAlpha + spec) * rimMask, 0.0, 0.96);
             }
 
-            gl_FragColor = vec4(color.rgb * shapeMask, shapeMask);
+            // True crystal transparency in Dock interior + luminous refractive bevel + Porter-Duff premultiplied rim!
+            float rimBlend = pow(rimT, 1.35);
+            float baseAlpha = mix(uInteriorOpacity, uBevelOpacity, rimBlend);
+            float outAlpha = clamp(rimGlow + baseAlpha * (1.0 - rimGlow), 0.0, 1.0) * shapeMask;
+            vec3 premulRgb = (color.rgb * baseAlpha * (1.0 - rimGlow) + vec3(1.0) * rimGlow) * shapeMask;
+            gl_FragColor = vec4(clamp(premulRgb, 0.0, outAlpha), outAlpha);
         }
     """
 }

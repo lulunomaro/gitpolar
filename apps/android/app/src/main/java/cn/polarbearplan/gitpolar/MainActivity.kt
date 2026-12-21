@@ -82,6 +82,9 @@ class MainActivity : AppCompatActivity() {
     private var updateMandatory = false
     private var lastBack = 0L
     private var safeInsets = SafeInsets(0, 0, 0, 0)
+    private var lastAppliedInsets: SafeInsets? = null
+    private var lastAppliedIme: Boolean? = null
+    private var lastAppliedWidth: Int = -1
     private var imeVisible = false
     private var toastToken = 0
     private var dockDestination = DockDestination.WORKBENCH
@@ -226,13 +229,13 @@ class MainActivity : AppCompatActivity() {
         backdropHost = LiquidBackdropHost(this).apply { background = AuroraBackgroundDrawable(this@MainActivity) }
         root.addView(backdropHost, FrameLayout.LayoutParams(-1, -1))
         topGlass = View(this).apply { background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE) }
-        backdropHost.addView(topGlass, FrameLayout.LayoutParams(-1, 0))
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
+            setBackgroundColor(if (palette.isDark) Color.rgb(13, 17, 23) else Color.WHITE)
             settings.javaScriptEnabled = true
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                settings.forceDark = if (palette.isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
+            if (android.os.Build.VERSION.SDK_INT >= 29 && android.os.Build.VERSION.SDK_INT < 33) {
+                @Suppress("DEPRECATION")
+                settings.forceDark = WebSettings.FORCE_DARK_OFF
             }
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -246,9 +249,9 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = route(request.url)
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { latestWebUrl = url; hideOffline(); updateDockSelection(url); checkWebUpdate(); backdropHost.scheduleCapture(60L) }
-                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { latestWebUrl = url; super.doUpdateVisitedHistory(view, url, isReload); backdropHost.scheduleCapture(60L) }
-                override fun onPageFinished(view: WebView, url: String) { latestWebUrl = url; CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline(); backdropHost.postDelayed({ backdropHost.captureNow(false) }, 120L); backdropHost.postDelayed({ backdropHost.captureNow(false) }, 450L) }
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) { latestWebUrl = url; hideOffline(); updateDockSelection(url); checkWebUpdate() }
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { latestWebUrl = url; super.doUpdateVisitedHistory(view, url, isReload); backdropHost.scheduleDockCapture(260L) }
+                override fun onPageFinished(view: WebView, url: String) { latestWebUrl = url; CookieManager.getInstance().flush(); updateDockSelection(url); injectGlassCssIfAllowed(url); syncAuthAndPushState(url); checkWebUpdate(); hideOffline(); backdropHost.scheduleDockCapture(260L) }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) { if (request.isForMainFrame) showOffline() }
             }
             webChromeClient = object : WebChromeClient() {
@@ -274,6 +277,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
         backdropHost.addView(webView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(topGlass, FrameLayout.LayoutParams(-1, 0))
 
         progressLine = View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(70, 127, 255), Color.rgb(167, 100, 255)))
@@ -286,12 +290,40 @@ class MainActivity : AppCompatActivity() {
 
         addDock()
         addToastBanner()
+        backdropHost.attachCaptureProviders(
+            window = { window },
+            dockBounds = {
+                if (!::dock.isInitialized || dock.visibility != View.VISIBLE || dock.width <= 0 || dock.height <= 0) null
+                else {
+                    val dockLoc = IntArray(2)
+                    dock.getLocationInWindow(dockLoc)
+                    val stripBottom = (dockLoc[1] - dp(6f)).coerceAtLeast(safeInsets.top + dp(8f))
+                    val stripTop = (stripBottom - maxOf(dock.height, dp(68f))).coerceAtLeast(safeInsets.top)
+                    if (stripBottom - stripTop < dp(8f)) null
+                    else LiquidBackdropHost.DockCaptureBounds(
+                        stripRect = android.graphics.Rect(safeInsets.left, stripTop, (root.width - safeInsets.right).coerceAtLeast(safeInsets.left + 4), stripBottom),
+                        dockTopWindowY = dockLoc[1],
+                    )
+                }
+            },
+            panelBounds = {
+                val top = safeInsets.top
+                val bottom = (root.height - safeInsets.bottom).coerceAtLeast(top + 4)
+                val left = safeInsets.left
+                val right = (root.width - safeInsets.right).coerceAtLeast(left + 4)
+                android.graphics.Rect(left, top, right, bottom)
+            },
+        )
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             safeInsets = SafeInsets.from(insets, ime.bottom)
             imeVisible = ime.bottom > 0
             applySafeInsets()
             insets
+        }
+        root.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val w = right - left
+            if (w > 0 && w != lastAppliedWidth) applySafeInsets()
         }
         ViewCompat.requestApplyInsets(root)
         showLaunchCurtain()
@@ -321,14 +353,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySafeInsets() {
-        webView.layoutParams = (webView.layoutParams as FrameLayout.LayoutParams).apply { leftMargin = safeInsets.left; topMargin = safeInsets.top; rightMargin = safeInsets.right; bottomMargin = safeInsets.bottom }
-        topGlass.layoutParams = FrameLayout.LayoutParams(-1, safeInsets.top)
-        topDivider.layoutParams = FrameLayout.LayoutParams(-1, dp(.75f)).apply { topMargin = (safeInsets.top - dp(.75f)).coerceAtLeast(0) }
-        progressLine.layoutParams = FrameLayout.LayoutParams(-1, dp(2.5f)).apply { leftMargin = safeInsets.left; rightMargin = safeInsets.right; topMargin = safeInsets.top }
-        val availableWidth = (root.width - safeInsets.left - safeInsets.right).coerceAtLeast(0)
-        dock.layoutParams = (dock.layoutParams as FrameLayout.LayoutParams).apply { width = min((availableWidth * .92f).toInt(), dp(420f)); leftMargin = 0; rightMargin = 0; bottomMargin = safeInsets.bottom + dp(10f); height = dp(62f); gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }
-        toastBanner.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = safeInsets.top + dp(10f) }
-        updateBanner?.let { view -> view.layoutParams = (view.layoutParams as FrameLayout.LayoutParams).apply { topMargin = safeInsets.top + dp(62f) } }
+        val currentWidth = root.width
+        val layoutChanged = lastAppliedInsets != safeInsets || lastAppliedIme != imeVisible || lastAppliedWidth != currentWidth
+        if (layoutChanged) {
+            lastAppliedInsets = safeInsets
+            lastAppliedIme = imeVisible
+            lastAppliedWidth = currentWidth
+            webView.layoutParams = (webView.layoutParams as FrameLayout.LayoutParams).apply { leftMargin = safeInsets.left; topMargin = safeInsets.top; rightMargin = safeInsets.right; bottomMargin = safeInsets.bottom }
+            topGlass.layoutParams = FrameLayout.LayoutParams(-1, safeInsets.top)
+            topDivider.layoutParams = FrameLayout.LayoutParams(-1, dp(.75f)).apply { topMargin = (safeInsets.top - dp(.75f)).coerceAtLeast(0) }
+            progressLine.layoutParams = FrameLayout.LayoutParams(-1, dp(2.5f)).apply { leftMargin = safeInsets.left; rightMargin = safeInsets.right; topMargin = safeInsets.top }
+            val availableWidth = (currentWidth - safeInsets.left - safeInsets.right).coerceAtLeast(0)
+            dock.layoutParams = (dock.layoutParams as FrameLayout.LayoutParams).apply { width = min((availableWidth * .92f).toInt(), dp(420f)); leftMargin = 0; rightMargin = 0; bottomMargin = safeInsets.bottom + dp(10f); height = dp(62f); gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }
+            toastBanner.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = safeInsets.top + dp(10f) }
+            updateBanner?.let { view -> view.layoutParams = (view.layoutParams as FrameLayout.LayoutParams).apply { topMargin = safeInsets.top + dp(62f) } }
+        }
         if (!PushPrefs.isDockEnabled(this)) {
             dock.visibility = View.GONE
             dock.isClickable = false
@@ -343,9 +382,11 @@ class MainActivity : AppCompatActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = !palette.isDark
         controller.isAppearanceLightNavigationBars = !palette.isDark
-        window.decorView.systemUiVisibility = if (palette.isDark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
-        window.statusBarColor = if (palette.isDark) Color.rgb(28, 32, 40) else Color.rgb(255, 255, 255)
-        window.navigationBarColor = if (palette.isDark) Color.rgb(28, 32, 40) else Color.rgb(255, 255, 255)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -355,11 +396,10 @@ class MainActivity : AppCompatActivity() {
         backdropHost.background = AuroraBackgroundDrawable(this)
         topGlass.background = ColorDrawable(if (palette.isDark) Color.rgb(28, 32, 40) else Color.WHITE)
         topDivider.setBackgroundColor(if (palette.isDark) Color.argb(110, 200, 220, 255) else Color.argb(140, 255, 255, 255))
+        webView.setBackgroundColor(if (palette.isDark) Color.rgb(13, 17, 23) else Color.WHITE)
         dock.updatePalette(palette)
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            webView.settings.forceDark = if (palette.isDark) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
-        }
-        backdropHost.postDelayed({ backdropHost.captureNow(false) }, 180L)
+        injectGlassCssIfAllowed(currentUrl())
+        backdropHost.scheduleDockCapture(280L)
         applyGlassTextToTree(root)
     }
 
@@ -434,7 +474,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(dock, FrameLayout.LayoutParams(-1, dp(62f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         applyDockVisibility(animated = false)
         webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-            backdropHost.scheduleCapture(24L)
+            backdropHost.scheduleDockCapture(220L)
             if (imeVisible || !PushPrefs.isDockEnabled(this) || panel != null) return@setOnScrollChangeListener
             if (scrollY > oldScrollY + dp(4f)) dock.animate().translationY(dp(5f).toFloat()).alpha(.92f).setDuration(180).start()
             else if (scrollY < oldScrollY || scrollY <= dp(4f)) dock.animate().translationY(0f).alpha(1f).setDuration(220).start()
@@ -477,49 +517,68 @@ class MainActivity : AppCompatActivity() {
         scope.launch { delay(2400); if (token == toastToken) MacMotion.springSlideTopBanner(toastBanner, false) }
     }
 
-    private fun togglePanel() { if (panel == null) openPanel() else closePanel() }
+    private var openingPanel = false
+    private fun togglePanel() { if (panel == null && !openingPanel) openPanel() else closePanel() }
     private fun openPanel() {
-        if (panel != null) return
-        backdropHost.prepareControlCenterBackdrop(blurDp = 3.0f)
-        dock.animate().alpha(0f).setDuration(160).withEndAction { dock.visibility = View.INVISIBLE }.start()
-        val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { closePanel() } }
-        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
-        val controller = ControlCenterSheet(
-            this, backdropHost, palette, { closePanel() },
-            { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) },
-            { if (webView.canGoBack()) webView.goBack() },
-            { if (webView.canGoForward()) webView.goForward() },
-            { webView.reload() },
-            { webView.clearCache(true); showToastBanner("缓存已清理") },
-            { switchBaseUrl() },
-            { webView.loadUrl(PushPrefs.settingsUrl(baseUrl())) },
-            {
-                val next = !PushPrefs.isBackgroundPushEnabled(this)
-                PushPrefs.setBackgroundPushEnabled(this, next)
-                if (next) {
-                    ensureNotificationPermissionIfNeeded(true)
-                    GitpolarPushService.startIfAllowed(this)
-                } else {
-                    GitpolarPushService.stop(this)
-                }
-                showToastBanner(if (next) "已开启后台实时通知" else "已关闭后台实时通知")
-                closePanel()
-            },
-            { closePanel(); OemKeepAliveHelper.openNotificationSettings(this) },
-            { checkForUpdate(true) }
-        )
-        val sheet = controller.view
-        sheet.tag = scrim
-        panel = sheet
-        panelController = controller
-        val width = min(dp(420f), (root.width - dp(28f)).coerceAtLeast(dp(280f)))
-        root.addView(sheet, FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(12f) })
-        MacMotion.springShowPanel(sheet)
-        sheet.post { controller.refreshGlass() }
-        sheet.postDelayed({ controller.refreshGlass() }, 200L)
-        sheet.postDelayed({ controller.refreshGlass() }, 420L)
+        if (panel != null || openingPanel) return
+        openingPanel = true
+        dock.animate().cancel()
+        dock.visibility = View.INVISIBLE
+        dock.alpha = 0f
+        dock.isClickable = false
+
+        var shown = false
+        val showNow = Runnable {
+            if (shown || isFinishing || isDestroyed) return@Runnable
+            shown = true
+            openingPanel = false
+            val scrim = View(this).apply { setBackgroundColor(palette.scrim); setOnClickListener { closePanel() } }
+            root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+            val controller = ControlCenterSheet(
+                this, backdropHost, palette, { closePanel() },
+                { destination -> webView.loadUrl(destinationUrl(destination)); updateDockSelection(destination) },
+                { if (webView.canGoBack()) webView.goBack() },
+                { if (webView.canGoForward()) webView.goForward() },
+                { webView.reload() },
+                { webView.clearCache(true); showToastBanner("缓存已清理") },
+                { switchBaseUrl() },
+                { webView.loadUrl(PushPrefs.settingsUrl(baseUrl())) },
+                {
+                    val next = !PushPrefs.isBackgroundPushEnabled(this)
+                    PushPrefs.setBackgroundPushEnabled(this, next)
+                    if (next) {
+                        ensureNotificationPermissionIfNeeded(true)
+                        GitpolarPushService.startIfAllowed(this)
+                    } else {
+                        GitpolarPushService.stop(this)
+                    }
+                    showToastBanner(if (next) "已开启后台实时通知" else "已关闭后台实时通知")
+                    closePanel()
+                },
+                { closePanel(); OemKeepAliveHelper.openNotificationSettings(this) },
+                { checkForUpdate(true) }
+            )
+            val sheet = controller.view
+            sheet.tag = scrim
+            panel = sheet
+            panelController = controller
+            val width = min(dp(420f), (root.width - dp(28f)).coerceAtLeast(dp(280f)))
+            root.addView(sheet, FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = safeInsets.bottom + dp(12f) })
+            MacMotion.springShowPanel(sheet)
+        }
+
+        // Wait 1 frame so Dock is invisible in the composited surface, then PixelCopy the clean WebView before showing sheet.
+        root.postDelayed(showNow, 90L)
+        root.post {
+            backdropHost.prepareControlCenterBackdrop(blurDp = 2.6f) {
+                root.removeCallbacks(showNow)
+                if (!shown) showNow.run()
+                else panelController?.refreshGlass()
+            }
+        }
     }
     private fun closePanel() {
+        openingPanel = false
         val current = panel ?: return
         val scrim = current.tag as? View
         MacMotion.springHidePanel(current) {
@@ -528,7 +587,7 @@ class MainActivity : AppCompatActivity() {
             panel = null
             panelController = null
             applyDockVisibility(animated = true)
-            backdropHost.postDelayed({ backdropHost.captureNow(false) }, 80L)
+            backdropHost.scheduleDockCapture(200L)
         }
     }
     private fun showLaunchCurtain() {
@@ -655,7 +714,12 @@ class MainActivity : AppCompatActivity() {
         offlineCard = card; root.addView(card, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * .82f).toInt(), -2, Gravity.CENTER)); MacMotion.springShowPanel(card)
     }
     private fun hideOffline() { offlineCard?.let { root.removeView(it); offlineCard = null } }
-    override fun onPause() { PushPrefs.isAppInForeground = false; CookieManager.getInstance().flush(); super.onPause() }
+    override fun onPause() {
+        PushPrefs.isAppInForeground = false
+        if (::backdropHost.isInitialized) backdropHost.cancelPendingCaptures()
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
     override fun onResume() {
         super.onResume()
         PushPrefs.isAppInForeground = true
@@ -666,11 +730,17 @@ class MainActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('gitpolar:android-resume'));", null)
         }
-        backdropHost.postDelayed({ backdropHost.captureNow(false) }, 160L)
+        backdropHost.scheduleDockCapture(260L)
         checkWebUpdate()
         if (System.currentTimeMillis() - lastUpdateCheck > 15 * 60 * 1000) checkForUpdate(false)
     }
-    override fun onDestroy() { runCatching { unregisterReceiver(unreadReceiver) }; scope.cancel(); webView.destroy(); super.onDestroy() }
+    override fun onDestroy() {
+        if (::backdropHost.isInitialized) backdropHost.cancelPendingCaptures()
+        runCatching { unregisterReceiver(unreadReceiver) }
+        scope.cancel()
+        webView.destroy()
+        super.onDestroy()
+    }
 
     companion object {
         const val EXTRA_OPEN_URL = "gitpolar_open_url"
