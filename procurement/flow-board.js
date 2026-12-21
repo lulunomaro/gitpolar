@@ -275,7 +275,7 @@ function renderRequestParcelStrip(row, { esc, icon }) {
   </div>`;
 }
 
-export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money, time, badge, reqHash }) {
+export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money, time, badge, reqHash, mayEdit }) {
   const isCnc = row.requestKind === 'cnc';
   const isExpanded = expandedSet.has(row.id);
   const items = row.items || [];
@@ -283,6 +283,7 @@ export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money
   const stockedCount = Number(row.stockedItemCount || 0);
   const stageText = stageDisplayLabel(row);
   const badgeTone = stageBadgeClass(row.state === 'stocked' ? 'stocked' : row.state === 'rejected' ? 'rejected' : row.flowStage);
+  const canEdit = Boolean(mayEdit?.(row));
   const canWithdraw = Boolean(
     meta?.user &&
     !row.trashedAt &&
@@ -331,9 +332,10 @@ export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money
       </div>
       <div class="buttons">
         <button type="button" class="btn compact" data-flow-toggle-items="${esc(row.id)}">${isExpanded ? '收起明细' : `展开进度 (${items.length})`}</button>
+        ${canEdit ? `<button type="button" class="btn compact primary" data-do="edit-flow-row" data-id="${esc(row.id)}">${icon('file')}编辑申请</button>` : ''}
         ${canWithdraw ? `<button type="button" class="btn compact" data-do="withdraw-flow-row" data-id="${esc(row.id)}" data-title="${esc(row.title)}">${icon('back')}撤回并修改</button>` : ''}
         ${canGoWarehouse ? `<a class="btn compact" href="/warehouse/#pending">${icon('stock')}拍照入库</a>` : ''}
-        <a class="btn compact primary" href="${esc(reqHash(row.id))}">${isCnc ? '详情 / 审批' : '详情 / 物流包裹'}</a>
+        <a class="btn compact${canEdit ? '' : ' primary'}" href="${esc(reqHash(row.id))}">${isCnc ? '详情 / 审批' : '详情 / 物流包裹'}</a>
       </div>
     </div>
     <div class="pc-flow-card-body">
@@ -386,6 +388,7 @@ export function renderProgressOverviewPage({
   option,
   reqHash,
   refreshButton,
+  mayEdit,
 }) {
   const { stageCounts, arrivedPickups, requests, mcpStatus } = overview;
   const isChiefUser = Boolean(meta.procurementChief);
@@ -453,7 +456,7 @@ export function renderProgressOverviewPage({
     ? `<div class="panel"><div class="empty">${icon('truck')}<h2>当前阶段暂无记录</h2><div class="actions"><button type="button" class="btn" data-do="reset-progress-filters">显示全部阶段</button><a class="btn primary" href="#submit">${icon('plus')}发起采购</a><a class="btn" href="#cnc">${icon('cube')}发起CNC</a></div></div></div>`
     : filters.viewMode === 'items'
       ? renderFlatItemsView(requests, { esc, money, badge, reqHash })
-      : `<div class="stack">${requests.map(r => renderRequestFlowCard(r, expandedIds, { meta, esc, icon, money, time, badge, reqHash })).join('')}</div>`;
+      : `<div class="stack">${requests.map(r => renderRequestFlowCard(r, expandedIds, { meta, esc, icon, money, time, badge, reqHash, mayEdit })).join('')}</div>`;
 
   return `<div class="heading">
       <div>

@@ -3,7 +3,7 @@ import { categories, folderProcess, itemCategory, knownCategory } from './catego
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 import {
   hydrateStepThumbnails, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
-  renderBatchThumb, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderVisualThumb
+  renderBatchThumb, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderSpecSpotlight, renderVisualThumb
 } from './progress.js';
 import { buildInspectorImageEntries, renderInlinePhotoStage, renderSideImageGallery } from './images.js';
 import { implicitSubmitGuard } from './disciplines.js';
@@ -182,11 +182,12 @@ export function createWorkbench(kit) {
     const canReturnItem = Boolean(kit.canReturnSingleItem?.(item, row));
     const itemDetailBtn = '<button type="button" class="btn compact' + (canReturnItem ? ' primary' : '') + '" data-pc="open-item-detail">' + icon('part') + (canReturnItem ? '单件详情 / 单独退回' : '查看单件完整详情') + '</button>';
     const noteCallout = item.note
-      ? '<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">' + esc(item.note) + '</p></div>'
+      ? '<div class="pc-note-callout"><strong>' + icon('alert') + '单件备注</strong><p class="preserve">' + esc(item.note) + '</p></div>'
       : '';
     const reqNoteCallout = row.notes
-      ? '<div class="pc-note-callout pc-note-request"><strong>整单申请备注</strong><p class="preserve">' + esc(row.notes) + '</p></div>'
+      ? '<div class="pc-note-callout pc-note-request"><strong>' + icon('file') + '整单申请备注</strong><p class="preserve">' + esc(row.notes) + '</p></div>'
       : '';
+    const specSpotlight = renderSpecSpotlight(item, { esc, icon, parentReq: row, compact: true, copyable: true });
     const isCnc = row.requestKind === 'cnc';
     const branchText = isCnc ? '' : (procurementChannelLabel(row.procurementChannel) || '未区分（旧单）');
     const invoicePair = !isCnc && row.procurementChannel === 'public_account'
@@ -196,7 +197,7 @@ export function createWorkbench(kit) {
             ? miniBadge('待补发票', 'red')
             : miniBadge('审批后上传')) + '</dd>'
       : '';
-    const itemSlotHtml = '<h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+noteCallout+reqNoteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs">'+(isCnc?'':'<dt>采购分支</dt><dd>'+esc(branchText)+'</dd>')+invoicePair+'<dt>数量</dt><dd>'+item.quantity+' '+esc(item.unit)+'</dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd>'+(isCnc?'':'<dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd>')+'<dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(item.spec?'<p class="pc-spec">'+esc(item.spec)+'</p>':'')+(isCnc?'':kit.quoteUI.status(item,kit.canQuote()));
+    const itemSlotHtml = '<h2>'+esc(item.name)+'</h2><div id="pc-inline-preview" class="pc-inline-preview"></div><div class="buttons">' + itemDetailBtn + (item.fileId?action('preview',icon('cube')+'放大 3D 预览')+action('fit',icon('fit')+'适应窗口')+'<a class="btn compact" download href="'+kit.fileUrl(item.fileId)+'">下载 STEP</a>':'')+(item.drawingFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.drawingFileId)+'">下载 DWG</a>':'')+(item.archiveFileId?'<a class="btn compact" download href="'+kit.fileUrl(item.archiveFileId)+'">Gerber (.zip)</a>':'')+(item.url?'<a class="btn compact" target="_blank" rel="noopener noreferrer" href="'+esc(item.url)+'">商品链接</a>':'')+'</div>'+specSpotlight+noteCallout+reqNoteCallout+companionGallery+renderItemProgressCell(item,row,{esc})+'<dl class="data-pairs">'+(isCnc?'':'<dt>采购分支</dt><dd>'+esc(branchText)+'</dd>')+invoicePair+'<dt>数量</dt><dd><strong>'+item.quantity+' '+esc(item.unit)+'</strong></dd><dt>采购类别</dt><dd>'+esc(itemCategory(item))+'</dd>'+(item.vendor?'<dt>厂商/渠道</dt><dd>'+esc(item.vendor)+'</dd>':'')+'<dt>材料</dt><dd>'+esc(item.material||'—')+'</dd>'+(isCnc?'':'<dt>预算单价</dt><dd>'+money(item.unitPriceCents)+'</dd>')+'<dt>提交人</dt><dd>'+esc(row.applicantName)+'</dd><dt>日期</dt><dd>'+esc(time(row.createdAt))+'</dd><dt>所属批次</dt><dd>'+esc(row.title)+'</dd>'+receiptPairs+'</dl>'+(isCnc?'':kit.quoteUI.status(item,kit.canQuote()));
 
     const headingBadges = (isCnc ? miniBadge('CNC', 'purple') : renderChannelBadges(row, { esc, includeInvoiceStatus: false })) + kit.stateBadge(row);
     const existingSlot = preserveShell ? host.querySelector('#pc-inspector-item-slot') : null;
@@ -228,6 +229,7 @@ export function createWorkbench(kit) {
         ? '<a class="btn pc-full-request' + (Number(row.invoiceCount || 0) === 0 ? ' primary' : '') + '" href="#request/' + row.id + '">' + icon('file') + (Number(row.invoiceCount || 0) > 0 ? `查看 / 补充公账发票（已传 ${row.invoiceCount} 份）` : '去申请单上传公账发票') + '</a>'
         : '';
       const manageButtons = [
+        kit.mayEdit?.(row) ? '<button type="button" class="btn compact primary" data-do="edit-request">' + icon('file') + '编辑申请</button>' : '',
         kit.canWithdrawRow?.(row) ? '<button type="button" class="btn compact primary" data-do="withdraw-request">' + icon('back') + '撤回并修改</button>' : '',
         ...(kit.canTrashRow?.(row) ? [
           '<button type="button" class="btn compact" data-do="supersede-request">' + icon('refresh') + '修改重提（顶掉此单）</button>',

@@ -278,6 +278,83 @@ export function renderBatchThumb(row, { esc }) {
   return `<div class="pc-visual-thumb is-card"><img src="${esc(cardUri)}" alt="" loading="lazy"><span class="pc-thumb-corner">${esc(row.itemCount)}项</span></div>`;
 }
 
+export function splitSpecPrefix(rawSpec) {
+  const cleaned = String(rawSpec || '')
+    .split('\n')
+    .filter(l => !l.startsWith('孔备注['))
+    .map(l => l.trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+  if (!cleaned) return { prefix: '', main: '', full: '' };
+  const match = /^\[([^\]\n]{1,40})\]\s*([\s\S]+)$/.exec(cleaned);
+  if (match && match[2].trim()) {
+    return { prefix: match[1].trim(), main: match[2].trim(), full: cleaned };
+  }
+  return { prefix: '', main: cleaned, full: cleaned };
+}
+
+export function renderSpecSpotlight(item, { esc, icon, parentReq = null, compact = false, specOverride = '', copyable = false } = {}) {
+  if (!item) return '';
+  const m = item.meta && typeof item.meta === 'object' ? item.meta : {};
+  const rawSpec = specOverride !== undefined && specOverride !== '' ? specOverride : (item.spec || '');
+  const split = splitSpecPrefix(rawSpec);
+  const metaFallback = formatItemMetaSummary(item);
+  const mainText = split.main || metaFallback || '';
+  const prefixText = split.prefix || (m.subCategory && !mainText.includes(m.subCategory) ? m.subCategory : '');
+  const notesSpec = String(m.notesSpec || '').trim();
+  const cat = itemCategory(item);
+
+  const chips = [];
+  const screwCheck = inspectScrewGrade(item, { teamId: parentReq?.teamId, teamName: parentReq?.teamName });
+  if (screwCheck.isScrew) {
+    const tone = screwCheck.status === 'ok_12_9' ? 'green' : (screwCheck.status === 'warn_other_grade' ? 'red' : 'amber');
+    chips.push(`<span class="badge ${tone}" title="${esc(screwCheck.message)}">${esc(screwCheck.shortLabel)}</span>`);
+  }
+  if (item.material) chips.push(`<span class="pc-spec-chip is-strong">材料：${esc(item.material)}</span>`);
+  if (item.process && item.process !== cat) chips.push(`<span class="pc-spec-chip">工艺：${esc(item.process)}</span>`);
+  if (m.surface) chips.push(`<span class="pc-spec-chip is-strong">表面：${esc(m.surface)}</span>`);
+  if (m.tolerance) chips.push(`<span class="pc-spec-chip is-warn">公差：${esc(m.tolerance)}</span>`);
+  if (m.lcscCode) chips.push(`<span class="pc-spec-chip is-code">立创：${esc(m.lcscCode)}</span>`);
+  if (m.package) chips.push(`<span class="pc-spec-chip is-code">封装：${esc(m.package)}</span>`);
+  if (m.brand) chips.push(`<span class="pc-spec-chip">品牌：${esc(m.brand)}</span>`);
+  if (m.designator) chips.push(`<span class="pc-spec-chip">位号：${esc(m.designator)}</span>`);
+  if (m.layers) chips.push(`<span class="pc-spec-chip">${esc(m.layers)}</span>`);
+  if (m.thicknessMm) chips.push(`<span class="pc-spec-chip">板厚 ${esc(m.thicknessMm)}</span>`);
+  if (m.smt) chips.push(`<span class="pc-spec-chip is-warn">SMT：${esc(m.smt)}</span>`);
+  const threadsCount = Array.isArray(item.threads) ? item.threads.length : Number(item.threadsCount || 0);
+  const threadSummary = Array.isArray(item.threads) && item.threads.length
+    ? summarizeThreads(item.threads)
+    : threadsCount > 0 ? `${threadsCount} 处攻丝` : '';
+  if (threadSummary) chips.push(`<span class="badge green">螺纹 ${esc(threadSummary)}</span>`);
+
+  if (!mainText && !chips.length && !notesSpec) return '';
+
+  const qtyBadge = (item.quantity != null && item.quantity !== '')
+    ? `<span class="pc-spec-qty">${esc(item.quantity)} ${esc(item.unit || '')}</span>`
+    : '';
+  const copyBtn = copyable && mainText
+    ? `<button type="button" class="pc-spec-copy-btn" data-do="copy-spec" data-spec="${esc(mainText)}" title="复制规格型号">${icon ? icon('copy') : ''}复制</button>`
+    : '';
+  const extraHtml = notesSpec
+    ? `<div class="pc-spec-card-extra"><strong>${icon ? icon('alert') : ''}特殊规格说明</strong><span class="preserve">${esc(notesSpec)}</span></div>`
+    : '';
+
+  return `<div class="pc-spec-card${compact ? ' is-compact' : ''}">
+    <div class="pc-spec-card-head">
+      <div class="pc-spec-card-label">
+        ${icon ? icon('tag') : ''}
+        <span>规格型号 / 加工要求</span>
+        ${prefixText ? `<span class="pc-spec-prefix-pill">${esc(prefixText)}</span>` : ''}
+      </div>
+      <div class="pc-spec-card-right">${qtyBadge}${copyBtn}</div>
+    </div>
+    ${mainText ? `<div class="pc-spec-card-main preserve">${esc(mainText)}</div>` : ''}
+    ${chips.length ? `<div class="pc-spec-card-chips">${chips.join('')}</div>` : ''}
+    ${extraHtml}
+  </div>`;
+}
+
 // 渲染条目核心身份区（名称 + 材质/尺寸/螺纹孔数/规格摘要），让列表一行即可看清是什么零件/物料
 export function renderItemSummaryBlock(item, { esc, badge, titleHtml, parentReq = null, stepDownloadUrl = '', dwgDownloadUrl = '' }) {
   const cat = itemCategory(item);
@@ -314,12 +391,17 @@ export function renderItemSummaryBlock(item, { esc, badge, titleHtml, parentReq 
   if (imgCount > 0) tags.push(badge(imgCount > 1 ? `附图 ${imgCount} 张` : '含附图', 'purple'));
 
   const cleanSpec = String(item.spec || '').split('\n').filter(l => !l.startsWith('孔备注[')).join(' · ').trim();
-  const detailText = cleanSpec || (metaLine && !cleanSpec.includes(metaLine) ? metaLine : '');
+  const split = splitSpecPrefix(cleanSpec);
+  const modelText = split.main || (metaLine && !cleanSpec.includes(metaLine) ? metaLine : '');
+  const trimmedModel = modelText.length > 140 ? `${modelText.slice(0, 140)}…` : modelText;
+  const specLineHtml = trimmedModel
+    ? `<div class="pc-item-spec">${split.prefix ? `<span class="pc-spec-prefix">${esc(split.prefix)}</span>` : ''}<strong class="pc-spec-model">${esc(trimmedModel)}</strong></div>`
+    : '';
 
   return `<div class="pc-item-rich">
     <div class="pc-item-head">${titleHtml}</div>
     <div class="pc-item-tags">${tags.join('')}</div>
-    ${detailText ? `<div class="pc-item-spec">${esc(detailText.slice(0, 140))}${detailText.length > 140 ? '…' : ''}</div>` : ''}
+    ${specLineHtml}
   </div>`;
 }
 

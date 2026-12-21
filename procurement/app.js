@@ -12,7 +12,7 @@ import {
 } from './screw-grade.js';
 import {
   hydrateStepThumbnails, inferPartClues, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
-  renderBatchThumb, renderChannelApprovalCallout, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderVisualThumb
+  renderBatchThumb, renderChannelApprovalCallout, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderSpecSpotlight, renderVisualThumb
 } from './progress.js';
 import {
   MAX_IMAGES_PER_SLOT, buildInspectorImageEntries, extractClipboardImages, prepareImageUploadFile,
@@ -698,6 +698,7 @@ function paintProgressOverview(overview, { preserveScroll = false } = {}) {
     option,
     reqHash,
     refreshButton,
+    mayEdit,
   });
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
   scheduleCartStockMatch();
@@ -2193,7 +2194,7 @@ async function purgeRequestAction(id, titleText, button) {
   });
 }
 function mayEdit(row) {
-  return !row?.trashedAt && (projectManager() || leadsTeam(row.teamId) || row.applicantId === meta.user.id) && ['draft','rejected'].includes(row.state);
+  return !row?.trashedAt && (projectManager() || leadsTeam(row.teamId) || String(row.applicantId) === String(meta.user.id)) && ['draft','rejected'].includes(row.state);
 }
 function canReturnOrderRole(row) {
   if (isCncRow(row)) {
@@ -2335,8 +2336,9 @@ async function selectDetailItem(index, userInitiated = false) {
     item.archiveFileId ? `<a class="btn compact" href="${esc(fileUrl(item.archiveFileId))}" download>Gerber (.zip)</a>` : '',
     safeUrl(item.url) ? `<a class="btn compact" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">商品链接</a>` : '',
   ].filter(Boolean).join('');
+  const specSpotlight = renderSpecSpotlight(item, { esc, icon, parentReq: request, compact: true, copyable: true });
   const noteBlock = item.note
-    ? `<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">${esc(item.note)}</p></div>`
+    ? `<div class="pc-note-callout"><strong>${icon('alert')}单件备注</strong><p class="preserve">${esc(item.note)}</p></div>`
     : '';
   const companionGallery = item.fileId && entries.length
     ? renderSideImageGallery(entries, { esc, icon, title: '上传图片 / 附图', zoomAttr: 'data-detail-img-zoom' })
@@ -2348,6 +2350,7 @@ async function selectDetailItem(index, userInitiated = false) {
       <div><strong>${esc(item.name)}</strong> <span class="muted">· ${esc(item.quantity)} ${esc(item.unit)}</span></div>
       <div id="detail-inline-stage" class="pc-inline-preview"></div>
       ${dlBtns ? `<div class="buttons">${dlBtns}</div>` : ''}
+      ${specSpotlight}
       ${noteBlock}
       ${companionGallery}
     </div>`;
@@ -2560,7 +2563,7 @@ async function detailPage(id, signal) {
   const headerActions = [
     isCnc ? badge('CNC 加工单', 'purple') : renderChannelBadges(row, { esc }),
     row.trashedAt ? badge('回收站中', 'amber') : (row.activeItemCount===0?badge('全部零件已退回','amber'):stateBadge(row)),
-    canEdit ? '<button type="button" class="btn" data-do="edit-request">编辑申请</button>' : '',
+    canEdit ? `<button type="button" class="btn primary" data-do="edit-request">${icon('file')}编辑申请</button>` : '',
     canWithdraw ? `<button type="button" class="btn primary" data-do="withdraw-request">${icon('back')}撤回并修改</button>` : '',
     canTrash ? `<button type="button" class="btn" data-do="supersede-request">${icon('refresh')}修改重提（顶掉此单）</button>` : '',
     canTrash ? `<button type="button" class="btn danger" data-do="trash-request">${icon('trash')}撤销进回收站</button>` : '',
@@ -2685,19 +2688,21 @@ function canReturnSingleItem(item, row = request) {
 function renderItemDetailMetaPairs(item, row) {
   const m = item.meta && typeof item.meta === 'object' ? item.meta : {};
   const subtotal = Number(item.quantity || 0) * Number(item.unitPriceCents || 0);
+  const strongPair = (name, value) => `<dt>${esc(name)}</dt><dd class="pc-kv-strong">${esc(value || '—')}</dd>`;
+  const emphasizedMetaKeys = new Set(['surface', 'tolerance', 'package', 'lcscCode', 'brand', 'designator', 'notesSpec', 'smt', 'layers', 'thicknessMm']);
   const pairs = [
-    pair('物料名称', item.name),
+    strongPair('物料名称', item.name),
     pair('采购专业', disciplineTitleMap[item.discipline] || row.teamName || '—'),
     pair('采购类别', itemCategory(item)),
-    pair('数量', `${item.quantity} ${item.unit || ''}`),
+    strongPair('数量', `${item.quantity} ${item.unit || ''}`),
     pair('预算单价', item.unitPriceCents ? money(item.unitPriceCents) : '待核价'),
     ...(item.unitPriceCents ? [pair('预算小计', money(subtotal))] : []),
     ...(item.vendor ? [pair('厂商 / 渠道', item.vendor)] : []),
-    ...(item.material ? [pair('材料', item.material)] : []),
-    ...(item.process ? [pair('加工工艺', item.process)] : []),
+    ...(item.material ? [strongPair('材料', item.material)] : []),
+    ...(item.process ? [strongPair('加工工艺', item.process)] : []),
   ];
   for (const [k, label] of metaLabels) {
-    if (m[k]) pairs.push(pair(label, m[k]));
+    if (m[k]) pairs.push((emphasizedMetaKeys.has(k) ? strongPair : pair)(label, m[k]));
   }
   const receipt = row.itemReceipts?.[item.id];
   pairs.push(
@@ -2754,6 +2759,7 @@ async function openItemDetail(index, sourceRow = request) {
     ? `<button type="button" class="btn compact" data-do="item-detail-prev" ${idx <= 0 ? 'disabled' : ''}>‹ 上一件</button><span class="counter">${idx + 1} / ${items.length}</span><button type="button" class="btn compact" data-do="item-detail-next" ${idx >= items.length - 1 ? 'disabled' : ''}>下一件 ›</button>`
     : '';
   const links = [
+    mayEdit(row) ? `<button type="button" class="btn compact primary" data-do="edit-request" data-id="${esc(row.id)}">${icon('file')}编辑申请</button>` : '',
     item.fileId ? `<a class="btn compact" href="${esc(fileUrl(item.fileId))}" download>下载 STEP</a>` : '',
     item.drawingFileId ? `<a class="btn compact" href="${esc(fileUrl(item.drawingFileId))}" download>下载 DWG</a>` : '',
     item.archiveFileId ? `<a class="btn compact" href="${esc(fileUrl(item.archiveFileId))}" download>${icon('file')}Gerber (.zip)</a>` : '',
@@ -2779,11 +2785,12 @@ async function openItemDetail(index, sourceRow = request) {
           ${bodyPanel('货品外观 / 图纸', 'part', `<div class="pc-preview-message">${renderVisualThumb(item, { esc, parentReq: row })}<span>${item.drawingFileId ? '已附 DWG 二维图纸' : item.archiveFileId ? '已附 Gerber 压缩包' : '暂无预览图'}</span></div>`)}
         </div>`;
 
+  const specSpotlight = renderSpecSpotlight(item, { esc, icon, parentReq: row, compact: false, specOverride: cleanSpec, copyable: true });
   const noteCard = item.note
-    ? `<div class="pc-note-callout"><strong>单件备注</strong><p class="preserve">${esc(item.note)}</p></div>`
+    ? `<div class="pc-note-callout pc-note-callout-prominent"><strong>${icon('alert')}单件备注（特殊要求）</strong><p class="preserve">${esc(item.note)}</p></div>`
     : '';
   const reqNoteCard = row.notes
-    ? `<div class="pc-note-callout pc-note-request"><strong>整单申请备注</strong><p class="preserve">${esc(row.notes)}</p></div>`
+    ? `<div class="pc-note-callout pc-note-request pc-note-callout-prominent"><strong>${icon('file')}整单申请备注</strong><p class="preserve">${esc(row.notes)}</p></div>`
     : '';
 
   let returnSection = '';
@@ -2814,8 +2821,8 @@ async function openItemDetail(index, sourceRow = request) {
   }
 
   const infoPane = `<div class="stack pc-item-detail-info">
-    ${noteCard}${reqNoteCard}
-    ${bodyPanel('货品详细信息', 'part', `<div class="stack">${renderItemDetailMetaPairs(item, row)}${cleanSpec ? `<div><div class="subline">完整规格 / 加工要求</div><p class="preserve pc-spec">${esc(cleanSpec)}</p></div>` : ''}${!item.note ? '<div class="subline">单件备注：—</div>' : ''}${links ? `<div class="buttons">${links}</div>` : ''}</div>`)}
+    ${specSpotlight}${noteCard}${reqNoteCard}
+    ${bodyPanel('货品详细信息', 'part', `<div class="stack">${renderItemDetailMetaPairs(item, row)}${!item.note ? '<div class="subline">单件备注：—</div>' : ''}${links ? `<div class="buttons">${links}</div>` : ''}</div>`)}
     ${bodyPanel('当前状态与进度', 'clock', renderItemProgressCell(item, row, { esc }))}
     ${returnSection}
   </div>`;
@@ -3569,7 +3576,7 @@ document.addEventListener('click', async event => {
     if (cardEl && row) {
       const prevTop = cardEl.getBoundingClientRect().top;
       const tpl = document.createElement('template');
-      tpl.innerHTML = renderRequestFlowCard(row, progressExpandedIds, { meta, esc, icon, money, time, badge, reqHash }).trim();
+      tpl.innerHTML = renderRequestFlowCard(row, progressExpandedIds, { meta, esc, icon, money, time, badge, reqHash, mayEdit }).trim();
       const nextCard = tpl.content.firstElementChild;
       if (nextCard) {
         cardEl.replaceWith(nextCard);
@@ -3712,6 +3719,21 @@ document.addEventListener('click', async event => {
       }
       case 'withdraw-request': if (request) await withdrawRequestAction(request, el, { openEditor: true }); return;
       case 'withdraw-flow-row': await withdrawRequestAction({ id: el.dataset.id, title: el.dataset.title || '' }, el, { openEditor: true }); return;
+      case 'edit-flow-row':
+        await write(el, async () => {
+          const res = await api(reqUrl(el.dataset.id));
+          request = res.request;
+          editRequest();
+        });
+        return;
+      case 'copy-spec': {
+        const text = el.dataset.spec || '';
+        if (text) {
+          try { await navigator.clipboard.writeText(text); notify(`已复制规格型号：${text}`); }
+          catch { notify(`规格型号：${text}`); }
+        }
+        return;
+      }
       case 'trash-request': await trashRequestAction(request, el); return;
       case 'supersede-request': if (request) await supersedeRequest(request); return;
       case 'restore-request': if (request) await restoreRequestAction(request.id, request.title, el); return;
@@ -3956,7 +3978,20 @@ document.addEventListener('click', async event => {
         return;
       }
       case 'close-preview': closePreview(); return;
-      case 'edit-request': editRequest(); return;
+      case 'edit-request': {
+        if (dialog.open) closePreview();
+        const targetId = el.dataset.id;
+        if (targetId && (!request || String(request.id) !== String(targetId))) {
+          await write(el, async () => {
+            const res = await api(reqUrl(targetId));
+            request = res.request;
+            editRequest();
+          });
+        } else if (request) {
+          editRequest();
+        }
+        return;
+      }
       case 'local-cart': {
         const wasCnc = cart()?.requestKind === 'cnc';
         baskets.active = wasCnc ? 'cnc' : 'local';
@@ -4186,5 +4221,5 @@ const defaultTeamId = () => {
 };
 const canUseMachining = () => allowedDisciplineIds().includes('mechanical');
 installProcurementCombos(document);
-workbenchUI = createWorkbench({quoteUI,canQuote,api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,itemHoleMarks,go,render,viewerFactory,openPreview,openItemDetail,canReturnSingleItem,openImagePreview,canWithdrawRow,canTrashRow,setTrashCount:count=>navigation.setTrashCount(count),fileUrl,stateBadge,actionsFor,actionForm,renderRejectionNotesPanel,teamField,defaultTeamId,canUseMachining,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
+workbenchUI = createWorkbench({quoteUI,canQuote,api,fetchChecked,icon,money,time,notify,cart,remember,toKey,sendLine,itemHoleMarks,go,render,viewerFactory,openPreview,openItemDetail,canReturnSingleItem,openImagePreview,mayEdit,canWithdrawRow,canTrashRow,setTrashCount:count=>navigation.setTrashCount(count),fileUrl,stateBadge,actionsFor,actionForm,renderRejectionNotesPanel,teamField,defaultTeamId,canUseMachining,meta:()=>meta,request:()=>request,setRequest:value=>{request=value;}});
 boot();
