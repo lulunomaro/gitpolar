@@ -19,7 +19,7 @@ import {
   renderImageUploader, renderInlinePhotoStage, renderSideImageGallery
 } from './images.js';
 import { canManageLogistics, parseSmsClientPreview, renderCainiaoMcpPage, renderChiefCainiaoPanel, renderChiefCainiaoRestrictedPanel, renderQrSessionWidget, renderRequestLogisticsPanel } from './logistics.js';
-import { renderProgressOverviewPage } from './flow-board.js';
+import { renderProgressOverviewPage, renderRequestFlowCard } from './flow-board.js';
 import { createQuoteView, quoteLabel } from './quotes.js';
 import { createWorkbench } from './workbench.js';
 import { mountCainiaoManagers, mountChiefEditors, mountCncEditors, mountTeamLeaders } from './leader-editor.js';
@@ -199,6 +199,7 @@ const filters = { q: '', state: '', mine: false };
 const progressFilters = { stage: '', teamId: '', requestKind: '', procurementChannel: '', q: '', mine: false, hideStocked: false, viewMode: 'requests' };
 const trashFilters = { q: '', type: '', mine: false };
 const progressExpandedIds = new Set();
+let lastProgressOverview = null;
 let stockQuery = '', stockKind = '';
 function notify(message, error = false) {
   const box = $('#notice');
@@ -682,18 +683,8 @@ async function trashPage(signal) {
   scheduleCartStockMatch();
 }
 
-async function progressPage(signal) {
-  view.innerHTML = loading('正在读取全队采购总流程与菜鸟驿站物流进度…');
-  const qs = new URLSearchParams();
-  if (progressFilters.stage) qs.set('stage', progressFilters.stage);
-  if (progressFilters.teamId) qs.set('teamId', progressFilters.teamId);
-  if (progressFilters.requestKind) qs.set('requestKind', progressFilters.requestKind);
-  if (progressFilters.procurementChannel) qs.set('procurementChannel', progressFilters.procurementChannel);
-  if (progressFilters.q) qs.set('q', progressFilters.q);
-  if (progressFilters.mine) qs.set('mine', '1');
-  if (progressFilters.hideStocked) qs.set('hideStocked', '1');
-  const overview = await api('/progress-overview' + (qs.size ? '?' + qs : ''), { signal });
-  if (signal.aborted) return;
+function paintProgressOverview(overview, { preserveScroll = false } = {}) {
+  const prevY = preserveScroll ? window.scrollY : 0;
   view.innerHTML = renderProgressOverviewPage({
     overview,
     meta,
@@ -710,6 +701,26 @@ async function progressPage(signal) {
   });
   hydrateStepThumbnails(view, { fetchChecked, viewerFactory, fileUrl });
   scheduleCartStockMatch();
+  if (preserveScroll) window.scrollTo(0, prevY);
+}
+
+async function progressPage(signal) {
+  const alreadyMounted = Boolean(view.querySelector('#progress-filter-form'));
+  if (!alreadyMounted) {
+    view.innerHTML = loading('正在读取全队采购总流程与菜鸟驿站物流进度…');
+  }
+  const qs = new URLSearchParams();
+  if (progressFilters.stage) qs.set('stage', progressFilters.stage);
+  if (progressFilters.teamId) qs.set('teamId', progressFilters.teamId);
+  if (progressFilters.requestKind) qs.set('requestKind', progressFilters.requestKind);
+  if (progressFilters.procurementChannel) qs.set('procurementChannel', progressFilters.procurementChannel);
+  if (progressFilters.q) qs.set('q', progressFilters.q);
+  if (progressFilters.mine) qs.set('mine', '1');
+  if (progressFilters.hideStocked) qs.set('hideStocked', '1');
+  const overview = await api('/progress-overview' + (qs.size ? '?' + qs : ''), { signal });
+  if (signal.aborted) return;
+  lastProgressOverview = overview;
+  paintProgressOverview(overview, { preserveScroll: alreadyMounted });
 }
 
 function requestTable(rows) {
@@ -3541,7 +3552,11 @@ document.addEventListener('click', async event => {
   const flowModeBtn = event.target.closest('button[data-flow-mode]');
   if (flowModeBtn) {
     progressFilters.viewMode = flowModeBtn.dataset.flowMode || 'requests';
-    await render();
+    if (lastProgressOverview && view.querySelector('#progress-filter-form')) {
+      paintProgressOverview(lastProgressOverview, { preserveScroll: true });
+    } else {
+      await render();
+    }
     return;
   }
   const flowToggleBtn = event.target.closest('button[data-flow-toggle-items]');
@@ -3549,7 +3564,27 @@ document.addEventListener('click', async event => {
     const reqId = flowToggleBtn.dataset.flowToggleItems;
     if (progressExpandedIds.has(reqId)) progressExpandedIds.delete(reqId);
     else progressExpandedIds.add(reqId);
-    await render();
+    const cardEl = flowToggleBtn.closest('[data-flow-card]');
+    const row = lastProgressOverview?.requests?.find(r => String(r.id) === String(reqId));
+    if (cardEl && row) {
+      const prevTop = cardEl.getBoundingClientRect().top;
+      const tpl = document.createElement('template');
+      tpl.innerHTML = renderRequestFlowCard(row, progressExpandedIds, { meta, esc, icon, money, time, badge, reqHash }).trim();
+      const nextCard = tpl.content.firstElementChild;
+      if (nextCard) {
+        cardEl.replaceWith(nextCard);
+        hydrateStepThumbnails(nextCard, { fetchChecked, viewerFactory, fileUrl });
+        const delta = nextCard.getBoundingClientRect().top - prevTop;
+        if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+        nextCard.querySelector(`button[data-flow-toggle-items]`)?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (lastProgressOverview && view.querySelector('#progress-filter-form')) {
+      paintProgressOverview(lastProgressOverview, { preserveScroll: true });
+    } else {
+      await render();
+    }
     return;
   }
   const discBtn = event.target.closest('button[data-disc],button[data-disc-mode]');

@@ -275,7 +275,7 @@ function renderRequestParcelStrip(row, { esc, icon }) {
   </div>`;
 }
 
-function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money, time, badge, reqHash }) {
+export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money, time, badge, reqHash }) {
   const isCnc = row.requestKind === 'cnc';
   const isExpanded = expandedSet.has(row.id);
   const items = row.items || [];
