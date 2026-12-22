@@ -21,7 +21,7 @@ import {
   sortTeamRows,
   syncOrgTeamsFromDirectory,
 } from './org-duties.mjs';
-import { categories, disciplineIds, itemCategory, knownCategory } from './procurement-categories.mjs';
+import { categories, disciplineIds, itemCategory, knownCategory, supportsTapping } from './procurement-categories.mjs';
 import { makeProcurementReport, reportTypes } from './procurement-reports.mjs';
 import { matchInventoryBatch } from './procurement-inventory-match.mjs';
 import { isActiveAgencyAccount } from './agency.mjs';
@@ -2073,6 +2073,7 @@ function replaceItems(requestId, values, actor, applicantId, extraRetained = nul
     const threads = threadAnnotations(input.threads);
     const plainHoles = plainHoleAnnotations(input.plainHoles, threads);
     if ((threads.length || plainHoles.length) && (kind !== 'machining' || !model)) fail(400, '请在加工件的 STEP 模型上标注孔位。');
+    if (threads.length && !supportsTapping(category)) fail(400, `只有 CNC 件才能攻丝，${category}不可标注攻丝孔位。`);
     if (claimed.has(itemId)) fail(400,'申请内的明细编号重复。');
     claimed.add(itemId);
     insert.run(itemId, requestId, ordinalOffset + index, kind, name, spec, quantity, unit, price,

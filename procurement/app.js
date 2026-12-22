@@ -1,4 +1,4 @@
-import { categories, itemCategory } from './categories.js';
+import { categories, itemCategory, supportsTapping } from './categories.js';
 import {
   VENDOR_BATCH_SHARED_KEYS, buildDisciplineItem, buildVendorBatchItems, defaultRequestTitle, disciplines,
   extractFormMatchQuery, formatItemMetaSummary, implicitSubmitGuard, installProcurementCombos, isVendorBatchRowEmpty,
@@ -1439,8 +1439,13 @@ function reconcileHoleMarks(m, viewer, replacements = []) {
   }
   m.marks = next;
 }
+const canTapMachine = (m = machine) => Boolean(m) && (Boolean(m.cncMode || route().name === 'cnc') || supportsTapping(m.values.category));
 function marksPanel() {
   const m = machine, face = m.picked;
+  if (!canTapMachine(m)) {
+    const catName = m.values.category || '当前类别';
+    return `<div class="panel-head"><h2>${icon('tag')}孔位标注</h2></div><div class="panel-body"><p class="muted">当前类别为「${esc(catName)}」，不可攻丝且无需攻丝标注（仅 CNC 加工件支持攻丝）。</p></div>`;
+  }
   const prior = face && m.marks.find(mark => liveViewer?.holeKey(mark) === liveViewer?.holeKey(face));
   const plain = !prior || prior.kind === 'plain';
   const value = plain ? 'plain' : prior?.thread || 'plain', custom = !plain && !threadTypes.includes(value);
@@ -1455,6 +1460,7 @@ function marksPanel() {
 }
 function selectMark(face, focus = false) {
   if (face && !machine.values.category) { notify('请先选择零件类别，再点选攻丝位置。'); return; }
+  if (face && !canTapMachine(machine)) { notify(`只有 CNC 件才能攻丝，${machine.values.category}不可攻丝。`); return; }
   if (face && machine.skipPreview) { machine.skipPreview=false; $('#machine-no-taps').checked=false; }
   machine.picked = face;
   liveViewer?.selectFace(face, { focus });
@@ -1486,6 +1492,7 @@ function collectMachineBlockers(m) {
   const blockers = [];
   const isBatch = batchEditing();
   const isCnc = Boolean(m.cncMode || route().name === 'cnc');
+  const tappable = canTapMachine(m);
   const hasStep = Boolean(m.step || m.fileId);
   const hasDrawing = Boolean(m.drawing || m.drawingFileId);
   if (!isCnc && !hasStep && !hasDrawing) {
@@ -1504,7 +1511,7 @@ function collectMachineBlockers(m) {
       highlightSelectors: ['#pc-machine-category-panel', '[name="category"][form="machine-form"]'],
     });
   }
-  if (m.conflicts?.length) {
+  if (tappable && m.conflicts?.length) {
     blockers.push({
       id: 'conflicts',
       label: `同一孔位标注冲突（${m.conflicts.join('、')}），请点孔位确认`,
@@ -1512,7 +1519,7 @@ function collectMachineBlockers(m) {
       highlightSelectors: ['#marks-panel'],
     });
   }
-  if (m.editingCallout) {
+  if (tappable && m.editingCallout) {
     blockers.push({
       id: 'editingCallout',
       label: '3D 模型上的孔位编辑尚未点“应用”或关闭',
@@ -1520,7 +1527,7 @@ function collectMachineBlockers(m) {
       highlightSelectors: ['#pc-model-viewer-panel'],
     });
   }
-  if (m.picked) {
+  if (tappable && m.picked) {
     blockers.push({
       id: 'picked',
       label: '当前选中的孔位尚未保存标注（或点“取消选中”）',
@@ -1528,14 +1535,14 @@ function collectMachineBlockers(m) {
       highlightSelectors: ['#marks-panel'],
     });
   }
-  if (isBatch && hasStep && !m.marks.length && !m.skipPreview) {
+  if (tappable && isBatch && hasStep && !m.marks.length && !m.skipPreview) {
     blockers.push({
       id: 'tapping',
       label: '尚未确认攻丝：请在候选孔 / 3D 标注螺纹孔，或勾选「此件无需攻丝」',
       focusSelector: '#machine-no-taps',
       highlightSelectors: ['#pc-no-taps-box', '#pc-candidates-panel'],
     });
-  } else if (hasStep && !m.ready && !m.skipPreview) {
+  } else if (tappable && hasStep && !m.ready && !m.skipPreview) {
     blockers.push({
       id: 'loading',
       label: 'STEP 3D 模型正在加载（等待完成，或勾选「此件无需攻丝」）',
@@ -1575,8 +1582,21 @@ function syncMachineBlockerUi() {
   if (!machine || !form) return [];
   const m = machine;
   const isBatch = batchEditing();
+  const tappable = canTapMachine(m);
+  const noTapsBox = $('#pc-no-taps-box');
+  if (noTapsBox) {
+    noTapsBox.hidden = !tappable;
+  }
+  const nonTapNote = $('#pc-non-tap-note');
+  if (nonTapNote) {
+    const catName = String(m.values.category || '').trim();
+    nonTapNote.hidden = tappable || !catName;
+    if (!tappable && catName) {
+      nonTapNote.innerHTML = `${icon('check')}<span><strong>${esc(catName)}不可攻丝</strong>（只有 CNC 件才能攻丝，无需勾选或标注攻丝）</span>`;
+    }
+  }
   const skip = $('#machine-no-taps');
-  if (isBatch) {
+  if (tappable && isBatch) {
     if (m.marks.length || m.picked) m.skipPreview = false;
     if (skip) { skip.checked = Boolean(m.skipPreview); skip.disabled = Boolean(m.picked || m.marks.length); }
   }
@@ -1600,7 +1620,7 @@ function syncMachineBlockerUi() {
     } else if (isBatch) {
       host.hidden = false;
       host.className = 'pc-blocker-box is-ready';
-      host.innerHTML = `<div class="pc-blocker-head">${icon('check')}<strong>本件攻丝与材料已确认，可点击下方进入下一步。</strong></div>`;
+      host.innerHTML = `<div class="pc-blocker-head">${icon('check')}<strong>${tappable ? '本件攻丝与材料已确认，可点击下方进入下一步。' : '本件参数与材料已确认（非 CNC 无需攻丝），可进入下一步。'}</strong></div>`;
     } else {
       host.hidden = true;
       host.innerHTML = '';
@@ -1618,10 +1638,21 @@ function refreshBatchControls() {
   }
 }
 function attachHolePicker(m, factory, viewer, holes) {
+  m.holes = holes;
+  m.viewerFactory = factory;
   const host = $('#machine-candidates');
   if (!host) return;
+  if (!canTapMachine(m)) {
+    m.refreshHoles = null;
+    viewer.setCalloutEditor(null);
+    viewer.setCandidateFaces?.([]);
+    const catName = String(m.values.category || '').trim() || '当前类别';
+    host.innerHTML = `<p class="muted">当前类别（${esc(catName)}）不可攻丝，仅 CNC 加工件支持候选孔识别与攻丝标注。</p>`;
+    return;
+  }
   function applyMarks(marks) {
     if (Object.hasOwn(m.values, 'category') && !m.values.category) throw Error('请先选择零件类别。');
+    if (!canTapMachine(m)) throw Error(`只有 CNC 件才能攻丝，${m.values.category}不可攻丝。`);
     if (m.picked) throw Error('请先保存或取消当前手动选中的孔。');
     reconcileHoleMarks(m, viewer, marks);
     m.skipPreview = false;
@@ -1652,6 +1683,34 @@ function attachHolePicker(m, factory, viewer, holes) {
     if (m.editingCallout) throw Error('请先应用或关闭模型上的孔位编辑。');
     applyMarks(marks);
   });
+}
+function handleMachineCategoryChanged(m) {
+  if (!m) return;
+  if (!canTapMachine(m)) {
+    const hadMarks = m.marks.length > 0;
+    m.marks = [];
+    m.notes.clear();
+    m.conflicts = [];
+    m.picked = null;
+    m.editingCallout = false;
+    liveViewer?.setAnnotations([]);
+    liveViewer?.selectFace(null);
+    liveViewer?.setCalloutEditor(null);
+    liveViewer?.setCandidateFaces?.([]);
+    if (hadMarks) notify(`已切换为「${m.values.category}」（不可攻丝），已自动清除原有攻丝标注。`);
+  }
+  if ($('#marks-panel')) $('#marks-panel').innerHTML = marksPanel();
+  if (m.ready && liveViewer && m.viewerFactory) {
+    attachHolePicker(m, m.viewerFactory, liveViewer, m.holes || []);
+  } else if ($('#machine-candidates')) {
+    const catName = String(m.values.category || '').trim();
+    if (!canTapMachine(m) && catName) {
+      $('#machine-candidates').innerHTML = `<p class="muted">当前类别（${esc(catName)}）不可攻丝，仅 CNC 加工件支持候选孔识别与攻丝标注。</p>`;
+    } else if (!m.ready) {
+      $('#machine-candidates').innerHTML = `<p class="muted">${(m.step || m.fileId) ? '正在载入 STEP…' : '尚未载入 STEP'}</p>`;
+    }
+  }
+  updateMachineButton();
 }
 function machineForm(m, { cncMode = false } = {}) {
   const v = m.values;
@@ -1705,13 +1764,16 @@ async function machiningPage(item, signal) {
   const hasStep=Boolean(m.step || m.fileId), available=Boolean(hasStep || m.drawing || m.drawingFileId), editingBatch=route().name==='batch-part';
   const processes=['CNC', '碳纤维', '玻璃纤维', '铝方管', '3D打印', '板材', '其他'];
   const typeField=field('加工类别', `<select name="category" form="machine-form" required ${available?'':'disabled'}>${option('','选择类别',m.values.category)}${processes.map(p=>option(p,p,m.values.category)).join('')}</select>`,true);
-  const skip=`<div id="pc-no-taps-box" class="pc-no-taps-box"><label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available)?'checked':''} ${hasStep&&!m.marks.length?'':'disabled'}> <strong>此件无需攻丝</strong></label>${editingBatch && hasStep ? '<span class="pc-no-taps-hint">未标注螺纹孔时，须勾选此项确认无需攻丝方可进入下一步</span>' : ''}</div>`;
+  const skip=`<div id="pc-no-taps-box" class="pc-no-taps-box"><label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available)?'checked':''} ${hasStep&&!m.marks.length?'':'disabled'}> <strong>此件无需攻丝</strong></label>${editingBatch && hasStep ? '<span class="pc-no-taps-hint">未标注螺纹孔时，须勾选此项确认无需攻丝方可进入下一步</span>' : ''}</div><div id="pc-non-tap-note" class="pc-non-tap-note" hidden></div>`;
   const position = batchEditing() && workbenchUI.reviewPosition(m.key);
   const topChrome = editingBatch
-    ? title(`逐件标注 ${position.index} / ${position.total} · ${m.values.name}`, '', btnLink('#import','返回待提交清单','back'))
+    ? title(position.index > 0 ? `逐件标注 ${position.index} / ${position.total} · ${m.values.name}` : `编辑加工件 · ${m.values.name}`, '', btnLink('#import','返回待提交清单','back'))
     : workflowBanner({ meta, canSubmitAny: canSubmitAnyTeam(), ownTeams: ownTeams(), esc, icon }) + renderDisciplineHeader({ activeDiscipline: 'mechanical', activeMode: 'machining', allowedIds: allowedDisciplineIds(), esc, icon });
   const catPanel = `<section class="panel" id="pc-machine-category-panel"><div class="panel-head"><h2>${icon('part')}${editingBatch ? '选择类别' : '选择加工类别'}</h2></div><div class="panel-body">${typeField}</div></section>`;
-  const candPanel = `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">尚未载入 STEP</p></div></div></section>`;
+  const candInitMsg = !canTapMachine(m) && m.values.category
+    ? `当前类别（${esc(m.values.category)}）不可攻丝，仅 CNC 加工件支持候选孔识别与攻丝标注。`
+    : (hasStep ? '正在载入 STEP…' : '尚未载入 STEP');
+  const candPanel = `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">${candInitMsg}</p></div></div></section>`;
   view.innerHTML = topChrome +
     `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + catPanel + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + catPanel + viewerPanel('model','尚未选择 STEP')}</div><div class="stack">${candPanel}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
     (editingBatch ? '' : `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`);
@@ -1933,20 +1995,22 @@ async function uploadImagesToScope(scope, rawFiles, fromPaste = false) {
 async function saveMachine(form, advance, { silent = false } = {}) {
   const m = machine, f = inputs(form);
   const isCnc = Boolean(m.cncMode || route().name === 'cnc');
-  if (m.conflicts?.length) throw Error('请先确认同一孔位的不同标注。');
-  if (m.editingCallout) throw Error('请先应用或关闭模型上的孔位编辑。');
+  const category = isCnc ? 'CNC' : f.category;
+  const tappable = isCnc || supportsTapping(category);
+  if (tappable && m.conflicts?.length) throw Error('请先确认同一孔位的不同标注。');
+  if (tappable && m.editingCallout) throw Error('请先应用或关闭模型上的孔位编辑。');
   if ((m.images || []).some(img => img.uploading)) throw new Error('参考图片正在上传，请稍候。');
   const hasStep = Boolean(m.step || m.fileId), hasDrawing = Boolean(m.drawing || m.drawingFileId);
-  if (batchEditing() && hasStep && !m.marks.length && !m.skipPreview) throw Error('请标注螺纹孔，或确认此件无需攻丝。');
   if (!isCnc && !hasStep && !hasDrawing) throw new Error('请先导入 STEP 模型或 DWG 图纸。');
-  const category = isCnc ? 'CNC' : f.category;
   if (!category) throw new Error('请选择加工类别。');
-  if (hasStep && !m.ready && !m.skipPreview) throw new Error('请等待预览，或确认此件无需攻丝。');
-  if (m.picked) throw new Error('请先保存当前螺纹标注，或点“取消选中”。');
+  if (tappable && batchEditing() && hasStep && !m.marks.length && !m.skipPreview) throw Error('请标注螺纹孔，或确认此件无需攻丝。');
+  if (tappable && hasStep && !m.ready && !m.skipPreview) throw new Error('请等待预览，或确认此件无需攻丝。');
+  if (tappable && m.picked) throw new Error('请先保存当前螺纹标注，或点“取消选中”。');
   if (!f.name.trim()) throw new Error(isCnc ? '请填写 CNC 零件名称。' : '请填写加工件名称。');
   if (batchEditing() && !(f.material || '').trim()) throw new Error('请填写加工材料（如 铝合金 6061 / 碳纤维板 / POM）。');
   const surface = (f.surface || '').trim(), tolerance = (f.tolerance || '').trim();
-  const spec = [f.spec.trim(), surface ? `表面处理：${surface}` : '', tolerance ? `公差要求：${tolerance}` : '', ...m.marks.map(t => {
+  const activeMarks = tappable ? m.marks : [];
+  const spec = [f.spec.trim(), surface ? `表面处理：${surface}` : '', tolerance ? `公差要求：${tolerance}` : '', ...activeMarks.map(t => {
     const note = m.notes.get(faceKey(t));
     return note ? `孔备注[${faceLabel(t)}]：${note}` : '';
   })].filter(Boolean).join('\n');
@@ -1958,8 +2022,8 @@ async function saveMachine(form, advance, { silent = false } = {}) {
   const line = { kind: itemKind, discipline: 'mechanical', vendor: (f.vendor || '').trim(), category, name: f.name.trim(), quantity: Number(f.quantity), unit: m.unit, unitPriceCents: amount, spec, note: (f.note || '').trim(),
     material: (f.material || '').trim(), process: (f.process || m.values.process || '').trim(), fileId: m.fileId, drawingFileId: m.drawingFileId,
     images, imageFileIds: images.map(img => img.id),
-    threads: itemKind === 'machining' && m.fileId ? m.marks.filter(mark => mark.kind !== 'plain') : [],
-    plainHoles: itemKind === 'machining' && m.fileId ? m.marks.filter(mark => mark.kind === 'plain').map(({meshIndex, faceIndex, point}) => ({meshIndex, faceIndex, point})) : [],
+    threads: tappable && itemKind === 'machining' && m.fileId ? activeMarks.filter(mark => mark.kind !== 'plain') : [],
+    plainHoles: tappable && itemKind === 'machining' && m.fileId ? activeMarks.filter(mark => mark.kind === 'plain').map(({meshIndex, faceIndex, point}) => ({meshIndex, faceIndex, point})) : [],
     meta: { ...(surface ? { surface } : {}), ...(tolerance ? { tolerance } : {}) },
     _stepName: m.stepName, _drawingName: m.drawingName };
   if (route().name==='batch-part') {
@@ -3461,7 +3525,8 @@ view.addEventListener('change', async event => {
     if (el.id==='machine-no-taps') { machine.skipPreview=el.checked; if(el.checked)selectMark(null); updateMachineButton(); }
     if (el.form?.id === 'machine-form') {
       saveFormTyping(el);
-      updateMachineButton();
+      if (el.name === 'category') handleMachineCategoryChanged(machine);
+      else updateMachineButton();
     }
     if (el.id === 'pick-step' || el.id === 'pick-drawing') { takeFiles(el.files, el.id === 'pick-drawing'); el.value = ''; scheduleLiveFormStockMatch(true); }
     if (el.id === 'pick-gerber') { const chosen = el.files[0]; el.value = ''; await uploadGerber(chosen); }

@@ -1,5 +1,5 @@
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-import { categories, folderProcess, itemCategory, knownCategory } from './categories.js';
+import { categories, folderProcess, itemCategory, knownCategory, supportsTapping } from './categories.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 import {
   hydrateStepThumbnails, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
@@ -279,8 +279,9 @@ export function createWorkbench(kit) {
   }
   let draftUser = null;
   const isPart = item => Boolean(item.fileId) && (item.category ? item.category !== '标准件' : item.kind === 'machining');
+  const needsTapping = item => isPart(item) && supportsTapping(item);
   const reviewed = item => item._reviewFileId === item.fileId;
-  const pendingParts = () => stage.items.filter(item => isPart(item) && !reviewed(item));
+  const pendingParts = () => stage.items.filter(item => needsTapping(item) && !reviewed(item));
   const draftKey = () => 'gitpolar.batch-review.v1.' + draftUser;
   function restoreStage() {
     const id = kit.meta()?.user?.id;
@@ -312,7 +313,11 @@ export function createWorkbench(kit) {
     if (item && reviewed(item)) { delete item._reviewFileId; storeStage(); }
   }
   function reviewPosition(key) {
-    const parts = stage.items.filter(isPart), index = parts.findIndex(item => item._key === key);
+    const parts = stage.items.filter(needsTapping), index = parts.findIndex(item => item._key === key);
+    if (index < 0) {
+      const other = parts.find(item => !reviewed(item));
+      return {index:0, total:parts.length, next:other?._key};
+    }
     const other = [...parts.slice(index+1), ...parts.slice(0,index)].find(item => !reviewed(item));
     return {index:index+1, total:parts.length, next:other?._key};
   }
@@ -330,7 +335,7 @@ export function createWorkbench(kit) {
       unit: !String(item.unit || '').trim(),
       quantity: !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1,
       file: item.kind === 'machining' && !item.fileId && !item.drawingFileId,
-      tapping: isPart(item) && !reviewed(item),
+      tapping: needsTapping(item) && !reviewed(item),
       material: isPart(item) && !String(item.material || '').trim(),
     };
     const reasons = [];
@@ -353,6 +358,9 @@ export function createWorkbench(kit) {
   }
   function partLink(item) {
     if (!isPart(item)) return '';
+    if (!supportsTapping(item)) {
+      return '<span class="pc-review-pill is-exempt" title="只有 CNC 加工件可以攻丝">' + esc(itemCategory(item)) + '不可攻丝 · 无需标注</span>';
+    }
     const count = (item.threads?.length || 0) + (item.plainHoles?.length || 0);
     if (!reviewed(item)) {
       return '<a class="pc-review-pill is-pending" href="#batch-part/' + encodeURIComponent(item._key) + '">' + icon('alert') + '待确认攻丝 · 去标注</a>';
@@ -367,7 +375,7 @@ export function createWorkbench(kit) {
     if (unreviewed.length) {
       blockers.push({
         id: 'tapping',
-        label: '攻丝未确认：还有 ' + unreviewed.length + ' 件 STEP 零件待标孔或确认无需攻丝',
+        label: 'CNC 攻丝未确认：还有 ' + unreviewed.length + ' 件 CNC 零件待标孔或确认无需攻丝',
         action: 'stage-review',
       });
     }
@@ -425,7 +433,7 @@ export function createWorkbench(kit) {
   function updateReviewActions() {
     const form = document.querySelector('#pc-batch-form');
     if (!form) return;
-    const total = stage.items.filter(isPart).length, remaining = pendingParts().length;
+    const total = stage.items.filter(needsTapping).length, remaining = pendingParts().length;
     const start = form.querySelector('[data-pc="stage-review"]'), approve = form.querySelector('[value="submit"]');
     const save = form.querySelector('[value="save"]'), cartButton = form.querySelector('[data-pc="stage-to-cart"]');
     const status = form.querySelector('#pc-review-progress');
@@ -433,7 +441,7 @@ export function createWorkbench(kit) {
     const blockers = collectBatchBlockers(form);
     const hasMissingRows = blockers.some(b => ['tapping', 'material', 'basic'].includes(b.id));
     status.hidden = !total;
-    status.textContent = '攻丝位置已确认 ' + (total-remaining) + ' / ' + total + ' 件';
+    status.textContent = 'CNC 攻丝位置已确认 ' + (total-remaining) + ' / ' + total + ' 件';
     start.hidden = !remaining;
     start.disabled = importBusy;
     start.textContent = remaining === total ? '开始逐件标注' : '继续标注 · 剩余 ' + remaining + ' 件';
@@ -707,7 +715,7 @@ export function createWorkbench(kit) {
       const category=document.querySelector('#pc-bulk-category').value,quantity=Number(document.querySelector('#pc-bulk-quantity').value),material=(document.querySelector('#pc-bulk-material')?.value||'').trim();
       if(command==='stage-apply-quantity'&&(!Number.isInteger(quantity)||quantity<1))throw new Error('数量须为正整数。');
       if(command==='stage-apply-material'&&!material)throw new Error('请先输入或选择要批量应用的材料。');
-      for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else if(command==='stage-apply-material')item.material=material;else { item.category=category; item._declaredCategory=category; }}
+      for(const index of stage.selected){const item=stage.items[index];if(command==='stage-apply-quantity')item.quantity=quantity;else if(command==='stage-apply-material')item.material=material;else { item.category=category; item._declaredCategory=category; if (!supportsTapping(category)) { item.threads = []; item.plainHoles = []; } }}
       storeStage();stageTable();return;
     }
     if(command==='stage-preview'){dispose();inspectorAbort=new AbortController();return inlinePreview(stage.items[Number(target.dataset.index)],document.querySelector('#pc-stage-preview'));}
@@ -758,7 +766,7 @@ export function createWorkbench(kit) {
     const el=event.target;
     if(el.dataset.pcStageField){
       const item=stage.items[Number(el.dataset.index)],field=el.dataset.pcStageField;
-      if(field==='category')item._declaredCategory=el.value;
+      if(field==='category'){ item._declaredCategory=el.value; if (!supportsTapping(el.value)) { item.threads = []; item.plainHoles = []; } }
       item[field]=field==='quantity'?Number(el.value):field==='unitPriceCents'?Math.round(Number(el.value)*100):el.value;
       const tr = el.closest('tr');
       const diag = stageRowDiagnostics(item);

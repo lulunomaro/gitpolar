@@ -421,6 +421,26 @@ dialog .viewer-stage canvas { touch-action: none; }
   border-color: #82e09b;
 }
 .pc-review-pill.is-done:hover { background: #c2f5ce; text-decoration: none; }
+.pc-review-pill.is-exempt {
+  background: var(--muted-bg, #f6f8fa);
+  color: var(--muted);
+  border-color: var(--soft-line);
+  font-weight: 600;
+}
+.pc-non-tap-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  margin-bottom: 12px;
+  border-radius: 7px;
+  border: 1px solid #82e09b;
+  background: #f0fdf4;
+  color: #116329;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pc-non-tap-note .ico { width: 14px; height: 14px; flex: none; }
 
 /* 批量导入 / 逐件标注：未完成卡点高亮与一键定位 */
 .pc-blocker-box {
@@ -526,6 +546,16 @@ dialog .viewer-stage canvas { touch-action: none; }
   background: #12261e;
   color: #3fb950;
   border-color: #238636;
+}
+:root[data-theme='dark'] .pc-review-pill.is-exempt {
+  background: #212830;
+  color: var(--muted);
+  border-color: var(--line);
+}
+:root[data-theme='dark'] .pc-non-tap-note {
+  background: #12261e;
+  border-color: #238636;
+  color: #56d364;
 }
 :root[data-theme='dark'] .pc-blocker-box {
   background: #2b1316;

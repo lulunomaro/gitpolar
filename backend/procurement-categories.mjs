@@ -42,6 +42,14 @@ export function itemCategory(item) {
   return knownCategory(item.category) || (item.kind === 'standard' ? '标准件' : knownCategory(item.process) || '其他');
 }
 
+// 只有 CNC 加工件可以攻丝；碳纤维板等其他类别不可攻丝、无需攻丝标注。
+export function supportsTapping(itemOrCategory) {
+  const cat = typeof itemOrCategory === 'string'
+    ? (knownCategory(itemOrCategory) || itemOrCategory)
+    : itemCategory(itemOrCategory || {});
+  return cat === 'CNC';
+}
+
 export function folderProcess(path) {
   return path.replaceAll('\\','/').split('/').slice(0, -1).reverse().map(name=>name.replace(/^\d+[-_.、]+/,'')).find(name => knownCategory(name) || legacyProcesses.includes(name)) || '';
 }
