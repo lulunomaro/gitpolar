@@ -1409,6 +1409,7 @@ const TOOLS = [
         state: { type: 'string', description: '状态：draft/submitted/rejected/approved/ordered/received/stocked/machining' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'] },
         procurementChannel: { type: 'string', enum: ['agency', 'public_account', 'invoice_pending', 'invoice_uploaded'] },
+        cncChannel: { type: 'string', enum: ['quanzhou', 'inhouse'] },
         category: { type: 'string' },
         stage: { type: 'string' },
         q: { type: 'string' },
@@ -1423,7 +1424,7 @@ const TOOLS = [
       const teamId = args.teamId ? resolveTeamIdInput(args.teamId, false) : '';
       const params = new URLSearchParams();
       if (teamId) params.set('teamId', teamId);
-      for (const k of ['state', 'requestKind', 'procurementChannel', 'category', 'stage', 'q', 'offset', 'limit']) {
+      for (const k of ['state', 'requestKind', 'procurementChannel', 'cncChannel', 'category', 'stage', 'q', 'offset', 'limit']) {
         if (args[k] !== undefined && args[k] !== null && args[k] !== '') params.set(k, String(args[k]));
       }
       const limit = Math.max(1, Math.min(200, Math.trunc(Number(args.limit) || 50)));
@@ -1530,6 +1531,7 @@ const TOOLS = [
         teamId: { type: 'string', description: '所属车组 ID 或中文组名（如“机械组”“电控组”）' },
         requestKind: { type: 'string', enum: ['procurement', 'cnc'], description: '默认 procurement' },
         procurementChannel: { type: 'string', enum: ['agency', 'public_account'], description: '普通采购渠道：agency（走公司代理）或 public_account（走公账，审批后补发票）' },
+        cncChannel: { type: 'string', enum: ['quanzhou', 'inhouse'], description: 'CNC 加工方式：quanzhou（发铨洲加工，默认优先 6.8 活动）或 inhouse（找李然加工 / 队内自加工）' },
         notes: { type: 'string', description: '整单用途备注' },
         submit: { type: 'boolean', description: '是否创建后立即提交进入组长初审（默认 true）' },
         items: {
@@ -1596,7 +1598,7 @@ const TOOLS = [
       const reqId = cleanText(args.requestId || data.requestId, 64, '采购申请 ID', true);
       if (args.operation === 'edit') {
         return procurementService.transaction(() => {
-          const hasEditFields = ['title', 'notes', 'items', 'teamId', 'imageFileIds', 'procurementChannel'].some(key => Object.hasOwn(data, key));
+          const hasEditFields = ['title', 'notes', 'items', 'teamId', 'imageFileIds', 'procurementChannel', 'cncChannel'].some(key => Object.hasOwn(data, key));
           const wantSubmit = data.submit === true || data.submitImmediately === true;
           let res = null;
           if (hasEditFields || !wantSubmit) {
@@ -1607,6 +1609,7 @@ const TOOLS = [
               action: 'submit',
               ...(data.teamId ? { teamId: data.teamId } : {}),
               ...(data.procurementChannel ? { procurementChannel: data.procurementChannel } : {}),
+              ...(data.cncChannel ? { cncChannel: data.cncChannel } : {}),
             });
           }
           return res;

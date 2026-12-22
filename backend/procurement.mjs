@@ -58,6 +58,8 @@ const roles = ['member', 'lead', 'buyer', 'storekeeper'];
 const states = ['draft', 'submitted', 'rejected', 'approved', 'ordered', 'received', 'stocked'];
 const procurementChannels = ['agency', 'public_account'];
 const procurementChannelLabels = { agency: '走公司代理', public_account: '走公账' };
+const cncChannels = ['quanzhou', 'inhouse'];
+const cncChannelLabels = { quanzhou: '发铨洲加工（优先6.8活动）', inhouse: '找李然加工（队内自加工）' };
 const invoiceStates = new Set(['approved', 'ordered', 'received', 'stocked']);
 const fileDirectory = join(procurementRoot, 'files');
 const thumbDirectory = join(procurementRoot, 'thumbs');
@@ -223,11 +225,13 @@ ensureColumn('pc_requests', 'trash_reason', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('pc_requests', 'superseded_by_id', 'TEXT REFERENCES pc_requests(id) ON DELETE SET NULL');
 ensureColumn('pc_requests', 'request_kind', "TEXT NOT NULL DEFAULT 'procurement'");
 ensureColumn('pc_requests', 'procurement_channel', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('pc_requests', 'cnc_channel', "TEXT NOT NULL DEFAULT ''");
 db.exec(`
   CREATE INDEX IF NOT EXISTS pc_items_archive ON pc_items(archive_file_id) WHERE archive_file_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pc_requests_trashed ON pc_requests(trashed_at) WHERE trashed_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pc_requests_kind_state ON pc_requests(request_kind, state);
   CREATE INDEX IF NOT EXISTS pc_requests_channel_state ON pc_requests(procurement_channel, state);
+  CREATE INDEX IF NOT EXISTS pc_requests_cnc_channel_state ON pc_requests(cnc_channel, state);
 `);
 function ensureProcurementTriggers() {
   const expected = [
@@ -764,16 +768,17 @@ export function procurementNavigation(user, roles = myRoles(user), chief = isChi
 }
 
 function listRevocableRequests(user) {
-  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.team_id AS teamId,t.name AS teamName,
+  const rows = db.prepare(`SELECT r.id,r.title,r.state,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.cnc_channel AS cncChannel,r.team_id AS teamId,t.name AS teamName,
     r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
     r.order_reference AS orderReference,r.tracking_number AS trackingNumber,r.created_at AS createdAt,r.updated_at AS updatedAt,
     (SELECT COUNT(*) FROM pc_items i WHERE i.request_id=r.id) AS itemCount
     ${summaryFrom}
     WHERE r.trashed_at IS NULL AND r.applicant_id=$uid AND r.state IN ('draft','rejected','submitted','approved')
     ORDER BY r.updated_at DESC,r.rowid DESC LIMIT 30`).all({$uid: user.id});
-  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,requestKind,procurementChannel,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
+  return rows.filter(row => checkTrashable(user, row).ok).map(({id,title,state,requestKind,procurementChannel,cncChannel,teamId,teamName,itemCount,createdAt,updatedAt}) => ({
     id, title, state, requestKind: requestKind || 'procurement',
     procurementChannel: (requestKind || 'procurement') === 'cnc' ? '' : (procurementChannel || ''),
+    cncChannel: (requestKind || 'procurement') === 'cnc' ? (cncChannel || '') : '',
     teamId, teamName, itemCount, createdAt, updatedAt
   }));
 }
@@ -952,7 +957,7 @@ const scope = user => ({$uid:user.id, $pm:Number(isProjectManagerDuty(user)),
   $chief:Number(isChief(user)), $cnc:Number(isCncManager(user)), $cainiao:Number(isCainiaoManager(user))});
 const rejectActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return')";
 const rejectNoteActionSql = "('reject','chiefReject','orderReject','cncReject','cncProcessingReject','item_return','reject_note')";
-const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.team_id AS teamId,t.name AS teamName,r.state,
+const summaryFields = (lineFilter = '', catFilter = lineFilter) => `r.id,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.cnc_channel AS cncChannel,r.team_id AS teamId,t.name AS teamName,r.state,
   r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,
   r.created_at AS createdAt,r.updated_at AS updatedAt,
   r.trashed_at AS trashedAt,r.trashed_by AS trashedBy,r.trashed_by_name AS trashedByName,
@@ -1048,6 +1053,20 @@ function normalizeProcurementChannel(raw, { requestKind = 'procurement', fallbac
   }
   if (!procurementChannels.includes(value)) {
     fail(400, '未知的采购分支，请选择「走公司代理」或「走公账」。');
+  }
+  return value;
+}
+
+function normalizeCncChannel(raw, { requestKind = 'procurement', fallback = '', allowEmpty = true } = {}) {
+  if (requestKind !== 'cnc') return '';
+  if (raw === undefined || raw === null) return fallback;
+  const value = text(raw, 'CNC 加工方式', 32);
+  if (!value) {
+    if (allowEmpty) return '';
+    fail(400, '请选择 CNC 加工方式（发铨洲加工或找李然加工）。');
+  }
+  if (!cncChannels.includes(value)) {
+    fail(400, '未知的 CNC 加工方式，请选择「发铨洲加工」或「找李然加工」。');
   }
   return value;
 }
@@ -1322,6 +1341,7 @@ function enrichRequests(rows, withPreview = false, category = '', user = null) {
     row.cncManagerName = cncManagerName;
     row.requestKind = row.requestKind || 'procurement';
     row.procurementChannel = row.requestKind === 'cnc' ? '' : (row.procurementChannel || '');
+    row.cncChannel = row.requestKind === 'cnc' ? (row.cncChannel || '') : '';
     row.invoiceCount = Number(row.invoiceCount || 0);
     row.invoiceTotalCents = Number(row.invoiceTotalCents || 0);
     row.invoiceRequired = row.requestKind !== 'cnc' && row.procurementChannel === 'public_account';
@@ -1392,7 +1412,7 @@ function reportRequests(user, params) {
 
 function reportItems(user, params) {
   const {where,bindings} = reportFilter(user,params);
-  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.created_at AS createdAt,r.state,t.name AS teamName,
+  return db.prepare(`SELECT r.id AS requestId,r.title,r.notes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.cnc_channel AS cncChannel,r.created_at AS createdAt,r.state,t.name AS teamName,
     (SELECT COUNT(*) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceCount,
     (SELECT COALESCE(SUM(inv.amount_cents),0) FROM pc_request_invoices inv WHERE inv.request_id=r.id) AS invoiceTotalCents,
     COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,i.id AS itemId,i.name,i.spec,i.note,i.quantity,i.unit,
@@ -1437,6 +1457,12 @@ function requestFilter(user, params) {
     } else {
       fail(400, '未知采购分支筛选条件。');
     }
+  }
+  const cncChannel = params.get('cncChannel');
+  if (cncChannel) {
+    if (!cncChannels.includes(cncChannel)) fail(400, '未知 CNC 加工方式筛选条件。');
+    conditions.push("r.request_kind='cnc' AND r.cnc_channel=$cncChannel");
+    bindings.$cncChannel = cncChannel;
   }
   const state = params.get('state');
   if (state) {
@@ -1516,7 +1542,7 @@ function workbench(user, params) {
   const chiefName = chiefNamesText();
   const cncManagerName = cncManagerNamesText();
   const leadsByTeam = new Map();
-  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
+  const rawItems = db.prepare('SELECT i.id,i.request_id AS requestId,i.ordinal,i.kind,i.discipline,i.vendor,i.name,i.spec,i.note,i.quantity,i.unit,i.unit_price_cents AS unitPriceCents,i.url,i.material,i.process,i.meta,json_array_length(i.threads) AS threadsCount,json_array_length(i.plain_holes) AS plainHolesCount,i.file_id AS fileId,i.drawing_file_id AS drawingFileId,i.archive_file_id AS archiveFileId,mf.dimensions AS fileDimensions,COALESCE(mf.has_thumb,0) AS hasThumb,sr.id AS receiptId,sr.created_at AS receivedAt,sr.actor_name AS receivedBy,sr.location AS stockLocation,(EXISTS(SELECT 1 FROM warehouse_photo_files wpf WHERE wpf.receipt_id=sr.id) OR EXISTS(SELECT 1 FROM warehouse_photos wp WHERE wp.receipt_id=sr.id)) AS hasReceiptPhoto,' + quoteFields + ',' + itemReturnFields + ',' + category + ' AS category,r.title AS requestTitle,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.cnc_channel AS cncChannel,r.state,r.team_id AS teamId,r.applicant_id AS applicantId,COALESCE(NULLIF(u.display_name,\'\'),u.username) AS applicantName,t.name AS teamName,r.created_at AS createdAt ' + from + ' WHERE ' + itemWhere + ' ORDER BY r.created_at DESC,r.rowid DESC,i.ordinal LIMIT $limit OFFSET $offset').all({...bindings,$limit:limit,$offset:offset});
   const itemImagesMap = loadItemImagesMap(rawItems.map(it => it.id));
   const items = rawItems.map(item => {
     const parent = reqMap.get(item.requestId);
@@ -1528,10 +1554,12 @@ function workbench(user, params) {
     const imgs = itemImagesMap.get(item.id) || [];
     const reqKind = item.requestKind || 'procurement';
     const procChannel = reqKind === 'cnc' ? '' : (item.procurementChannel || '');
+    const cncChan = reqKind === 'cnc' ? (item.cncChannel || '') : '';
     return {
       ...item,
       requestKind: reqKind,
       procurementChannel: procChannel,
+      cncChannel: cncChan,
       invoiceCount: parent?.invoiceCount ?? 0,
       invoiceTotalCents: parent?.invoiceTotalCents ?? 0,
       invoiceRequired: reqKind !== 'cnc' && procChannel === 'public_account',
@@ -1575,6 +1603,7 @@ function detail(user, id, { allowTrashed = false } = {}) {
   const reviewers = reviewLeads(request.teamId);
   request.requestKind = request.requestKind || 'procurement';
   request.procurementChannel = request.requestKind === 'cnc' ? '' : (request.procurementChannel || '');
+  request.cncChannel = request.requestKind === 'cnc' ? (request.cncChannel || '') : '';
   request.invoiceRequired = request.requestKind !== 'cnc' && request.procurementChannel === 'public_account';
   request.leads = reviewers.map(row => row.name);
   request.reviewerIds = reviewers.map(row => row.id);
@@ -1666,7 +1695,7 @@ function detail(user, id, { allowTrashed = false } = {}) {
 function emitProcurementEventNotifications(requestId, action, actor, note, at, notifyOptions = {}) {
   if (notifyOptions.skipNotify) return;
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName, r.applicant_id AS applicantId,
+    SELECT r.id, r.title, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.cnc_channel AS cncChannel, r.team_id AS teamId, t.name AS teamName, r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name,''), u.username) AS applicantName
     FROM pc_requests r
     JOIN pc_teams t ON t.id = r.team_id
@@ -1678,16 +1707,21 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
   const isCnc = reqRow.requestKind === 'cnc';
   const kindLabel = isCnc ? 'CNC 加工单' : '采购单';
   const channel = isCnc ? '' : (reqRow.procurementChannel || '');
-  const channelShort = channel === 'public_account' ? '走公账' : channel === 'agency' ? '走公司代理' : '';
+  const cncChannel = isCnc ? (reqRow.cncChannel || '') : '';
+  const channelShort = isCnc
+    ? (cncChannel === 'quanzhou' ? '发铨洲6.8优先' : cncChannel === 'inhouse' ? '找李然加工' : '')
+    : (channel === 'public_account' ? '走公账' : channel === 'agency' ? '走公司代理' : '');
   const channelTag = channelShort ? ` · ${channelShort}` : '';
-  const channelDesc = channel === 'public_account'
-    ? ' · 走公账（后续需提供发票）'
-    : channel === 'agency'
-      ? ' · 走公司代理'
-      : '';
+  const channelDesc = isCnc
+    ? (cncChannel === 'quanzhou' ? ' · 发铨洲加工（优先6.8活动）' : cncChannel === 'inhouse' ? ' · 找李然加工（队内自加工）' : '')
+    : (channel === 'public_account'
+      ? ' · 走公账（后续需提供发票）'
+      : channel === 'agency'
+        ? ' · 走公司代理'
+        : '');
   const actorName = getUserDisplayName(actor);
   const reqLink = `/procurement/#request/${encodeURIComponent(requestId)}`;
-  const meta = { requestId, action, requestKind: reqRow.requestKind || 'procurement', procurementChannel: channel, teamId: reqRow.teamId, teamName: reqRow.teamName };
+  const meta = { requestId, action, requestKind: reqRow.requestKind || 'procurement', procurementChannel: channel, cncChannel, teamId: reqRow.teamId, teamName: reqRow.teamName };
 
   if (action === 'submit') {
     const leads = new Set(db.prepare('SELECT user_id FROM pc_effective_team_leads WHERE team_id=?').all(reqRow.teamId).map(r => r.user_id));
@@ -1700,10 +1734,10 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
       const isH = handlers.has(uid);
       const title = isCnc
         ? (isL && isH
-          ? `【待组长/CNC审批】${reqRow.title}`
+          ? `【待组长/CNC审批${channelTag}】${reqRow.title}`
           : isL
-            ? `【待组长初审 · CNC】${reqRow.title}`
-            : `【新 CNC 加工单提交】${reqRow.title}`)
+            ? `【待组长初审 · CNC${channelTag}】${reqRow.title}`
+            : `【新 CNC 加工单提交${channelTag}】${reqRow.title}`)
         : (isL && isH
           ? `【待组长/采购审批${channelTag}】${reqRow.title}`
           : isL
@@ -1712,7 +1746,7 @@ function emitProcurementEventNotifications(requestId, action, actor, note, at, n
       const desc = isL
         ? `${reqRow.teamName}${channelDesc} · 申请人：${reqRow.applicantName}，请前往完成初审${note ? ' · ' + note : ''}`
         : isCnc
-          ? `${reqRow.teamName} · 申请人：${reqRow.applicantName}（待组长批后流转至 CNC 负责人审批加工）${note ? ' · ' + note : ''}`
+          ? `${reqRow.teamName}${channelDesc} · 申请人：${reqRow.applicantName}（待组长批后流转至 CNC 负责人审批加工）${note ? ' · ' + note : ''}`
           : `${reqRow.teamName}${channelDesc} · 申请人：${reqRow.applicantName}（待组长初审后流转至采购审批）${note ? ' · ' + note : ''}`;
       createNotification({
         recipients: [uid],
@@ -1931,6 +1965,34 @@ function threadAnnotations(values = []) {
   });
 }
 
+function cleanQuanzhouDfmMeta(value) {
+  object(value, '铨洲 6.8 DFM 检测结果');
+  const status = text(value.status, 'DFM 状态', 16, true);
+  if (!['pass', 'warn', 'fail'].includes(status)) fail(400, 'DFM 状态无效。');
+  const failCount = integer(Number(value.failCount ?? 0), 'DFM 不符合项数', 0, 50);
+  const warnCount = integer(Number(value.warnCount ?? 0), 'DFM 提醒项数', 0, 50);
+  const passCount = integer(Number(value.passCount ?? 0), 'DFM 通过项数', 0, 50);
+  const summary = text(value.summary ?? '', 'DFM 摘要', 240);
+  const dims = text(value.dims ?? '', 'DFM 尺寸', 80);
+  const checkedAt = text(value.checkedAt ?? '', 'DFM 检测时间', 40);
+  const rawIssues = Array.isArray(value.issues) ? value.issues : [];
+  if (rawIssues.length > 16) fail(400, 'DFM 异常条目过多。');
+  const issues = rawIssues.map(entry => {
+    object(entry, 'DFM 异常项');
+    const st = text(entry.status, 'DFM 项状态', 16, true);
+    if (!['fail', 'warn'].includes(st)) fail(400, 'DFM 项状态无效。');
+    return {
+      id: text(entry.id ?? '', 'DFM 规则编号', 40),
+      name: text(entry.name ?? '', 'DFM 规则名称', 60, true),
+      status: st,
+      actual: text(entry.actual ?? '', 'DFM 实测值', 80),
+      limit: text(entry.limit ?? '', 'DFM 规则限值', 80),
+      detail: text(entry.detail ?? '', 'DFM 说明', 240),
+    };
+  });
+  return { status, failCount, warnCount, passCount, summary, dims, checkedAt, issues };
+}
+
 function cleanMeta(value) {
   if (value == null || value === '') return {};
   object(value, '专业参数');
@@ -1940,8 +2002,13 @@ function cleanMeta(value) {
   for (const [k, v] of entries) {
     if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(k)) fail(400, '专业参数键名无效。');
     if (v == null || v === '') continue;
-    if (typeof v === 'boolean') out[k] = v;
-    else out[k] = text(String(v), '专业参数', 300);
+    if (k === 'quanzhouDfm') {
+      out[k] = cleanQuanzhouDfmMeta(v);
+    } else if (typeof v === 'boolean') {
+      out[k] = v;
+    } else {
+      out[k] = text(String(v), '专业参数', 300);
+    }
   }
   return out;
 }
@@ -2132,16 +2199,29 @@ function createRequest(user, input) {
     fallback: channelFallback,
     allowEmpty: true,
   });
+  const cncChannelFallback = requestKind === 'cnc'
+    ? (targetOld ? (targetOld.cncChannel || 'quanzhou') : 'quanzhou')
+    : '';
+  const cncChannel = normalizeCncChannel(input.cncChannel, {
+    requestKind,
+    fallback: cncChannelFallback,
+    allowEmpty: true,
+  });
   const id = randomUUID(), at = now();
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,created_at,updated_at)
-    VALUES(?,?,?,?,?,'draft',?,?,?,?)`).run(id, title, teamId, user.id, notes, requestKind, procurementChannel, at, at);
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,cnc_channel,created_at,updated_at)
+    VALUES(?,?,?,?,?,'draft',?,?,?,?,?)`).run(id, title, teamId, user.id, notes, requestKind, procurementChannel, cncChannel, at, at);
   replaceItems(id, input.items, user, user.id, extraRetained, excludeDraftId);
   if (input.imageFileIds !== undefined) {
     replaceRequestImages(id, input.imageFileIds, user, user.id, extraRetained || new Set(), excludeDraftId);
   }
   logEvent(id, 'create', user, targetOld ? '修改重提并顶掉原申请单' : '', false, at);
   if (input.submitImmediately === true) {
-    act(user, id, { action: 'submit', teamId, ...(procurementChannel ? { procurementChannel } : {}) }, { supersededTitle: targetOld?.title || '' });
+    act(user, id, {
+      action: 'submit',
+      teamId,
+      ...(procurementChannel ? { procurementChannel } : {}),
+      ...(cncChannel ? { cncChannel } : {}),
+    }, { supersededTitle: targetOld?.title || '' });
   }
   if (targetOld) {
     moveRequestToTrashTx(user, targetOld, {
@@ -2159,12 +2239,15 @@ function editRequest(user, id, input) {
   if (request.applicantId !== user.id && (user.role !== 'admin' || user.personalOnly) && !leadsTeam(user.id,request.teamId))
     fail(403, '只有申请人、本组组长和网站管理员可以编辑申请。');
   if (!['draft', 'rejected'].includes(request.state)) fail(409, '只有草稿或退回的申请可以编辑。');
-  if (!['title', 'notes', 'items', 'teamId', 'imageFileIds', 'procurementChannel'].some(key => Object.hasOwn(input, key))) fail(400, '请提供要修改的标题、分支、说明、附图或明细。');
+  if (!['title', 'notes', 'items', 'teamId', 'imageFileIds', 'procurementChannel', 'cncChannel'].some(key => Object.hasOwn(input, key))) fail(400, '请提供要修改的标题、分支、加工方式、说明、附图或明细。');
   const title = input.title === undefined ? request.title : text(input.title, '标题', 200, true);
   const notes = input.notes === undefined ? request.notes : text(input.notes, '申请说明', 4000);
   const procurementChannel = Object.hasOwn(input, 'procurementChannel')
     ? normalizeProcurementChannel(input.procurementChannel, { requestKind: request.requestKind || 'procurement', allowEmpty: true })
     : ((request.requestKind || 'procurement') === 'cnc' ? '' : (request.procurementChannel || ''));
+  const cncChannel = Object.hasOwn(input, 'cncChannel')
+    ? normalizeCncChannel(input.cncChannel, { requestKind: request.requestKind || 'procurement', allowEmpty: true })
+    : ((request.requestKind || 'procurement') === 'cnc' ? (request.cncChannel || '') : '');
   let teamId = request.teamId;
   if (input.teamId !== undefined && input.teamId !== teamId) {
     if (request.applicantId !== user.id && !user.superAdmin && !(user.role === 'admin' && !user.personalOnly)) {
@@ -2177,7 +2260,7 @@ function editRequest(user, id, input) {
   if (input.items !== undefined) replaceItems(id, input.items, user, request.applicantId, retainedBefore);
   if (input.imageFileIds !== undefined) replaceRequestImages(id, input.imageFileIds, user, request.applicantId, retainedBefore);
   const at = now();
-  db.prepare('UPDATE pc_requests SET title=?,notes=?,team_id=?,procurement_channel=?,updated_at=? WHERE id=?').run(title, notes, teamId, procurementChannel, at, id);
+  db.prepare('UPDATE pc_requests SET title=?,notes=?,team_id=?,procurement_channel=?,cnc_channel=?,updated_at=? WHERE id=?').run(title, notes, teamId, procurementChannel, cncChannel, at, id);
   logEvent(id, 'edit', user, '', request.applicantId !== user.id, at);
   return {request: detail(user, id)};
 }
@@ -2488,8 +2571,9 @@ function returnItem(user, id, input) {
   const revisionId = randomUUID(), revisionItemId = randomUUID(), at = now();
   const title = ('修订 · ' + item.name).slice(0, 200);
   const parentChannel = isCnc ? '' : (parent.procurementChannel || '');
-  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,created_at,updated_at)
-    VALUES(?,?,?,?,?,'rejected',?,?,?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, parent.notes || '', parent.requestKind || 'procurement', parentChannel, at, at);
+  const parentCncChannel = isCnc ? (parent.cncChannel || '') : '';
+  db.prepare(`INSERT INTO pc_requests(id,title,team_id,applicant_id,notes,state,request_kind,procurement_channel,cnc_channel,created_at,updated_at)
+    VALUES(?,?,?,?,?,'rejected',?,?,?,?,?)`).run(revisionId, title, parent.teamId, parent.applicantId, parent.notes || '', parent.requestKind || 'procurement', parentChannel, parentCncChannel, at, at);
   db.prepare(`INSERT INTO pc_items(id,request_id,ordinal,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note)
     SELECT ?,?,0,kind,name,spec,quantity,unit,unit_price_cents,url,material,process,file_id,drawing_file_id,threads,category,plain_holes,discipline,vendor,archive_file_id,meta,note FROM pc_items WHERE id=?`).run(revisionItemId, revisionId, item.id);
   db.prepare('INSERT INTO pc_item_images(item_id,file_id,ordinal) SELECT ?,file_id,ordinal FROM pc_item_images WHERE item_id=? ORDER BY ordinal').run(revisionItemId, item.id);
@@ -2734,6 +2818,12 @@ function act(user, id, input, options = {}) {
       if (nextChannel !== request.procurementChannel) {
         db.prepare('UPDATE pc_requests SET procurement_channel=? WHERE id=?').run(nextChannel, id);
         request.procurementChannel = nextChannel;
+      }
+    } else if (Object.hasOwn(input, 'cncChannel')) {
+      const nextCncChannel = normalizeCncChannel(input.cncChannel, { requestKind: 'cnc', allowEmpty: false });
+      if (nextCncChannel !== request.cncChannel) {
+        db.prepare('UPDATE pc_requests SET cnc_channel=? WHERE id=?').run(nextCncChannel, id);
+        request.cncChannel = nextCncChannel;
       }
     }
   }
@@ -3447,7 +3537,7 @@ async function exportItems(req, res, user) {
   const ids = [...new Set(input.itemIds.map(id => text(id,'明细 ID',64,true)))];
   const bindings = scope(user);
   ids.forEach((id,index) => { bindings['$item' + index] = id; });
-  const rows = db.prepare(`SELECT i.*,(${activeLine}) AS isActive,r.title,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.state AS requestState,r.created_at,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
+  const rows = db.prepare(`SELECT i.*,(${activeLine}) AS isActive,r.title,r.notes AS requestNotes,r.request_kind AS requestKind,r.procurement_channel AS procurementChannel,r.cnc_channel AS cncChannel,r.state AS requestState,r.created_at,COALESCE(NULLIF(u.display_name,''),u.username) AS applicantName,sr.actor_name AS receivedBy,sr.created_at AS receivedAt,sr.location AS stockLocation ` + summaryFrom + ' JOIN pc_items i ON i.request_id=r.id LEFT JOIN pc_stock_receipts sr ON sr.item_id=i.id WHERE ' + visible + ' AND i.id IN (' + ids.map((_,i) => '$item' + i).join(',') + ') ORDER BY r.created_at DESC,r.rowid,i.ordinal').all(bindings);
   if (rows.length !== ids.length) fail(404,'部分明细不存在或无权导出，请刷新列表。');
   const uniqueReqIds = [...new Set(rows.map(r => r.request_id))];
   const itemImagesMap = loadItemImagesMap(rows.map(r => r.id));
@@ -3455,7 +3545,7 @@ async function exportItems(req, res, user) {
   const reqInvoicesMap = loadRequestInvoicesMap(uniqueReqIds);
   const inboundAt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'}) : '';
   const channelText = row => row.requestKind === 'cnc'
-    ? 'CNC 加工'
+    ? (row.cncChannel === 'inhouse' ? 'CNC · 找李然加工（队内）' : row.cncChannel === 'quanzhou' ? 'CNC · 发铨洲（优先6.8活动）' : 'CNC 加工')
     : row.procurementChannel === 'public_account'
       ? '走公账'
       : row.procurementChannel === 'agency'

@@ -1,6 +1,7 @@
 import { itemCategory } from './categories.js';
 import { formatItemMetaSummary } from './disciplines.js';
 import { inspectScrewGrade } from './screw-grade.js';
+import { renderQuanzhouDfmBadge } from './quanzhou-dfm.js';
 
 export const ORDER_FLOW_STAGES = [
   ['ordered', '已下单'],
@@ -17,10 +18,108 @@ export const PROCUREMENT_CHANNEL_OPTIONS = [
   { id: 'public_account', label: '走公账', shortDesc: '走公账结算，审批后需在申请单中上传发票凭证' },
 ];
 
+export const CNC_CHANNEL_OPTIONS = [
+  {
+    id: 'quanzhou',
+    label: '发铨洲加工（优先 6.8 元活动）',
+    tag: '推荐 · 尽量发 6.8',
+    shortDesc: '无特殊情况尽量发铨洲 6.8 活动；上传 STEP 后系统自动检测 DFM，不达标自动标红',
+  },
+  {
+    id: 'inhouse',
+    label: '找李然加工（队内自加工）',
+    tag: '队内机床',
+    shortDesc: '使用队内机床（xhrose wm100）由 CNC 负责人李然排机加工',
+  },
+];
+
 export function procurementChannelLabel(channel) {
   if (channel === 'agency') return '走公司代理';
   if (channel === 'public_account') return '走公账';
   return '';
+}
+
+export function cncChannelLabel(channel) {
+  if (channel === 'quanzhou') return '发铨洲加工（优先 6.8 活动）';
+  if (channel === 'inhouse') return '找李然加工（队内自加工）';
+  return '';
+}
+
+export function cncChannelShortLabel(channel) {
+  if (channel === 'quanzhou') return '发铨洲 · 6.8优先';
+  if (channel === 'inhouse') return '找李然加工';
+  return '';
+}
+
+export function renderCncChannelBadges(row, { esc, includeCncTag = true, includeDfmSummary = true } = {}) {
+  if (!row || row.requestKind !== 'cnc') return '';
+  const parts = [];
+  if (includeCncTag) parts.push('<span class="badge purple">CNC</span>');
+  if (row.cncChannel === 'quanzhou') {
+    parts.push('<span class="badge blue pc-cnc-channel-badge is-quanzhou" title="无特殊情况尽量发铨洲 6.8 活动">发铨洲 · 6.8优先</span>');
+  } else if (row.cncChannel === 'inhouse') {
+    parts.push('<span class="badge teal pc-cnc-channel-badge is-inhouse" title="使用队内机床（xhrose wm100）由李然加工">找李然加工</span>');
+  }
+  if (includeDfmSummary && Array.isArray(row.items)) {
+    const failCount = row.items.filter(it => !it.returnReason && it.quoteState !== 'returned' && it.meta?.quanzhouDfm?.status === 'fail').length;
+    if (failCount > 0) {
+      parts.push(`<span class="badge red pc-dfm-badge is-fail" title="有 ${failCount} 个零件未通过铨洲 6.8 DFM 检测">✗ ${failCount}件不符合6.8</span>`);
+    }
+  }
+  return parts.join('');
+}
+
+export function renderCncChannelPicker({ value = 'quanzhou', name = 'cncChannel', esc } = {}) {
+  const current = value === 'inhouse' ? 'inhouse' : value === 'quanzhou' ? 'quanzhou' : '';
+  return `<fieldset class="field full pc-channel-fieldset pc-cnc-channel-fieldset">
+    <legend>CNC 加工方式 <span class="pc-req-star">*</span></legend>
+    <div class="pc-channel-picker" role="radiogroup" aria-label="选择 CNC 加工方式">
+      ${CNC_CHANNEL_OPTIONS.map(opt => {
+        const checked = current === opt.id;
+        return `<label class="pc-channel-option is-${esc(opt.id)}${checked ? ' is-selected' : ''}">
+          <input type="radio" name="${esc(name)}" value="${esc(opt.id)}"${checked ? ' checked' : ''}>
+          <span class="pc-channel-option-body">
+            <span class="pc-channel-option-title"><strong>${esc(opt.label)}</strong><span class="badge ${opt.id === 'quanzhou' ? 'blue' : 'purple'}">${esc(opt.tag)}</span></span>
+            <small>${esc(opt.shortDesc)}</small>
+          </span>
+        </label>`;
+      }).join('')}
+    </div>
+    <small class="pc-cnc-channel-tip">提示：<strong>无特殊情况尽量发铨洲 6.8 活动</strong>；仅当结构/尺寸超 6.8 限制或急需队内自加工时选择「找李然加工」。</small>
+  </fieldset>`;
+}
+
+export function renderCncChannelApprovalCallout(row, { esc } = {}) {
+  if (!row || row.requestKind !== 'cnc') return '';
+  const ch = row.cncChannel || '';
+  const activeItems = Array.isArray(row.items)
+    ? row.items.filter(it => !it.returnReason && it.quoteState !== 'returned')
+    : [];
+  const failedItems = activeItems.filter(it => it.meta?.quanzhouDfm?.status === 'fail');
+  const dfmAlert = failedItems.length
+    ? `<div class="pc-dfm-callout-alert"><strong>⚠ 铨洲 6.8 DFM 标红预警：</strong>${failedItems.map(it => `${esc(it.name)}（${Number(it.meta?.quanzhouDfm?.failCount || 1)} 项不达标）`).join('、')}</div>`
+    : '';
+  if (ch === 'quanzhou') {
+    return `<div class="pc-channel-callout is-cnc-quanzhou" role="note">
+      <div class="pc-channel-callout-head">
+        <strong>CNC 加工方式：发铨洲加工（优先 6.8 元活动）</strong>
+        <span class="badge blue">发铨洲 · 6.8优先</span>
+      </div>
+      <div class="subline">无特殊情况尽量发铨洲 6.8 活动；请核对各零件 STEP 的 6.8 DFM 自动检测结果（不符合项已标红）。</div>
+      ${dfmAlert}
+    </div>`;
+  }
+  if (ch === 'inhouse') {
+    return `<div class="pc-channel-callout is-cnc-inhouse" role="note">
+      <div class="pc-channel-callout-head">
+        <strong>CNC 加工方式：找李然加工（队内自加工）</strong>
+        <span class="badge purple">队内机床 · xhrose wm100</span>
+      </div>
+      <div class="subline">由队内 CNC 负责人李然使用队内机床排机加工。</div>
+      ${dfmAlert}
+    </div>`;
+  }
+  return dfmAlert ? `<div class="pc-channel-callout is-cnc-quanzhou" role="note">${dfmAlert}</div>` : '';
 }
 
 export function renderChannelBadges(row, { esc, includeInvoiceStatus = true } = {}) {
@@ -327,6 +426,10 @@ export function renderSpecSpotlight(item, { esc, icon, parentReq = null, compact
     ? summarizeThreads(item.threads)
     : threadsCount > 0 ? `${threadsCount} 处攻丝` : '';
   if (threadSummary) chips.push(`<span class="badge green">螺纹 ${esc(threadSummary)}</span>`);
+  if (m.quanzhouDfm) {
+    const dfmBadge = renderQuanzhouDfmBadge(m.quanzhouDfm, { esc, compact: false });
+    if (dfmBadge) chips.push(dfmBadge);
+  }
 
   if (!mainText && !chips.length && !notesSpec) return '';
 
@@ -378,6 +481,10 @@ export function renderItemSummaryBlock(item, { esc, badge, titleHtml, parentReq 
   }
   if (item.process && item.process !== cat) tags.push(`<span class="pc-inline-kv">${esc(item.process)}</span>`);
   if (threadSummary) tags.push(badge(`螺纹 ${threadSummary}`, 'green'));
+  if (item.meta?.quanzhouDfm) {
+    const dfmBadge = renderQuanzhouDfmBadge(item.meta.quanzhouDfm, { esc, compact: true });
+    if (dfmBadge) tags.push(dfmBadge);
+  }
   if (dims) {
     tags.push(`<span class="pc-dims-pill" data-dims-for="${esc(item.fileId || '')}">${esc(dims)}</span>`);
   } else if (item.fileId) {
@@ -772,7 +879,11 @@ export function renderBatchProgressCell(row, { esc }) {
     } else if (row.state === 'ordered') {
       badgeText = '加工中';
       tone = 'blue';
-      stageDetail = `CNC 负责人加工中：${cncName}`;
+      stageDetail = row.cncChannel === 'quanzhou'
+        ? `发铨洲外协加工中（经办：${cncName}）`
+        : row.cncChannel === 'inhouse'
+          ? `找李然队内自加工中（${cncName}）`
+          : `CNC 负责人加工中：${cncName}`;
       stockDetail = `有效 ${active} 项${returnedSuffix} · 加工完成后入库`;
       stepIdx = 3;
     } else if (row.state === 'received') {
@@ -808,7 +919,7 @@ export function renderBatchProgressCell(row, { esc }) {
     }).join('')}</div>`;
     const showBar = ['received', 'stocked'].includes(row.state) && active > 0;
     return `<div class="pc-batch-progress">
-      <div class="pc-track-Headline"><span class="badge purple">CNC</span><span class="badge ${tone}">${esc(badgeText)}</span></div>
+      <div class="pc-track-Headline">${renderCncChannelBadges(row, { esc })}<span class="badge ${tone}">${esc(badgeText)}</span></div>
       ${cncTrack}
       <div class="pc-track-meta">${esc(stageDetail)}</div>
       <div class="pc-track-stock">${esc(stockDetail)}</div>
@@ -957,10 +1068,14 @@ export function renderRequestTrackerBanner(row, meta, { esc, icon }) {
       {
         num: '4', state: c4,
         title: '加工中',
-        detail: c4 === 'pending' ? `由 ${cncName} 加工` : `加工负责：${lastCncApprove?.actorName || cncName}`,
+        detail: row.cncChannel === 'quanzhou'
+          ? `发铨洲加工（优先6.8）· 经办：${lastCncApprove?.actorName || cncName}`
+          : row.cncChannel === 'inhouse'
+            ? `找李然加工（队内自加工 · ${lastCncApprove?.actorName || cncName}）`
+            : (c4 === 'pending' ? `由 ${cncName} 加工` : `加工负责：${lastCncApprove?.actorName || cncName}`),
         sub: c4 === 'done' && lastCncComplete ? `${lastCncComplete.actorName} 完工 (${shortDate(lastCncComplete.createdAt)})`
           : c4 === 'rejected' && lastReject ? `${lastReject.actorName} 退回：${lastReject.note || ''}`
-          : c4 === 'current' ? 'CNC 正在加工中，完工后转待入库' : '',
+          : c4 === 'current' ? (row.cncChannel === 'quanzhou' ? '已发铨洲加工中，到货完工后转待入库' : 'CNC 正在加工中，完工后转待入库') : '',
       },
       {
         num: '5', state: c5,

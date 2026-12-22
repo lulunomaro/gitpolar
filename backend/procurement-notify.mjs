@@ -264,6 +264,18 @@ function channelShortTag(channel) {
   return '';
 }
 
+function cncChannelDisplayText(channel) {
+  if (channel === 'quanzhou') return '发铨洲加工（优先 6.8 元活动）';
+  if (channel === 'inhouse') return '找李然加工（队内自加工）';
+  return '';
+}
+
+function cncChannelShortTag(channel) {
+  if (channel === 'quanzhou') return '发铨洲6.8优先';
+  if (channel === 'inhouse') return '找李然加工';
+  return '';
+}
+
 function formatBudgetText(payload) {
   if (payload.totalCents === 0 && payload.unpricedCount === payload.itemCount) {
     return '待核价';
@@ -302,9 +314,14 @@ function buildPlainText(payload) {
   if (payload.itemCount > itemLines.length) {
     itemLines.push(`  …等共 ${payload.itemCount} 项${isCnc ? '零件' : '物料'}`);
   }
-  const channelLine = !isCnc && channelDisplayText(payload.procurementChannel)
-    ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
-    : [];
+  const channelLine = isCnc
+    ? [
+        ...(cncChannelDisplayText(payload.cncChannel) ? [`CNC 加工方式：${cncChannelDisplayText(payload.cncChannel)}`] : []),
+        ...(Number(payload.dfmFailCount || 0) > 0 ? [`铨洲 6.8 DFM 警告：${payload.dfmFailCount} 个零件不符合 6.8 规则（详情已标红）`] : []),
+      ]
+    : (channelDisplayText(payload.procurementChannel)
+      ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
+      : []);
   const lines = [
     heading,
     `所属车组：${payload.teamName}`,
@@ -362,9 +379,14 @@ export function buildNotificationCard(payload) {
     itemLines.push(`…等共 ${payload.itemCount} 项${isCnc ? '零件' : '物料'}`);
   }
 
-  const channelLine = !isCnc && channelDisplayText(payload.procurementChannel)
-    ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
-    : [];
+  const channelLine = isCnc
+    ? [
+        ...(cncChannelDisplayText(payload.cncChannel) ? [`CNC 加工方式：${cncChannelDisplayText(payload.cncChannel)}`] : []),
+        ...(Number(payload.dfmFailCount || 0) > 0 ? [`铨洲 6.8 DFM 警告：${payload.dfmFailCount} 个零件不符合 6.8 规则（已标红）`] : []),
+      ]
+    : (channelDisplayText(payload.procurementChannel)
+      ? [`采购分支：${channelDisplayText(payload.procurementChannel)}`]
+      : []);
   const bodyLines = [
     `${isCnc ? 'CNC 加工单' : '采购单'}：${payload.title}`,
     `所属车组：${payload.teamName}`,
@@ -381,7 +403,9 @@ export function buildNotificationCard(payload) {
   const buttonText = isCnc
     ? (isCncApprovedPhase ? '前往审批并安排加工' : isLead ? '前往审批 CNC 单' : '查看 CNC 加工单')
     : (isLead ? '前往审批采购单' : '查看采购单详情');
-  const cardChannelTag = !isCnc && channelShortTag(payload.procurementChannel) ? ` · ${channelShortTag(payload.procurementChannel)}` : '';
+  const cardChannelTag = isCnc
+    ? (cncChannelShortTag(payload.cncChannel) ? ` · ${cncChannelShortTag(payload.cncChannel)}` : '')
+    : (channelShortTag(payload.procurementChannel) ? ` · ${channelShortTag(payload.procurementChannel)}` : '');
 
   return {
     config: { wide_screen_mode: true },
@@ -464,7 +488,7 @@ export function enqueueSubmissionNotificationsTx({
   cancelPendingNotificationsForRequestTx(requestId, '已被同一采购单的最新提交替代。', submitEventId);
 
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName,
+    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.cnc_channel AS cncChannel, r.team_id AS teamId, t.name AS teamName,
            r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name, ''), u.username) AS applicantName
     FROM pc_requests r
@@ -527,11 +551,14 @@ export function enqueueSubmissionNotificationsTx({
 
   const activeRows = db.prepare(`
     SELECT i.name, i.spec, i.quantity, i.unit, i.unit_price_cents AS unitPriceCents,
-           i.kind, i.process, i.category
+           i.kind, i.process, i.category, i.meta
     FROM pc_items i
     WHERE i.request_id = ? AND ${activeLine}
     ORDER BY i.ordinal
   `).all(requestId);
+  const dfmFailCount = activeRows.filter(r => {
+    try { return JSON.parse(r.meta || '{}')?.quanzhouDfm?.status === 'fail'; } catch { return false; }
+  }).length;
 
   let totalCents = 0;
   let unpricedCount = 0;
@@ -569,6 +596,8 @@ export function enqueueSubmissionNotificationsTx({
       requestId,
       requestKind: isCnc ? 'cnc' : 'procurement',
       procurementChannel: isCnc ? '' : (reqRow.procurementChannel || ''),
+      cncChannel: isCnc ? (reqRow.cncChannel || '') : '',
+      dfmFailCount,
       notifyPhase: 'submit',
       title: singleLine(reqRow.title, 120),
       teamId: reqRow.teamId,
@@ -622,7 +651,7 @@ export function enqueueCncLeadApprovedNotificationsTx({
   cancelPendingNotificationsForRequestTx(requestId, '组长已审批通过，转为待 CNC 负责人审批通知。', approveEventId);
 
   const reqRow = db.prepare(`
-    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.team_id AS teamId, t.name AS teamName,
+    SELECT r.id, r.title, r.notes, r.request_kind AS requestKind, r.procurement_channel AS procurementChannel, r.cnc_channel AS cncChannel, r.team_id AS teamId, t.name AS teamName,
            r.applicant_id AS applicantId,
            COALESCE(NULLIF(u.display_name, ''), u.username) AS applicantName
     FROM pc_requests r
@@ -643,11 +672,14 @@ export function enqueueCncLeadApprovedNotificationsTx({
 
   const activeRows = db.prepare(`
     SELECT i.name, i.spec, i.quantity, i.unit, i.unit_price_cents AS unitPriceCents,
-           i.kind, i.process, i.category
+           i.kind, i.process, i.category, i.meta
     FROM pc_items i
     WHERE i.request_id = ? AND ${activeLine}
     ORDER BY i.ordinal
   `).all(requestId);
+  const dfmFailCount = activeRows.filter(r => {
+    try { return JSON.parse(r.meta || '{}')?.quanzhouDfm?.status === 'fail'; } catch { return false; }
+  }).length;
 
   let totalCents = 0;
   let unpricedCount = 0;
@@ -676,6 +708,8 @@ export function enqueueCncLeadApprovedNotificationsTx({
     const payload = {
       requestId,
       requestKind: 'cnc',
+      cncChannel: reqRow.cncChannel || '',
+      dfmFailCount,
       notifyPhase: 'cnc_lead_approved',
       title: singleLine(reqRow.title, 120),
       teamId: reqRow.teamId,

@@ -24,8 +24,13 @@ const inboundStatus = row => row.receivedAt
   : row.requestKind === 'cnc'
     ? (row.state === 'received' ? '待入库' : row.state === 'ordered' ? '加工中' : '未入库')
     : (['ordered', 'received'].includes(row.state) ? '待入库' : '未入库');
+const cncChannelLabel = channel => channel === 'inhouse'
+  ? '找李然加工（队内）'
+  : channel === 'quanzhou'
+    ? '发铨洲（优先6.8活动）'
+    : 'CNC 加工';
 const channelLabel = row => row.requestKind === 'cnc'
-  ? 'CNC 加工'
+  ? `CNC · ${cncChannelLabel(row.cncChannel)}`
   : row.procurementChannel === 'public_account'
     ? '走公账'
     : row.procurementChannel === 'agency'
@@ -99,7 +104,7 @@ async function document(rows) {
       ? `已入库 ${stockedItems.length}/${items.length} 项${actors.length ? `（入库人：${actors.join('、')}）` : ''}`
       : '';
     const branchSummary = request.requestKind === 'cnc'
-      ? 'CNC 加工'
+      ? `CNC 加工 · ${cncChannelLabel(request.cncChannel)}`
       : request.procurementChannel === 'public_account'
         ? `走公账（发票：${invoiceStatus(request)}）`
         : request.procurementChannel === 'agency'

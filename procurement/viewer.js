@@ -4,6 +4,7 @@ import { mountHolePicker } from './hole-picker.js';
 import { createHoleCallouts } from './hole-callouts.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createStepGuides } from '../viewer/step-guides.js';
+import { extractStepDfmMetrics } from './quanzhou-dfm.js';
 
 // 从 OCCT BRep 面分段与三角网格中提取真实拓扑边界棱 + 锐利折痕边（还原铨洲智造 / SolidWorks 清晰黑边效果）
 function buildBrepFeatureEdges(geometry, ranges) {
@@ -463,7 +464,7 @@ function create(container, { onPick, onUnavailable, compact = false } = {}) {
     task = null;
   }
 
-  async function load(bytes, { findHoles = false } = {}) {
+  async function load(bytes, { findHoles = false, analyzeDfm = false } = {}) {
     if (disposed) throw new DOMException('预览已关闭', 'AbortError');
     cancelLoad();
     clear();
@@ -476,10 +477,14 @@ function create(container, { onPick, onUnavailable, compact = false } = {}) {
         task = null;
         try {
           const info = build(message.meshes);
+          info.fileSizeBytes = bytes instanceof ArrayBuffer ? bytes.byteLength : Number(bytes?.byteLength || 0);
           if (findHoles) {
             info.holes = await detectHoles(message.meshes, () => disposed || token.cancelled, message.root);
             for (const hole of info.holes) for (const face of hole.faces) boreFaces.set(faceKey(face), hole.faces);
             callouts.setHoles(info.holes);
+          }
+          if (findHoles || analyzeDfm) {
+            info.dfmGeometry = extractStepDfmMetrics(message.meshes, info.holes || [], message.root);
           }
           btnHoles.hidden = !findHoles || !(info.holes?.length);
           resolve(info);

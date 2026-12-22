@@ -3249,3 +3249,403 @@ html.gp-android-app dialog.pc-image-modal[open] {
   background: rgba(46, 160, 67, 0.18);
   border-color: rgba(63, 185, 80, 0.55);
 }
+
+/* CNC 加工方式选择（发铨洲 6.8 优先 / 找李然队内自加工）与铨洲 6.8 自动 DFM 检测面板 */
+.badge.teal {
+  background: #e6f7f5;
+  border-color: #76d7c4;
+  color: #0f766e;
+}
+:root[data-theme='dark'] .badge.teal {
+  background: rgba(20, 184, 166, 0.18);
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #5eead4;
+}
+.pc-cnc-guide-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1.5px solid #9ecbff;
+  background: linear-gradient(135deg, #f0f7ff 0%, #f8fbff 100%);
+  color: var(--ink);
+}
+.pc-cnc-guide-banner-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.pc-cnc-guide-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  color: #0550ae;
+}
+.pc-cnc-guide-banner p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.pc-channel-option-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pc-channel-option.is-quanzhou.is-selected,
+.pc-channel-option.is-quanzhou:has(input:checked) {
+  border-color: #0969da;
+  background: #f0f7ff;
+  box-shadow: 0 0 0 1px #0969da28;
+}
+.pc-channel-option.is-inhouse.is-selected,
+.pc-channel-option.is-inhouse:has(input:checked) {
+  border-color: #8250df;
+  background: #f6f0ff;
+  box-shadow: 0 0 0 1px #8250df28;
+}
+.pc-cnc-channel-tip {
+  color: var(--muted);
+  line-height: 1.45;
+}
+.pc-channel-callout.is-cnc-quanzhou {
+  border-color: #9ecbff;
+  background: #f0f7ff;
+}
+.pc-channel-callout.is-cnc-quanzhou strong {
+  color: #0550ae;
+}
+.pc-channel-callout.is-cnc-inhouse {
+  border-color: #d2a8ff;
+  background: #f6f0ff;
+}
+.pc-channel-callout.is-cnc-inhouse strong {
+  color: #6639ba;
+}
+.pc-dfm-callout-alert {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1.5px solid #dc2626;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.pc-dfm-callout-alert strong {
+  color: #b91c1c !important;
+}
+.pc-dfm-host {
+  margin-top: 0;
+}
+.pc-dfm-placeholder {
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px dashed #93c5fd;
+  background: #f8fbff;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.pc-dfm-placeholder strong {
+  color: #0550ae;
+}
+.pc-dfm-card {
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--gp-bg, #fff);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pc-dfm-card.is-compact {
+  padding: 10px 12px;
+  gap: 8px;
+}
+.pc-dfm-card.is-fail {
+  border-color: #dc2626;
+  background: #fef2f2;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.1);
+}
+.pc-dfm-card.is-warn {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+.pc-dfm-card.is-pass {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+.pc-dfm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pc-dfm-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.pc-dfm-card.is-fail .pc-dfm-title {
+  color: #b91c1c;
+}
+.pc-dfm-card.is-warn .pc-dfm-title {
+  color: #92400e;
+}
+.pc-dfm-card.is-pass .pc-dfm-title {
+  color: #166534;
+}
+.pc-dfm-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pc-dfm-dims {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink);
+}
+.pc-dfm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pc-dfm-row {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--soft-line);
+  background: rgba(255, 255, 255, 0.88);
+}
+.pc-dfm-row.is-fail {
+  border-color: #f87171;
+  background: #fff5f5;
+  border-left: 4px solid #dc2626;
+}
+.pc-dfm-row.is-warn {
+  border-color: #fbbf24;
+  background: #fffdf2;
+  border-left: 4px solid #d97706;
+}
+.pc-dfm-row.is-pass {
+  border-color: #bbf7d0;
+  background: #f7fef9;
+  border-left: 3px solid #16a34a;
+}
+.pc-dfm-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.pc-dfm-row.is-fail .pc-dfm-row-head strong {
+  color: #991b1b;
+}
+.pc-dfm-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+.pc-dfm-pill.is-fail {
+  background: #dc2626;
+  color: #ffffff;
+}
+.pc-dfm-pill.is-warn {
+  background: #d97706;
+  color: #ffffff;
+}
+.pc-dfm-pill.is-pass {
+  background: #16a34a;
+  color: #ffffff;
+}
+.pc-dfm-actual {
+  font-weight: 700;
+  font-size: 12px;
+  color: #991b1b;
+}
+.pc-dfm-row.is-warn .pc-dfm-actual {
+  color: #92400e;
+}
+.pc-dfm-row.is-pass .pc-dfm-actual {
+  color: #166534;
+}
+.pc-dfm-limit {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.pc-dfm-detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #7f1d1d;
+}
+.pc-dfm-row.is-warn .pc-dfm-detail {
+  color: #78350f;
+}
+.pc-dfm-row.is-pass .pc-dfm-detail {
+  color: var(--muted);
+}
+.pc-dfm-advice {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px dashed #ef4444;
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pc-dfm-advice.is-inhouse {
+  background: rgba(130, 80, 223, 0.08);
+  border-color: #a855f7;
+  color: #5b21b6;
+}
+.pc-dfm-passed > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+.pc-dfm-passed[open] > summary {
+  margin-bottom: 7px;
+}
+.pc-dfm-badge.is-fail {
+  font-weight: 700;
+  border: 1px solid #dc2626;
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.pc-dfm-cart-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1.5px solid #dc2626;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.pc-dfm-cart-summary.is-inhouse {
+  border-color: #c084fc;
+  background: #faf5ff;
+  color: #581c87;
+}
+.pc-dfm-cart-summary ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+:root[data-theme='dark'] .pc-cnc-guide-banner {
+  border-color: rgba(88, 166, 255, 0.45);
+  background: rgba(56, 139, 253, 0.12);
+}
+:root[data-theme='dark'] .pc-cnc-guide-banner-title {
+  color: #79c0ff;
+}
+:root[data-theme='dark'] .pc-channel-option.is-quanzhou.is-selected,
+:root[data-theme='dark'] .pc-channel-option.is-quanzhou:has(input:checked),
+:root[data-theme='dark'] .pc-channel-callout.is-cnc-quanzhou {
+  background: rgba(56, 139, 253, 0.14);
+  border-color: rgba(88, 166, 255, 0.55);
+}
+:root[data-theme='dark'] .pc-channel-callout.is-cnc-quanzhou strong {
+  color: #79c0ff;
+}
+:root[data-theme='dark'] .pc-channel-option.is-inhouse.is-selected,
+:root[data-theme='dark'] .pc-channel-option.is-inhouse:has(input:checked),
+:root[data-theme='dark'] .pc-channel-callout.is-cnc-inhouse {
+  background: rgba(163, 113, 247, 0.16);
+  border-color: rgba(188, 140, 255, 0.55);
+}
+:root[data-theme='dark'] .pc-channel-callout.is-cnc-inhouse strong {
+  color: #d2a8ff;
+}
+:root[data-theme='dark'] .pc-dfm-placeholder {
+  border-color: rgba(88, 166, 255, 0.42);
+  background: rgba(56, 139, 253, 0.08);
+}
+:root[data-theme='dark'] .pc-dfm-placeholder strong {
+  color: #79c0ff;
+}
+:root[data-theme='dark'] .pc-dfm-card.is-fail,
+:root[data-theme='dark'] .pc-dfm-callout-alert,
+:root[data-theme='dark'] .pc-dfm-cart-summary {
+  background: rgba(248, 81, 73, 0.14);
+  border-color: rgba(248, 81, 73, 0.65);
+  color: #ffa198;
+}
+:root[data-theme='dark'] .pc-dfm-card.is-fail .pc-dfm-title,
+:root[data-theme='dark'] .pc-dfm-callout-alert strong {
+  color: #ff7b72 !important;
+}
+:root[data-theme='dark'] .pc-dfm-card.is-warn {
+  background: rgba(187, 128, 9, 0.16);
+  border-color: rgba(210, 153, 34, 0.58);
+}
+:root[data-theme='dark'] .pc-dfm-card.is-warn .pc-dfm-title {
+  color: #f2cc60;
+}
+:root[data-theme='dark'] .pc-dfm-card.is-pass {
+  background: rgba(46, 160, 67, 0.14);
+  border-color: rgba(63, 185, 80, 0.55);
+}
+:root[data-theme='dark'] .pc-dfm-card.is-pass .pc-dfm-title {
+  color: #56d364;
+}
+:root[data-theme='dark'] .pc-dfm-row {
+  background: rgba(13, 17, 23, 0.52);
+}
+:root[data-theme='dark'] .pc-dfm-row.is-fail {
+  background: rgba(248, 81, 73, 0.12);
+  border-color: rgba(248, 81, 73, 0.45);
+}
+:root[data-theme='dark'] .pc-dfm-row.is-fail .pc-dfm-row-head strong,
+:root[data-theme='dark'] .pc-dfm-actual,
+:root[data-theme='dark'] .pc-dfm-detail {
+  color: #ffa198;
+}
+:root[data-theme='dark'] .pc-dfm-row.is-warn .pc-dfm-actual,
+:root[data-theme='dark'] .pc-dfm-row.is-warn .pc-dfm-detail {
+  color: #f2cc60;
+}
+:root[data-theme='dark'] .pc-dfm-row.is-pass .pc-dfm-actual {
+  color: #56d364;
+}
+:root[data-theme='dark'] .pc-dfm-dims {
+  background: rgba(13, 17, 23, 0.58);
+  border-color: rgba(240, 246, 252, 0.16);
+}
+:root[data-theme='dark'] .pc-dfm-badge.is-fail {
+  background: rgba(248, 81, 73, 0.24);
+  border-color: rgba(248, 81, 73, 0.65);
+  color: #ff7b72;
+}
+:root[data-theme='dark'] .pc-dfm-cart-summary.is-inhouse {
+  background: rgba(163, 113, 247, 0.16);
+  border-color: rgba(188, 140, 255, 0.55);
+  color: #d2a8ff;
+}

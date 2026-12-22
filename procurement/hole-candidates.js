@@ -152,7 +152,7 @@ function joinBoreSections(sections, owners) {
     const first = ends[0], last = ends.at(-1), diameter = Number((2*radius).toFixed(2));
     const center = first.clone().lerp(last, .5);
     const component = owners[chain[0].faces[0].meshIndex];
-    return {diameter, center:center.toArray(), ends:[first.toArray(),last.toArray()],
+    return {diameter, depth:Number(first.distanceTo(last).toFixed(3)), axis:axis.toArray().map(v => Number(v.toFixed(6))), center:center.toArray(), ends:[first.toArray(),last.toArray()],
       manualOnly:isStructuralOpening(diameter, first.distanceTo(last), center, axis, component),
       suggestion:tapDrills.find(([drill]) => Math.abs(drill-diameter) <= .06)?.[1] || '',
       faces:chain.flatMap(section => section.faces)};

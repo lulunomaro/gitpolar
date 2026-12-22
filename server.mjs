@@ -92,6 +92,7 @@ const assets=new Map([
   ['/procurement/categories.js',['backend/procurement-categories.mjs','text/javascript; charset=utf-8']],
   ['/procurement/disciplines.js',['procurement/disciplines.js','text/javascript; charset=utf-8']],
   ['/procurement/screw-grade.js',['procurement/screw-grade.js','text/javascript; charset=utf-8']],
+  ['/procurement/quanzhou-dfm.js',['procurement/quanzhou-dfm.js','text/javascript; charset=utf-8']],
   ['/procurement/images.js',['procurement/images.js','text/javascript; charset=utf-8']],
   ['/procurement/progress.js',['procurement/progress.js','text/javascript; charset=utf-8']],
   ['/procurement/logistics.js',['procurement/logistics.js','text/javascript; charset=utf-8']],

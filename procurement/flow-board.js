@@ -4,6 +4,7 @@ import {
   renderBatchNotesSummary,
   renderBatchThumb,
   renderChannelBadges,
+  renderCncChannelBadges,
   renderItemProgressCell,
   renderItemSummaryBlock,
   renderVisualThumb
@@ -314,7 +315,7 @@ export function renderRequestFlowCard(row, expandedSet, { meta, esc, icon, money
         ${renderBatchThumb(row, { esc })}
         <div class="pc-item-rich">
           <div class="pc-track-Headline">
-            ${isCnc ? '<span class="badge purple">CNC</span>' : renderChannelBadges(row, { esc })}
+            ${isCnc ? renderCncChannelBadges(row, { esc }) : renderChannelBadges(row, { esc })}
             <a class="item-name" href="${esc(reqHash(row.id))}">${esc(row.title)}</a>
             <span class="badge ${badgeTone}">${esc(stageText)}</span>
             <span class="badge">${esc(row.teamName || '未分组')}</span>

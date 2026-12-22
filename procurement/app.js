@@ -11,9 +11,13 @@ import {
   summarizeScrewGrades
 } from './screw-grade.js';
 import {
-  hydrateStepThumbnails, inferPartClues, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
-  renderBatchThumb, renderChannelApprovalCallout, renderChannelBadges, renderChannelPicker, renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderSpecSpotlight, renderVisualThumb
+  cncChannelLabel, hydrateStepThumbnails, inferPartClues, procurementChannelLabel, renderBatchItemsDigest, renderBatchNotesSummary, renderBatchProgressCell,
+  renderBatchThumb, renderChannelApprovalCallout, renderChannelBadges, renderChannelPicker, renderCncChannelApprovalCallout, renderCncChannelBadges, renderCncChannelPicker,
+  renderItemProgressCell, renderItemSummaryBlock, renderRequestTrackerBanner, renderSpecSpotlight, renderVisualThumb
 } from './progress.js';
+import {
+  evaluateQuanzhou68Dfm, renderQuanzhouDfmBadge, renderQuanzhouDfmPanel, summarizeDfmForMeta
+} from './quanzhou-dfm.js';
 import {
   MAX_IMAGES_PER_SLOT, buildInspectorImageEntries, extractClipboardImages, prepareImageUploadFile,
   renderImageUploader, renderInlinePhotoStage, renderSideImageGallery
@@ -262,6 +266,7 @@ function teamField(current, editable = true, requestKind = 'procurement') {
 const freshCart = (requestKind = 'procurement') => ({
   requestKind,
   procurementChannel:'',
+  cncChannel: requestKind === 'cnc' ? 'quanzhou' : '',
   title:'',
   teamId:'',
   notes:'',
@@ -276,6 +281,7 @@ const cart = () => {
   const c = baskets.drafts[baskets.active];
   if (c && !Array.isArray(c.images)) c.images = [];
   if (c && !c.requestKind) c.requestKind = baskets.active === 'cnc' ? 'cnc' : 'procurement';
+  if (c && c.requestKind === 'cnc' && !c.cncChannel) c.cncChannel = 'quanzhou';
   return c;
 };
 function defaultCncTitle() {
@@ -304,6 +310,7 @@ function loadCart() {
   if (!baskets.drafts.local.requestKind) baskets.drafts.local.requestKind = 'procurement';
   if (!baskets.drafts.cnc) baskets.drafts.cnc = freshCart('cnc');
   if (!baskets.drafts.cnc.requestKind) baskets.drafts.cnc.requestKind = 'cnc';
+  if (!baskets.drafts.cnc.cncChannel) baskets.drafts.cnc.cncChannel = 'quanzhou';
   remember();
 }
 function upsertLine(item, key) {
@@ -727,7 +734,7 @@ async function progressPage(signal) {
 function requestTable(rows) {
   return table(['批次截图与包含物料', '单件备注 / 申请备注', '所属组 / 申请人', '明细与预算', '整批进度追踪 / 入库情况', '更新时间'], rows.map(row =>
     `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.id))}" tabindex="0">
-      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><div class="pc-item-head">${isCncRow(row) ? badge('CNC', 'purple') : renderChannelBadges(row, { esc })}<a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a></div>${renderBatchItemsDigest(row, { esc })}</div></div></td>
+      <td><div class="pc-visual-cell">${renderBatchThumb(row, { esc })}<div class="pc-item-rich"><div class="pc-item-head">${isCncRow(row) ? renderCncChannelBadges(row, { esc }) : renderChannelBadges(row, { esc })}<a class="item-name" href="${reqHash(row.id)}">${esc(row.title)}</a></div>${renderBatchItemsDigest(row, { esc })}</div></div></td>
       <td class="pc-note-cell">${renderBatchNotesSummary(row, { esc }) || '<span class="muted">—</span>'}</td>
       <td><div><strong>${esc(row.applicantName)}</strong></div><div class="subline">${esc(row.teamName)}</div></td>
       <td class="num"><div><strong>${esc(row.itemCount)} 项</strong></div><div class="subline">${row.totalCents ? money(row.totalCents) : isCncRow(row) ? 'CNC 加工' : '待核价'}</div></td>
@@ -816,7 +823,7 @@ async function reportsPage(signal) {
       const totalCents = Number(row.quantity || 0) * Number(row.unitPriceCents || 0);
       return `<tr class="pc-clickable-row" data-row-href="${esc(reqHash(row.requestId))}" tabindex="0">
         <td><div><strong>${esc(row.teamName)}</strong></div><div class="subline">${esc(row.applicantName)} · ${esc(time(row.createdAt))}</div></td>
-        <td><div>${isCnc ? badge('CNC', 'purple') + ' ' : ''}<a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row)}${isCnc ? '' : renderChannelBadges(row, { esc })}</div></td>
+        <td><div>${isCnc ? renderCncChannelBadges(row, { esc }) + ' ' : ''}<a href="${esc(reqHash(row.requestId))}"><strong>${esc(row.title)}</strong></a></div><div class="subline">${stateBadge(row)}${isCnc ? '' : renderChannelBadges(row, { esc })}</div></td>
         <td>
           <div class="pc-item-head"><strong>${esc(row.name)}</strong>${badge(row.category)}${row.vendor ? badge(row.vendor, 'blue') : ''}</div>
           ${row.spec ? `<div class="pc-item-spec">${esc(row.spec.slice(0, 140))}${row.spec.length > 140 ? '…' : ''}</div>` : ''}
@@ -899,6 +906,31 @@ function refreshCartScrewSummaryDom() {
   el.innerHTML = info.html;
   el.hidden = false;
 }
+function renderCartDfmSummaryInner(items, draft) {
+  if (draft?.requestKind !== 'cnc') return '';
+  const list = Array.isArray(items) ? items : [];
+  const failed = list.filter(it => it.meta?.quanzhouDfm?.status === 'fail');
+  if (!failed.length) return '';
+  const isInhouse = draft?.cncChannel === 'inhouse';
+  const rows = failed.map(it => {
+    const dfm = it.meta.quanzhouDfm;
+    const reasons = (dfm.issues || []).filter(x => x.status === 'fail').slice(0, 3).map(x => `${x.name}${x.actual ? `（${x.actual}）` : ''}`).join('、');
+    return `<li><strong>${esc(it.name)}</strong>：${esc(reasons || dfm.summary || '不符合铨洲 6.8 规则')}</li>`;
+  }).join('');
+  return `<div class="pc-dfm-cart-summary${isInhouse ? ' is-inhouse' : ''}" role="status">
+    <strong>${icon('alert')}${isInhouse
+      ? `铨洲 6.8 DFM 提示：有 ${failed.length} 件不符合 6.8 规则（当前已选「找李然加工」，可直接提交）`
+      : `铨洲 6.8 DFM 标红警告：清单中有 ${failed.length} 件不符合铨洲 6.8 规则！`}</strong>
+    ${isInhouse ? '' : '<div>无特殊情况建议先修改不达标模型以享 6.8 活动价；若确需保留原结构，可点击上方切换为「找李然加工（队内自加工）」或在下方说明中注明改走常规报价。</div>'}
+    <ul>${rows}</ul>
+  </div>`;
+}
+function refreshCartDfmSummaryDom() {
+  const el = $('#pc-cart-dfm-summary');
+  if (!el) return;
+  const draft = cart();
+  el.innerHTML = renderCartDfmSummaryInner(draft?.items, draft);
+}
 function inlineSubmissionPanel(compact = false) {
   const draft = cart(), editing = draft.requestId != null;
   const isCnc = draft.requestKind === 'cnc';
@@ -909,13 +941,14 @@ function inlineSubmissionPanel(compact = false) {
         const summary = formatItemMetaSummary(it);
         const editHref = isCnc ? `#cnc/${enc(it._key)}` : (it.kind === 'machining' ? `#machining/${enc(it._key)}` : `#submit/${enc(it._key)}`);
         const screwPill = isCnc ? '' : renderScrewGradePill(inspectScrewGrade(it, { teamId: draft.teamId, teamName: draftTeamName }), esc);
+        const dfmPill = it.meta?.quanzhouDfm ? renderQuanzhouDfmBadge(it.meta.quanzhouDfm, { esc, compact: true }) : '';
         const imgs = (it.images || []).filter(img => img?.id);
         const imgStrip = imgs.length
           ? `<div class="pc-draft-thumbs">${imgs.slice(0, 4).map((img, imgIdx) => `<button type="button" class="pc-mini-thumb-btn" data-do="view-cart-item-image" data-index="${i}" data-img-index="${imgIdx}" title="${esc(img.name || '查看大图')}"><img src="${esc(fileUrl(img.id))}" alt="${esc(img.name || '附图')}" loading="lazy"></button>`).join('')}${imgs.length > 4 ? `<span class="badge">+${imgs.length - 4}</span>` : ''}</div>`
           : '';
         return `<div class="pc-draft-row">
           <div class="pc-draft-main">
-            <div class="pc-draft-name"><strong>${esc(it.name)}</strong> ${badge(itemCategory(it), isCnc ? 'purple' : '')}${screwPill ? ' ' + screwPill : ''} <span class="num">${esc(it.quantity)} ${esc(it.unit)}</span></div>
+            <div class="pc-draft-name"><strong>${esc(it.name)}</strong> ${badge(itemCategory(it), isCnc ? 'purple' : '')}${dfmPill ? ' ' + dfmPill : ''}${screwPill ? ' ' + screwPill : ''} <span class="num">${esc(it.quantity)} ${esc(it.unit)}</span></div>
             ${summary ? `<div class="subline">${esc(summary)}</div>` : ''}
             ${it.spec && !summary ? `<div class="subline">${esc(it.spec.slice(0, 120))}</div>` : ''}
             ${it.note ? `<div class="subline pc-note-inline"><strong>单件备注：</strong>${esc(it.note)}</div>` : ''}
@@ -944,11 +977,12 @@ function inlineSubmissionPanel(compact = false) {
   const form = `<form id="cart-form" class="pc-submit-box">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
     ${field(isCnc ? 'CNC 加工单标题' : '采购单标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
-    ${isCnc ? '' : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
+    ${isCnc ? renderCncChannelPicker({ value: draft.cncChannel || 'quanzhou', esc }) : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
     ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
-    ${field(draft.revisionOf ? '本次修复说明' : isCnc ? 'CNC 加工说明（选填）' : '申请备注（选填）', `<textarea name="notes" rows="2" maxlength="4000" placeholder="${draft.revisionOf ? '写明本次修正的位置或参数' : isCnc ? '用途、期望完工时间、配作或装夹说明等' : '用途说明、期望到货时间等'}">${esc(draft.notes)}</textarea>`, true)}
+    ${field(draft.revisionOf ? '本次修复说明' : isCnc ? 'CNC 加工说明（选填）' : '申请备注（选填）', `<textarea name="notes" rows="2" maxlength="4000" placeholder="${draft.revisionOf ? '写明本次修正的位置或参数' : isCnc ? '用途、期望完工时间、配作或装夹说明；若有特殊情况不走 6.8 活动请在此注明' : '用途说明、期望到货时间等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
     </div>
+    <div id="pc-cart-dfm-summary">${renderCartDfmSummaryInner(draft.items, draft)}</div>
     ${renderCartScrewSummary(draft.items, draft)}
     <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
     ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计（${count} 项）</span><strong>${money(total)}</strong></div></div>`}
@@ -1376,6 +1410,7 @@ function startMachine(item) {
   return { key: it._key || '', unit:it.unit || '件', basket: baskets.active, step: null, drawing: null, fileId: it.fileId, drawingFileId: it.drawingFileId,
     stepName: it._stepName || '', drawingName: it._drawingName || '', marks: itemHoleMarks(it).map(mark => ({ ...mark })), notes: specs.notes,
     images: (it.images || []).filter(img => img?.id).map(({ id, name, size, mimeType }) => ({ id, name: name || '参考图片', size, mimeType })),
+    dfmGeometry: null, stepSizeBytes: 0, dfmReport: null, savedDfmMeta: it.meta?.quanzhouDfm || null,
     values: { category:item ? itemCategory(it) : 'CNC', vendor: it.vendor || '', name: it.name || '', spec: specs.spec, note: it.note || '', quantity: it.quantity ?? 1, price: priceInput(it.unitPriceCents),
       material: it.material || '', process: it.process || '', surface: it.meta?.surface || specs.surface, tolerance: it.meta?.tolerance || specs.tolerance }, picked: null, ready: false, skipPreview: Boolean(it.fileId && it._reviewFileId === it.fileId && !itemHoleMarks(it).length) };
 }
@@ -1732,6 +1767,65 @@ function machineForm(m, { cncMode = false } = {}) {
 function fileNames(m) {
   return `<div class="subline">${icon('file')}${esc(m.stepName || (m.fileId ? '已保存 STEP' : '尚未选择 STEP'))}</div><div class="subline">${icon('file')}${esc(m.drawingName || (m.drawingFileId ? '已附 DWG' : '无配套 DWG'))}${m.drawing || m.drawingFileId ? '<button class="text-btn" type="button" data-do="remove-dwg">移除 DWG</button>' : ''}</div>`;
 }
+function computeMachineQuanzhouDfm(m) {
+  if (!m) return null;
+  const isCnc = Boolean(m.cncMode || route().name === 'cnc' || m.values?.category === 'CNC');
+  if (!isCnc || !m.dfmGeometry) return null;
+  return evaluateQuanzhou68Dfm({
+    geometry: m.dfmGeometry,
+    fileSizeBytes: m.stepSizeBytes || m.step?.size || 0,
+    fileName: m.stepName || '',
+    material: m.values?.material || '',
+    surface: m.values?.surface || '',
+    threads: (m.marks || []).filter(mark => mark.kind !== 'plain'),
+    quantity: Number(m.values?.quantity || 1),
+  });
+}
+function refreshMachineQuanzhouDfm() {
+  const host = $('#pc-quanzhou-dfm-host');
+  if (!host || !machine) return;
+  const m = machine;
+  const isCncPage = Boolean(m.cncMode || route().name === 'cnc');
+  const isCncPart = isCncPage || m.values?.category === 'CNC';
+  if (!isCncPart) {
+    m.dfmReport = null;
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  const cncChannel = cart()?.requestKind === 'cnc' ? (cart()?.cncChannel || 'quanzhou') : 'quanzhou';
+  if (m.dfmGeometry) {
+    const report = computeMachineQuanzhouDfm(m);
+    m.dfmReport = report;
+    host.hidden = false;
+    host.innerHTML = renderQuanzhouDfmPanel(report, { esc, icon, cncChannel, compact: false, showSwitchHint: isCncPage });
+    return;
+  }
+  if (m.step || m.fileId) {
+    host.hidden = false;
+    host.innerHTML = `<div class="pc-dfm-placeholder">${icon('cube')}<strong>铨洲 6.8 活动 DFM 自动检测：</strong>正在解析 STEP 几何与 BRep 特征，完成后自动判定是否符合 6.8 活动规则并标红异常项…</div>`;
+    return;
+  }
+  if (isCncPage) {
+    host.hidden = false;
+    host.innerHTML = `<div class="pc-dfm-placeholder">${icon('alert')}<strong>铨洲 6.8 活动自动 DFM 检测就绪：</strong>上传 STEP 模型后，系统将自动按铨洲 6.8 元活动规则（单实体禁拼板、≤7 MB、外形 10×10×1～650×450×30 mm、标准板厚 1/2/3/4/5/6/8/10/12/15/16/18/20/30 mm、圆孔 ≥Ø1.2 mm、深径比 &lt;5D、禁斜面孔/大倒角 &gt;C0.5/平面 R 角、攻丝底孔与 ≥1 mm 壁厚余量、6061 铝合金、本色去毛刺）逐项检查，<strong>不符合项将自动标红</strong>。</div>`;
+  } else {
+    host.hidden = true;
+    host.innerHTML = '';
+  }
+}
+function cncGuideBanner() {
+  return `<section class="pc-cnc-guide-banner" role="note" aria-label="CNC 加工方式与铨洲 6.8 活动说明">
+    <div class="pc-cnc-guide-banner-main">
+      <div class="pc-cnc-guide-banner-title">
+        ${icon('cube')}<strong>发起 CNC 加工 · 无特殊情况尽量发铨洲 6.8 元活动</strong>
+        ${badge('发铨洲 · 6.8优先', 'blue')}
+        ${badge('支持切换：找李然加工（队内 xhrose wm100）', 'purple')}
+      </div>
+      <p>可在下方申请单选择<strong>发铨洲加工（默认优先 6.8 活动）</strong>或<strong>找李然加工（队内自加工）</strong>；上传 STEP 模型后系统会自动执行<strong>铨洲 6.8 规则 DFM 检测</strong>，任何不符合 6.8 规则的尺寸、板厚、孔径、倒角、R 角或材质/表面处理都会<strong>自动标红标明</strong>。</p>
+    </div>
+  </section>`;
+}
 async function cncPage(item, signal) {
   if (!machine || machine.key !== (item?._key || '') || machine.basket !== baskets.active || !machine.cncMode) {
     machine = startMachine(item);
@@ -1741,14 +1835,15 @@ async function cncPage(item, signal) {
   const m = machine;
   m.ready = false;
   m.refreshHoles = null;
-  const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG（选填）', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true)}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
+  const attachments = `<div class="fields">${field('导入 STEP 或同名 STEP + DWG（选填，上传 STEP 自动运行铨洲 6.8 DFM 检测）', '<input id="pick-step" type="file" accept=".step,.stp,.dwg" multiple>', true)}${field('补充配套 DWG（选填）', '<input id="pick-drawing" type="file" accept=".dwg">', true)}</div><div id="file-names" class="mark-section">${fileNames(m)}</div>`;
   const hasStep = Boolean(m.step || m.fileId);
   const available = Boolean(hasStep || m.drawing || m.drawingFileId);
   const skip = `<div id="pc-no-taps-box" class="pc-no-taps-box"><label class="check-row"><input id="machine-no-taps" type="checkbox" ${m.skipPreview || (!hasStep && available) ? 'checked' : ''} ${hasStep && !m.marks.length ? '' : 'disabled'}> <strong>此件无需攻丝</strong></label></div>`;
-  view.innerHTML =
-    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 CNC 图纸 STEP / DWG（选填）', 'upload', attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`)}${viewerPanel('model', '尚未选择 STEP（选填；无 3D 模型也可直接在右侧填写零件信息或附草图）')}</div><div class="stack">${hasStep ? `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">正在载入 STEP…</p></div></div></section>` + `<section id="marks-panel" class="panel">${marksPanel()}</section>` : ''}${bodyPanel(m.key ? '修改 CNC 零件参数' : 'CNC 零件与加工参数', 'cube', (hasStep ? skip : '') + machineForm(m, { cncMode: true }))}</div></div>` +
+  view.innerHTML = cncGuideBanner() +
+    `<div class="layout machine-layout"><div class="stack">${bodyPanel('导入 CNC 图纸 STEP / DWG（选填）', 'upload', attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`)}${viewerPanel('model', '尚未选择 STEP（上传后自动执行铨洲 6.8 DFM 检测；无 3D 也可右侧手填）')}<div id="pc-quanzhou-dfm-host" class="pc-dfm-host"></div></div><div class="stack">${hasStep ? `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">正在载入 STEP…</p></div></div></section>` + `<section id="marks-panel" class="panel">${marksPanel()}</section>` : ''}${bodyPanel(m.key ? '修改 CNC 零件参数' : 'CNC 零件与加工参数', 'cube', (hasStep ? skip : '') + machineForm(m, { cncMode: true }))}</div></div>` +
     `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`;
   updateMachineButton();
+  refreshMachineQuanzhouDfm();
   scheduleLiveFormStockMatch();
   scheduleCartStockMatch();
   if (!m.step && !m.fileId) return;
@@ -1775,9 +1870,10 @@ async function machiningPage(item, signal) {
     : (hasStep ? '正在载入 STEP…' : '尚未载入 STEP');
   const candPanel = `<section class="panel" id="pc-candidates-panel"><div class="panel-head"><h2>${icon('tag')}候选孔识别</h2></div><div class="panel-body"><div id="machine-candidates"><p class="muted">${candInitMsg}</p></div></div></section>`;
   view.innerHTML = topChrome +
-    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + catPanel + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + catPanel + viewerPanel('model','尚未选择 STEP')}</div><div class="stack">${candPanel}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
+    `<div class="layout machine-layout"><div class="stack">${editingBatch ? viewerPanel('model','正在载入本件 STEP…') + '<div id="pc-quanzhou-dfm-host" class="pc-dfm-host" hidden></div>' + catPanel + '<details class="panel pc-review-source"><summary>更换 STEP 或配套图纸</summary><div class="panel-body">'+attachments+'</div></details>' : bodyPanel('导入 STEP / DWG 图纸','upload',attachments, `<button type="button" class="btn compact primary" data-do="choose-step">${icon('upload')}选择 STEP / DWG</button>`) + catPanel + viewerPanel('model','尚未选择 STEP') + '<div id="pc-quanzhou-dfm-host" class="pc-dfm-host" hidden></div>'}</div><div class="stack">${candPanel}<section id="marks-panel" class="panel">${marksPanel()}</section>${bodyPanel('加工参数','part',skip+machineForm(m))}</div></div>` +
     (editingBatch ? '' : `<div class="pc-machine-cart" id="inline-cart-host">${inlineSubmissionPanel(true)}</div>`);
   updateMachineButton();
+  refreshMachineQuanzhouDfm();
   scheduleLiveFormStockMatch();
   if (!editingBatch) scheduleCartStockMatch();
   if (!m.step && !m.fileId) return;
@@ -1785,6 +1881,7 @@ async function machiningPage(item, signal) {
 }
 function updateMachineButton() {
   if (!machine || !$('#machine-add')) return;
+  refreshMachineQuanzhouDfm();
   if (batchEditing()) {
     refreshBatchControls();
     return;
@@ -1810,10 +1907,12 @@ async function loadMachine(m, signal) {
     const factory = await viewerFactory();
     if (signal.aborted) return;
     const viewer = liveViewer = factory.create($('#model-canvas'), { onPick: selectMark, onUnavailable: message => notify(message, true) });
-    const info = await viewer.load(bytes, {findHoles:true});
+    const info = await viewer.load(bytes, {findHoles:true, analyzeDfm:true});
     if (signal.aborted || liveViewer !== viewer) return;
     statusText('model', '');
     showDimensions('model', info);
+    m.dfmGeometry = info.dfmGeometry || null;
+    m.stepSizeBytes = info.fileSizeBytes || m.step?.size || bytes.byteLength || 0;
     m.holeLabels = new Map((info.holes || []).map((hole,i) => [viewer.holeKey(hole.faces[0]), i+1]));
     reconcileHoleMarks(m, viewer);
     if (batchEditing() && m.conflicts.length) workbenchUI.reopenReview(m.key);
@@ -1823,6 +1922,7 @@ async function loadMachine(m, signal) {
     m.ready = true;
     attachHolePicker(m, factory, viewer, info.holes || []);
     updateMachineButton();
+    refreshMachineQuanzhouDfm();
     $('#file-names').innerHTML = fileNames(m);
   } catch (error) {
     if (abortError(error) || signal.aborted) return;
@@ -1866,7 +1966,7 @@ function takeFiles(list, drawingOnly) {
       else if (/打印/i.test(newStem)) m.values.category = '3D打印';
       else if (!m.values.category) m.values.category = 'CNC';
     }
-    m.step = step; m.stepName = step.name; m.fileId = null; m.picked = null; m.marks = []; m.conflicts = []; m.holeLabels = null; m.notes.clear(); m.ready = false; m.skipPreview=false;
+    m.step = step; m.stepName = step.name; m.fileId = null; m.picked = null; m.marks = []; m.conflicts = []; m.holeLabels = null; m.notes.clear(); m.ready = false; m.skipPreview=false; m.dfmGeometry = null; m.stepSizeBytes = step.size || 0; m.dfmReport = null; m.savedDfmMeta = null;
     if (!m.drawingName || stem(m.drawingName) !== stem(step.name)) { m.drawing = null; m.drawingName = ''; m.drawingFileId = null; }
   }
   if (drawing) { m.drawing = drawing; m.drawingName = drawing.name; m.drawingFileId = null; }
@@ -2019,12 +2119,26 @@ async function saveMachine(form, advance, { silent = false } = {}) {
   if (m.drawing && !m.drawingFileId) m.drawingFileId = await upload(m.drawing);
   const images = (m.images || []).filter(img => img?.id).map(({ id, name, size, mimeType }) => ({ id, name: name || '参考图片', size, mimeType }));
   const itemKind = (m.fileId || m.drawingFileId) ? 'machining' : 'standard';
+  const dfmReport = (isCnc || category === 'CNC') && m.dfmGeometry
+    ? evaluateQuanzhou68Dfm({
+        geometry: m.dfmGeometry,
+        fileSizeBytes: m.stepSizeBytes || m.step?.size || 0,
+        fileName: m.stepName || '',
+        material: (f.material || '').trim(),
+        surface,
+        threads: tappable && itemKind === 'machining' && m.fileId ? activeMarks.filter(mark => mark.kind !== 'plain') : [],
+        quantity: Number(f.quantity),
+      })
+    : null;
+  const quanzhouDfm = dfmReport
+    ? summarizeDfmForMeta(dfmReport)
+    : ((isCnc || category === 'CNC') && m.fileId && m.savedDfmMeta ? m.savedDfmMeta : null);
   const line = { kind: itemKind, discipline: 'mechanical', vendor: (f.vendor || '').trim(), category, name: f.name.trim(), quantity: Number(f.quantity), unit: m.unit, unitPriceCents: amount, spec, note: (f.note || '').trim(),
     material: (f.material || '').trim(), process: (f.process || m.values.process || '').trim(), fileId: m.fileId, drawingFileId: m.drawingFileId,
     images, imageFileIds: images.map(img => img.id),
     threads: tappable && itemKind === 'machining' && m.fileId ? activeMarks.filter(mark => mark.kind !== 'plain') : [],
     plainHoles: tappable && itemKind === 'machining' && m.fileId ? activeMarks.filter(mark => mark.kind === 'plain').map(({meshIndex, faceIndex, point}) => ({meshIndex, faceIndex, point})) : [],
-    meta: { ...(surface ? { surface } : {}), ...(tolerance ? { tolerance } : {}) },
+    meta: { ...(surface ? { surface } : {}), ...(tolerance ? { tolerance } : {}), ...(quanzhouDfm ? { quanzhouDfm } : {}) },
     _stepName: m.stepName, _drawingName: m.drawingName };
   if (route().name==='batch-part') {
     machine=null; workbenchUI.saveReview(m.key,line,advance); return true;
@@ -2125,11 +2239,12 @@ function cartPage() {
   const form = `<form id="cart-form">${implicitSubmitGuard}<div class="fields">
     ${supersedeControlHtml(draft, editing)}
     ${field(isCnc ? 'CNC 加工单标题' : '申请标题', `<input name="title" value="${esc(draft.title)}" maxlength="200" required placeholder="${esc(isCnc ? defaultCncTitle() : defaultRequestTitle(activeDiscipline))}">`, true)}
-    ${isCnc ? '' : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
+    ${isCnc ? renderCncChannelPicker({ value: draft.cncChannel || 'quanzhou', esc }) : renderChannelPicker({ value: draft.procurementChannel || '', esc })}
     ${teamField(draft.teamId, !editing || draft.applicantId === meta.user.id || meta.user.superAdmin || projectManager(), isCnc ? 'cnc' : 'procurement')}
-    ${field(draft.revisionOf?'本次修复说明':isCnc?'CNC 加工说明（选填）':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明本次修正的位置或参数':isCnc?'用途、期望完工时间、配作或装夹说明等':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
+    ${field(draft.revisionOf?'本次修复说明':isCnc?'CNC 加工说明（选填）':'申请说明（选填）', `<textarea name="notes" maxlength="4000" placeholder="${draft.revisionOf?'写明本次修正的位置或参数':isCnc?'用途、期望完工时间、配作或装夹说明；若有特殊情况不走 6.8 活动请在此注明':'用途、期望到货日期等'}">${esc(draft.notes)}</textarea>`, true)}
     ${requestImagesSlot}
     </div>
+    <div id="pc-cart-dfm-summary">${renderCartDfmSummaryInner(draft.items, draft)}</div>
     ${renderCartScrewSummary(draft.items, draft)}
     <div id="pc-cart-stock-summary" class="pc-stock-cart-summary" role="status" hidden></div>
     ${isCnc ? '' : `<div class="mark-section"><div class="metric"><span>已填预算小计</span><strong>${money(total)}</strong></div></div>`}
@@ -2179,6 +2294,11 @@ async function saveCart(form, submit) {
     form.querySelector('input[name="procurementChannel"]')?.focus?.();
     throw new Error('请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
   }
+  const cncChannel = isCnc ? String(f.cncChannel || current.cncChannel || 'quanzhou').trim() : '';
+  if (isCnc && !['quanzhou', 'inhouse'].includes(cncChannel)) {
+    form.querySelector('input[name="cncChannel"]')?.focus?.();
+    throw new Error('请先选择 CNC 加工方式（发铨洲加工或找李然加工）。');
+  }
   // 正在左侧编辑某条物料时，直接点击「提交组长审批」/「保存草稿」自动一并保存该条修改，避免漏改。
   const flushed = await flushActiveItemEditor({ submit });
   if (!flushed) return;
@@ -2186,6 +2306,7 @@ async function saveCart(form, submit) {
   const payload = { title: titleText, notes: f.notes.trim(), items: current.items.map(sendLine), imageFileIds };
   if (current.requestId == null) payload.requestKind = isCnc ? 'cnc' : 'procurement';
   if (!isCnc) payload.procurementChannel = procurementChannel;
+  if (isCnc) payload.cncChannel = cncChannel;
   if (Object.hasOwn(f,'teamId')) payload.teamId = f.teamId;
   if (submit && !isCnc) {
     const checkTeamId = payload.teamId || current.teamId || '';
@@ -2246,6 +2367,7 @@ function editRequest() {
     baskets.drafts[key] = {
       requestKind: request.requestKind || 'procurement',
       procurementChannel: (request.requestKind || 'procurement') === 'cnc' ? '' : (request.procurementChannel || ''),
+      cncChannel: (request.requestKind || 'procurement') === 'cnc' ? (request.cncChannel || 'quanzhou') : '',
       requestId: request.id,
       revisionOf: request.revisionOf,
       title: request.title,
@@ -2450,6 +2572,9 @@ function actionForm(actions, row = request) {
   if (actions.includes('submit') && !isCnc && !row?.procurementChannel) {
     fields += renderChannelPicker({ value: '', esc });
   }
+  if (actions.includes('submit') && isCnc && !row?.cncChannel) {
+    fields += renderCncChannelPicker({ value: 'quanzhou', esc });
+  }
   if (actions.includes('chiefApprove')) {
     fields += field('采购单号 / 订单号（选填）', '<input name="orderReference" maxlength="120">', true);
     fields += field('供应商（选填）', '<input name="supplier" maxlength="120">', true);
@@ -2474,7 +2599,7 @@ function actionForm(actions, row = request) {
       : '审批处理';
   const headingIcon = onlyReject ? 'back' : actions.includes('cncComplete') ? 'cube' : 'check';
   fields += field(noteLabel, `<textarea name="note" maxlength="1000"${onlyReject ? ' required' : ''} placeholder="${esc(notePlaceholder)}"></textarea>`, true);
-  const branchCallout = renderChannelApprovalCallout(row, { esc });
+  const branchCallout = isCnc ? renderCncChannelApprovalCallout(row, { esc }) : renderChannelApprovalCallout(row, { esc });
   return bodyPanel(headingTitle, headingIcon, `${branchCallout}<form id="action-form" class="action-form" data-request-id="${esc(row?.id || '')}"><div class="fields">${fields}</div><div class="actions">${actions.map(a => `<button class="btn ${REJECT_ACTIONS.has(a) ? 'danger' : 'primary'}" name="action" value="${a}">${names[a]}</button>`).join('')}</div></form>`);
 }
 function renderRejectionNotesPanel(row) {
@@ -2532,6 +2657,7 @@ async function selectDetailItem(index, userInitiated = false) {
     safeUrl(item.url) ? `<a class="btn compact" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">商品链接</a>` : '',
   ].filter(Boolean).join('');
   const specSpotlight = renderSpecSpotlight(item, { esc, icon, parentReq: request, compact: true, copyable: true });
+  const dfmBlock = `<div id="detail-dfm-slot">${item.meta?.quanzhouDfm ? renderQuanzhouDfmPanel(item.meta.quanzhouDfm, { esc, icon, cncChannel: request?.cncChannel || '', compact: true }) : ''}</div>`;
   const noteBlock = item.note
     ? `<div class="pc-note-callout"><strong>${icon('alert')}单件备注</strong><p class="preserve">${esc(item.note)}</p></div>`
     : '';
@@ -2546,6 +2672,7 @@ async function selectDetailItem(index, userInitiated = false) {
       <div id="detail-inline-stage" class="pc-inline-preview"></div>
       ${dlBtns ? `<div class="buttons">${dlBtns}</div>` : ''}
       ${specSpotlight}
+      ${dfmBlock}
       ${noteBlock}
       ${companionGallery}
     </div>`;
@@ -2568,11 +2695,24 @@ async function selectDetailItem(index, userInitiated = false) {
     const bytes = await response.arrayBuffer();
     if (own !== detailPreviewAbort || own.signal.aborted) return;
     const viewer = detailViewer = factory.create(stageEl.querySelector('.pc-inline-canvas'), {});
-    const info = await viewer.load(bytes, { findHoles: true });
+    const info = await viewer.load(bytes, { findHoles: true, analyzeDfm: true });
     if (own !== detailPreviewAbort || own.signal.aborted) { viewer.dispose(); if (detailViewer === viewer) detailViewer = null; return; }
     viewer.setAnnotations(marks);
     caption.className = 'viewer-meta';
     caption.textContent = `${formatStepDimensions(info.dimensions)}${marks.length ? ` · 已标 ${marks.length} 处孔位` : ''}`;
+    const dfmSlot = $('#detail-dfm-slot');
+    if (dfmSlot && !item.meta?.quanzhouDfm && info.dfmGeometry && (isCncRow(request) || itemCategory(item) === 'CNC')) {
+      const liveDfm = evaluateQuanzhou68Dfm({
+        geometry: info.dfmGeometry,
+        fileSizeBytes: info.fileSizeBytes || bytes.byteLength,
+        fileName: item.fileName || item.name || '',
+        material: item.material || '',
+        surface: item.meta?.surface || detailSpecs(item.spec).surface || '',
+        threads: item.threads || [],
+        quantity: item.quantity || 1,
+      });
+      dfmSlot.innerHTML = renderQuanzhouDfmPanel(liveDfm, { esc, icon, cncChannel: request?.cncChannel || '', compact: true });
+    }
   } catch (error) {
     detailViewer?.dispose();
     detailViewer = null;
@@ -2676,13 +2816,13 @@ async function detailPage(id, signal) {
   const timeline = row.events.length ? `<ol class="timeline">${row.events.map(event => `<li>${icon('clock')}<div><strong>${esc(eventNames[event.action] || event.action)}</strong> · ${esc(event.actorName)} ${event.adminOverride ? badge('代办') : ''}<div class="subline">${esc(time(event.createdAt))}</div>${event.note ? `<p class="preserve">${esc(event.note)}</p>` : ''}</div></li>`).join('')}</ol>` : '<p class="muted">暂无操作记录。</p>';
   const allChiefNames = row.chiefName || (meta.chiefs?.length ? meta.chiefs.map(c => c.name).join('、') : meta.chief?.name) || '待管理员指定';
   const allCncNames = row.cncManagerName || (meta.cncManagers?.length ? meta.cncManagers.map(c => c.name).join('、') : meta.cncPrincipal?.name) || '待管理员指定';
-  const branchLabel = isCnc ? '' : (procurementChannelLabel(row.procurementChannel) || '未区分（旧单）');
+  const branchLabel = isCnc ? (cncChannelLabel(row.cncChannel) || '未区分（旧单）') : (procurementChannelLabel(row.procurementChannel) || '未区分（旧单）');
   const invoicePairText = !isCnc && row.procurementChannel === 'public_account'
     ? (Number(row.invoiceCount || 0) > 0
         ? `已上传 ${row.invoiceCount} 份${Number(row.invoiceTotalCents || 0) > 0 ? `（合计 ${money(row.invoiceTotalCents)}）` : ''}`
         : (['approved', 'ordered', 'received', 'stocked'].includes(row.state) ? '待补发票' : '审批后需提供'))
     : '';
-  const data = `<dl class="data-pairs">${pair('申请类型', isCnc ? 'CNC 加工申请' : '普通采购申请')}${isCnc ? '' : pair('采购分支', branchLabel)}${invoicePairText ? pair('公账发票', invoicePairText) : ''}${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${isCnc ? pair('CNC 负责人', allCncNames) : pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${isCnc ? '' : pair('已填预算', money(row.totalCents))}${!isCnc && row.orderReference ? pair('订单号', row.orderReference) : ''}${!isCnc && row.supplier ? pair('供应商', row.supplier) : ''}${!isCnc && row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
+  const data = `<dl class="data-pairs">${pair('申请类型', isCnc ? 'CNC 加工申请' : '普通采购申请')}${isCnc ? pair('CNC 加工方式', branchLabel) : pair('采购分支', branchLabel)}${invoicePairText ? pair('公账发票', invoicePairText) : ''}${pair('申请人', row.applicantName)}${pair('所属组',row.teamName || '待匹配')}${pair('审核组长',row.leads?.join('、') || '待管理员指定')}${isCnc ? pair('CNC 负责人', allCncNames) : pair('采购总负责人', allChiefNames)}${row.stockActors?.length ? pair('入库人', row.stockActors.join('、')) : ''}${pair('创建时间', time(row.createdAt))}${isCnc ? '' : pair('已填预算', money(row.totalCents))}${!isCnc && row.orderReference ? pair('订单号', row.orderReference) : ''}${!isCnc && row.supplier ? pair('供应商', row.supplier) : ''}${!isCnc && row.trackingNumber ? pair('物流单号', row.trackingNumber) : ''}</dl>`;
   const canEdit = mayEdit(row), actions = actionsFor(row), canWithdraw = canWithdrawRow(row), canTrash = canTrashRow(row), canManageTrash = canManageTrashRow(row);
   const withdrawBox = canWithdraw
     ? bodyPanel(
@@ -2756,7 +2896,7 @@ async function detailPage(id, signal) {
     : '';
 
   const headerActions = [
-    isCnc ? badge('CNC 加工单', 'purple') : renderChannelBadges(row, { esc }),
+    isCnc ? renderCncChannelBadges(row, { esc }) : renderChannelBadges(row, { esc }),
     row.trashedAt ? badge('回收站中', 'amber') : (row.activeItemCount===0?badge('全部零件已退回','amber'):stateBadge(row)),
     canEdit ? `<button type="button" class="btn primary" data-do="edit-request">${icon('file')}编辑申请</button>` : '',
     canWithdraw ? `<button type="button" class="btn primary" data-do="withdraw-request">${icon('back')}撤回并修改</button>` : '',
@@ -2789,6 +2929,10 @@ async function applyAction(form, action) {
       throw new Error('请先选择采购分支（走公司代理或走公账）后再提交组长审批。');
     }
     data.procurementChannel = ch;
+  }
+  if (action === 'submit' && isCncRow(request) && !request.cncChannel && f.cncChannel) {
+    const cch = String(f.cncChannel || '').trim();
+    if (['quanzhou', 'inhouse'].includes(cch)) data.cncChannel = cch;
   }
   for (const key of ['note', 'supplier', 'orderReference', 'trackingNumber', 'location']) if (f[key]?.trim()) data[key] = f[key].trim();
   const id = request.id;
@@ -2901,7 +3045,7 @@ function renderItemDetailMetaPairs(item, row) {
   }
   const receipt = row.itemReceipts?.[item.id];
   pairs.push(
-    ...(isCncRow(row) ? [] : [pair('采购分支', procurementChannelLabel(row.procurementChannel) || '未区分（旧单）')]),
+    ...(isCncRow(row) ? [pair('CNC 加工方式', cncChannelLabel(row.cncChannel) || '未区分（旧单）')] : [pair('采购分支', procurementChannelLabel(row.procurementChannel) || '未区分（旧单）')]),
     pair('申请人', row.applicantName),
     pair('所属车组', row.teamName || '待匹配'),
     pair('所属采购单', row.title),
@@ -3015,8 +3159,9 @@ async function openItemDetail(index, sourceRow = request) {
     returnSection = bodyPanel('铨洲报价核对中', 'file', `<div class="buttons">${btnLink('#quote/' + enc(item.quoteId), '打开报价回执', 'file')}</div>`);
   }
 
+  const modalDfmBlock = `<div id="item-modal-dfm-slot">${item.meta?.quanzhouDfm ? renderQuanzhouDfmPanel(item.meta.quanzhouDfm, { esc, icon, cncChannel: row.cncChannel || '', compact: false }) : ''}</div>`;
   const infoPane = `<div class="stack pc-item-detail-info">
-    ${specSpotlight}${noteCard}${reqNoteCard}
+    ${specSpotlight}${modalDfmBlock}${noteCard}${reqNoteCard}
     ${bodyPanel('货品详细信息', 'part', `<div class="stack">${renderItemDetailMetaPairs(item, row)}${!item.note ? '<div class="subline">单件备注：—</div>' : ''}${links ? `<div class="buttons">${links}</div>` : ''}</div>`)}
     ${bodyPanel('当前状态与进度', 'clock', renderItemProgressCell(item, row, { esc }))}
     ${returnSection}
@@ -3038,11 +3183,24 @@ async function openItemDetail(index, sourceRow = request) {
         onPick: pickPreview,
         onUnavailable: message => { const p = $('#preview-pick'); if (p) p.textContent = message; },
       });
-      const info = await viewer.load(buffer, { findHoles: true });
+      const info = await viewer.load(buffer, { findHoles: true, analyzeDfm: true });
       if (signal.aborted || itemModal !== ctx) { viewer.dispose(); if (ctx.viewer === viewer) ctx.viewer = null; return; }
       viewer.setAnnotations(marks);
       showDimensions('preview', info);
       statusText('preview', '');
+      const modalDfmSlot = $('#item-modal-dfm-slot');
+      if (modalDfmSlot && !item.meta?.quanzhouDfm && info.dfmGeometry && (isCncRow(row) || itemCategory(item) === 'CNC')) {
+        const liveDfm = evaluateQuanzhou68Dfm({
+          geometry: info.dfmGeometry,
+          fileSizeBytes: info.fileSizeBytes || buffer.byteLength,
+          fileName: item.fileName || item.name || '',
+          material: item.material || '',
+          surface: item.meta?.surface || detailSpecs(item.spec).surface || '',
+          threads: item.threads || [],
+          quantity: item.quantity || 1,
+        });
+        modalDfmSlot.innerHTML = renderQuanzhouDfmPanel(liveDfm, { esc, icon, cncChannel: row.cncChannel || '', compact: false });
+      }
     } catch (error) {
       if (abortError(error) || signal.aborted || itemModal !== ctx) return;
       statusText('preview', viewerError(error), true);
@@ -3386,11 +3544,15 @@ function showInput(form, selector, control, show) {
 }
 function saveFormTyping(element) {
   const form = element.form;
-  if (form?.id === 'cart-form' && ['title', 'notes', 'teamId', 'supersedesRequestId', 'procurementChannel'].includes(element.name)) {
+  if (form?.id === 'cart-form' && ['title', 'notes', 'teamId', 'supersedesRequestId', 'procurementChannel', 'cncChannel'].includes(element.name)) {
     cart()[element.name] = element.value;
-    if (element.name === 'procurementChannel') {
+    if (element.name === 'procurementChannel' || element.name === 'cncChannel') {
       for (const lbl of form.querySelectorAll('.pc-channel-option')) {
         lbl.classList.toggle('is-selected', Boolean(lbl.querySelector('input:checked')));
+      }
+      if (element.name === 'cncChannel') {
+        refreshCartDfmSummaryDom();
+        refreshMachineQuanzhouDfm();
       }
     }
     if (element.name === 'supersedesRequestId') {
