@@ -1,4 +1,5 @@
 import { db, now, listAccountAccess, getAccountAccess } from './store.mjs';
+import { runTx } from './core/tx.mjs';
 import { authProvider } from './config.mjs';
 import { fail } from './auth.mjs';
 
@@ -31,17 +32,8 @@ export function field(value, max, label, required = true) {
     fail(400, `${label}无效。`);
   return value.trim();
 }
-export function transaction(fn) {
-  if (db.isTransaction) return fn();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const value = fn();
-    db.exec('COMMIT');
-    return value;
-  } catch (error) {
-    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
+export function transaction(work) {
+  return runTx(work);
 }
 export function nextNumber(repo) {
   return db

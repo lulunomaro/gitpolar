@@ -1,10 +1,16 @@
-import { randomBytes } from 'node:crypto';
 import { db, getAccountAccess, getUser, now } from './store.mjs';
 import { authProvider, personalWorkspacesEnabled } from './config.mjs';
-import { requestOrigin } from './request-origin.mjs';
-import { HttpError, body, fail, hash, json } from './auth.mjs';
+import { fail } from './auth.mjs';
 import { getAgencyAccount, listAgencyAccounts, toAgencyUser } from './agency.mjs';
 import { procurementService } from './procurement.mjs';
+import {
+  assertMcpObjectArgs,
+  cleanMcpText,
+  createMcpTransportHandler,
+  issueMcpTokenMaterial,
+  normalizeMcpExpiry,
+  parseMcpJsonArray,
+} from './core/mcp-engine.mjs';
 
 export const MCP_ENDPOINT_PATH = '/mcp/procurement';
 export const MCP_TOKEN_PREFIX = 'gpp_mcp_';
@@ -19,16 +25,6 @@ export const MCP_SCOPES = [
 ];
 
 const SCOPE_SET = new Set(MCP_SCOPES.map(item => item.id));
-const SUPPORTED_PROTOCOLS = ['2025-03-26', '2024-11-05'];
-const MAX_BODY_BYTES = 1024 * 1024;
-const AUTH_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const AUTH_FAIL_LIMIT = 30;
-const TOKEN_RATE_WINDOW_MS = 60 * 1000;
-const TOKEN_RATE_LIMIT = 120;
-const AUDIT_RETENTION_DAYS = 90;
-
-const authFailuresByIp = new Map();
-const callsByToken = new Map();
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS procurement_mcp_tokens (
@@ -62,23 +58,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS procurement_mcp_audit_time ON procurement_mcp_audit(created_at DESC);
 `);
 
-function cleanText(value, max, label, required = false) {
-  const result = value == null ? '' : String(value).trim();
-  if (result.length > max || result.includes('\0') || (required && !result)) {
-    fail(400, `${label}无效。`);
-  }
-  return result;
-}
-
-function parseJsonArray(raw) {
-  try {
-    const parsed = JSON.parse(raw || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 function normalizeScopes(rawScopes, fallbackDefault = true) {
   if (rawScopes === undefined && fallbackDefault) return ['procurement:read'];
   if (!Array.isArray(rawScopes)) fail(400, '权限范围必须为数组。');
@@ -102,18 +81,6 @@ function normalizeTeamIds(rawTeams) {
   return unique;
 }
 
-function normalizeExpiry({ expiresAt, expiresInDays } = {}) {
-  if (expiresInDays !== undefined && expiresInDays !== null && expiresInDays !== '') {
-    const days = Number(expiresInDays);
-    if (!Number.isFinite(days) || days < 1 || days > 3650) fail(400, '有效期天数须在 1 至 3650 之间。');
-    return new Date(Date.now() + Math.trunc(days) * 24 * 60 * 60 * 1000).toISOString();
-  }
-  if (expiresAt === undefined || expiresAt === null || expiresAt === '') return null;
-  const parsed = Date.parse(String(expiresAt));
-  if (!Number.isFinite(parsed) || parsed <= Date.now()) fail(400, '过期时间必须晚于当前时间。');
-  return new Date(parsed).toISOString();
-}
-
 function formatTokenRow(row) {
   if (!row) return null;
   const expiresMs = row.expiresAt ? Date.parse(row.expiresAt) : null;
@@ -128,8 +95,8 @@ function formatTokenRow(row) {
     isAgency: Boolean(row.isAgency),
     agencyEnabled: row.isAgency ? Boolean(row.agencyEnabled) : null,
     company: row.company || '',
-    scopes: parseJsonArray(row.scopes),
-    teamIds: parseJsonArray(row.teamIds),
+    scopes: parseMcpJsonArray(row.scopes),
+    teamIds: parseMcpJsonArray(row.teamIds),
     enabled: Boolean(row.enabled),
     expired,
     expiresAt: row.expiresAt || null,
@@ -233,20 +200,18 @@ function resolveBindableUser(userId) {
 
 export function createProcurementMcpToken({ userId, name, scopes, teamIds = [], expiresAt, expiresInDays, createdBy = null }) {
   const bound = resolveBindableUser(userId);
-  const cleanName = cleanText(name, 100, '令牌名称', true);
+  const cleanName = cleanMcpText(name, 100, '令牌名称', true);
   const normalizedScopes = normalizeScopes(scopes, true);
   const normalizedTeams = normalizeTeamIds(teamIds);
-  const normalizedExpiry = normalizeExpiry({ expiresAt, expiresInDays });
-  const id = randomBytes(12).toString('hex');
-  const plaintextToken = `${MCP_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
-  const tokenPrefix = `${plaintextToken.slice(0, 14)}…`;
+  const normalizedExpiry = normalizeMcpExpiry({ expiresAt, expiresInDays });
+  const { id, plaintextToken, tokenHash, tokenPrefix } = issueMcpTokenMaterial(MCP_TOKEN_PREFIX);
   const at = now();
   db.prepare(`
     INSERT INTO procurement_mcp_tokens(
       id, hash, token_prefix, name, user_id, scopes, team_ids, enabled, expires_at, created_by, created_at, updated_at
     ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
   `).run(
-    id, hash(plaintextToken), tokenPrefix, cleanName, bound.id,
+    id, tokenHash, tokenPrefix, cleanName, bound.id,
     JSON.stringify(normalizedScopes), JSON.stringify(normalizedTeams),
     normalizedExpiry, createdBy ?? null, at, at,
   );
@@ -260,7 +225,7 @@ export function updateProcurementMcpToken(id, patch = {}) {
   if (!/^[a-f0-9]{12,64}$/.test(String(id || ''))) fail(404, '找不到指定的采购 MCP 令牌。');
   const existing = selectTokenRow(id);
   if (!existing) fail(404, '找不到指定的采购 MCP 令牌。');
-  const nextName = patch.name !== undefined ? cleanText(patch.name, 100, '令牌名称', true) : existing.name;
+  const nextName = patch.name !== undefined ? cleanMcpText(patch.name, 100, '令牌名称', true) : existing.name;
   const nextScopes = patch.scopes !== undefined ? JSON.stringify(normalizeScopes(patch.scopes, false)) : existing.scopes;
   const nextTeams = patch.teamIds !== undefined ? JSON.stringify(normalizeTeamIds(patch.teamIds)) : existing.teamIds;
   let nextEnabled = existing.enabled;
@@ -270,7 +235,7 @@ export function updateProcurementMcpToken(id, patch = {}) {
   }
   let nextExpiry = existing.expiresAt;
   if (patch.expiresAt !== undefined || patch.expiresInDays !== undefined) {
-    nextExpiry = normalizeExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
+    nextExpiry = normalizeMcpExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
   }
   db.prepare(`
     UPDATE procurement_mcp_tokens
@@ -285,53 +250,6 @@ export function deleteProcurementMcpToken(id) {
   const changed = db.prepare('DELETE FROM procurement_mcp_tokens WHERE id=?').run(id).changes;
   if (!changed) fail(404, '找不到指定的采购 MCP 令牌。');
   return { deleted: true, id };
-}
-
-function pruneWindow(map, key, windowMs, at = Date.now()) {
-  const cutoff = at - windowMs;
-  const values = (map.get(key) || []).filter(ts => ts > cutoff);
-  if (values.length) map.set(key, values);
-  else map.delete(key);
-  return values;
-}
-
-function checkIpAuthLimit(ip) {
-  const values = pruneWindow(authFailuresByIp, ip, AUTH_FAIL_WINDOW_MS);
-  if (values.length >= AUTH_FAIL_LIMIT) {
-    return { allowed: false, retryAfter: Math.max(1, Math.ceil((values[0] + AUTH_FAIL_WINDOW_MS - Date.now()) / 1000)) };
-  }
-  return { allowed: true };
-}
-
-function recordIpAuthFailure(ip) {
-  const at = Date.now();
-  const values = pruneWindow(authFailuresByIp, ip, AUTH_FAIL_WINDOW_MS, at);
-  values.push(at);
-  authFailuresByIp.set(ip, values);
-}
-
-function checkTokenRateLimit(tokenId) {
-  const at = Date.now();
-  const values = pruneWindow(callsByToken, tokenId, TOKEN_RATE_WINDOW_MS, at);
-  if (values.length >= TOKEN_RATE_LIMIT) {
-    return { allowed: false, retryAfter: Math.max(1, Math.ceil((values[0] + TOKEN_RATE_WINDOW_MS - at) / 1000)) };
-  }
-  values.push(at);
-  callsByToken.set(tokenId, values);
-  return { allowed: true };
-}
-
-function recordAudit(tokenId, userId, method, toolName, status, detail, ip) {
-  try {
-    const cutoff = new Date(Date.now() - AUDIT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
-    db.prepare('DELETE FROM procurement_mcp_audit WHERE created_at < ?').run(cutoff);
-    db.prepare(`
-      INSERT INTO procurement_mcp_audit(token_id, user_id, method, tool_name, status, detail, ip, created_at)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(tokenId, userId, String(method || '').slice(0, 64), String(toolName || '').slice(0, 80), status, String(detail || '').slice(0, 240), String(ip || '').slice(0, 120), now());
-  } catch (error) {
-    console.error('procurement-mcp audit failed:', error.message);
-  }
 }
 
 async function resolveMcpActor(record) {
@@ -374,55 +292,6 @@ async function resolveMcpActor(record) {
   return procurementService.resolveActor(scopedUser);
 }
 
-async function authenticateMcpRequest(req, res, ip) {
-  const failLimit = checkIpAuthLimit(ip);
-  if (!failLimit.allowed) {
-    res.setHeader('Retry-After', String(failLimit.retryAfter));
-    fail(429, '无效 MCP 令牌尝试过于频繁，请稍后再试。');
-  }
-  const authHeader = String(req.headers.authorization || '').trim();
-  if (!authHeader.startsWith(`Bearer ${MCP_TOKEN_PREFIX}`)) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-procurement-mcp"');
-    fail(401, '缺少有效的采购 MCP Bearer 令牌（仅接受 gpp_mcp_ 专用令牌）。');
-  }
-  const rawToken = authHeader.slice('Bearer '.length).trim();
-  const record = db.prepare('SELECT * FROM procurement_mcp_tokens WHERE hash=?').get(hash(rawToken));
-  if (!record || !record.enabled) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-procurement-mcp"');
-    fail(401, '采购 MCP 令牌无效或已停用。');
-  }
-  if (record.expires_at) {
-    const expiresMs = Date.parse(record.expires_at);
-    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
-      recordIpAuthFailure(ip);
-      res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-procurement-mcp"');
-      fail(401, '采购 MCP 令牌已过期。');
-    }
-  }
-  const actor = await resolveMcpActor(record);
-  if (!actor) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-procurement-mcp"');
-    fail(401, '采购 MCP 令牌绑定的账号已停用或失去访问资格。');
-  }
-  const rate = checkTokenRateLimit(record.id);
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfter));
-    fail(429, '采购 MCP 请求过于频繁，请稍后重试。');
-  }
-  const at = now();
-  db.prepare('UPDATE procurement_mcp_tokens SET last_used_at=?, last_used_ip=? WHERE id=?').run(at, String(ip).slice(0, 120), record.id);
-  return {
-    tokenId: record.id,
-    tokenName: record.name,
-    scopes: new Set(parseJsonArray(record.scopes)),
-    teamIds: parseJsonArray(record.team_ids),
-    actor,
-  };
-}
-
 function assertTeamAllowed(teamIds, teamId) {
   if (!teamIds.length) return;
   if (!teamId || !teamIds.includes(teamId)) {
@@ -445,11 +314,7 @@ function makeSearchParams(args = {}, keys = []) {
   return params;
 }
 
-function assertObjectArgs(args) {
-  if (args == null) return {};
-  if (typeof args !== 'object' || Array.isArray(args)) fail(400, '工具参数必须为对象。');
-  return args;
-}
+const assertObjectArgs = args => assertMcpObjectArgs(args, '工具参数必须为对象。');
 
 const TOOLS = [
   {
@@ -530,7 +395,7 @@ const TOOLS = [
     },
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
-      const requestId = cleanText(args.requestId, 64, '采购申请 ID', true);
+      const requestId = cleanMcpText(args.requestId, 64, '采购申请 ID', true);
       const allowTrashed = Boolean(args.includeTrashed);
       return procurementService.transaction(() => {
         const header = procurementService.requestHeader(ctx.actor, requestId, { allowTrashed });
@@ -756,7 +621,7 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       const { requestId, ...input } = args;
-      const cleanId = cleanText(requestId, 64, '采购申请 ID', true);
+      const cleanId = cleanMcpText(requestId, 64, '采购申请 ID', true);
       return procurementService.transaction(() => {
         const header = procurementService.requestHeader(ctx.actor, cleanId);
         assertTeamAllowed(ctx.teamIds, header.teamId);
@@ -783,7 +648,7 @@ const TOOLS = [
     },
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
-      const cleanId = cleanText(args.requestId, 64, '采购申请 ID', true);
+      const cleanId = cleanMcpText(args.requestId, 64, '采购申请 ID', true);
       const mode = String(args.mode || '');
       if (!['trash', 'restore'].includes(mode)) fail(400, 'mode 必须为 trash 或 restore。');
       return procurementService.transaction(() => {
@@ -822,7 +687,7 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       const { requestId, ...input } = args;
-      const cleanId = cleanText(requestId, 64, '采购申请 ID', true);
+      const cleanId = cleanMcpText(requestId, 64, '采购申请 ID', true);
       return procurementService.transaction(() => {
         const header = procurementService.requestHeader(ctx.actor, cleanId);
         assertTeamAllowed(ctx.teamIds, header.teamId);
@@ -871,7 +736,7 @@ const TOOLS = [
     },
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
-      const batchId = cleanText(args.batchId, 64, '报价批次 ID', true);
+      const batchId = cleanMcpText(args.batchId, 64, '报价批次 ID', true);
       return procurementService.transaction(() => {
         const batch = procurementService.quotes.batch(ctx.actor, batchId);
         if (ctx.teamIds.length) {
@@ -918,7 +783,7 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       const { batchId, ...input } = args;
-      const cleanId = cleanText(batchId, 64, '报价批次 ID', true);
+      const cleanId = cleanMcpText(batchId, 64, '报价批次 ID', true);
       return procurementService.transaction(() => {
         if (ctx.teamIds.length) {
           const existing = procurementService.quotes.batch(ctx.actor, cleanId);
@@ -957,12 +822,12 @@ const TOOLS = [
     execute(ctx, rawArgs) {
       const args = assertObjectArgs(rawArgs);
       const { requestId, operation, parcelId, ...payload } = args;
-      const cleanReqId = cleanText(requestId, 64, '采购申请 ID', true);
+      const cleanReqId = cleanMcpText(requestId, 64, '采购申请 ID', true);
       return procurementService.transaction(() => {
         const header = procurementService.requestHeader(ctx.actor, cleanReqId);
         assertTeamAllowed(ctx.teamIds, header.teamId);
         if (operation === 'add') return procurementService.logistics.addParcel(ctx.actor, cleanReqId, payload);
-        const cleanParcelId = cleanText(parcelId, 64, '包裹 ID', true);
+        const cleanParcelId = cleanMcpText(parcelId, 64, '包裹 ID', true);
         if (operation === 'update') return procurementService.logistics.updateParcel(ctx.actor, cleanReqId, cleanParcelId, payload);
         if (operation === 'remove') return procurementService.logistics.removeParcel(ctx.actor, cleanReqId, cleanParcelId);
         fail(400, 'operation 必须为 add、update 或 remove。');
@@ -971,104 +836,46 @@ const TOOLS = [
   },
 ];
 
-const TOOL_BY_NAME = new Map(TOOLS.map(tool => [tool.name, tool]));
-
-function sendRpc(res, id, result) {
-  json(res, { jsonrpc: '2.0', id: id ?? null, result }, 200);
-}
-
-function sendRpcError(res, id, code, message, status = 200) {
-  json(res, { jsonrpc: '2.0', id: id ?? null, error: { code, message } }, status);
-}
-
-export async function handleProcurementMcp(req, res) {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Vary', 'Authorization');
-
-  const reqOrigin = req.headers.origin;
-  if (reqOrigin && reqOrigin !== requestOrigin().origin) {
-    fail(403, '禁止跨站来源访问采购 MCP 接口。');
-  }
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    fail(405, '采购 MCP 端点仅支持 POST JSON-RPC 2.0 请求。');
-  }
-
-  const ip = req.socket?.remoteAddress || 'unknown';
-  const ctx = await authenticateMcpRequest(req, res, ip);
-
-  let payload;
-  try {
-    payload = await body(req, MAX_BODY_BYTES);
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 413) throw error;
-    return sendRpcError(res, null, -32700, 'JSON-RPC 请求体解析失败。', 400);
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.jsonrpc !== '2.0' || typeof payload.method !== 'string') {
-    return sendRpcError(res, payload?.id ?? null, -32600, '无效的 JSON-RPC 2.0 请求。', 400);
-  }
-
-  const hasId = Object.hasOwn(payload, 'id') && payload.id !== undefined;
-  const id = payload.id;
-  const method = payload.method;
-
-  if (!hasId || method.startsWith('notifications/')) {
-    res.writeHead(202).end();
-    return;
-  }
-
-  if (method === 'initialize') {
-    const requested = typeof payload.params?.protocolVersion === 'string' ? payload.params.protocolVersion : '';
-    const protocolVersion = SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0];
-    recordAudit(ctx.tokenId, ctx.actor.id, method, '', 'ok', `protocol=${protocolVersion}`, ip);
-    return sendRpc(res, id, {
-      protocolVersion,
-      capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'gitpolar-procurement-mcp', version: '1.0.0' },
-      instructions: 'Gitpolar 采购专用只隔离 MCP 服务。所有操作受令牌 scopes、绑定账号实时采购职责与车组白名单三重约束。',
-    });
-  }
-
-  if (method === 'ping') {
-    return sendRpc(res, id, {});
-  }
-
-  if (method === 'tools/list') {
-    const tools = TOOLS
-      .filter(tool => ctx.scopes.has(tool.scope))
-      .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-    recordAudit(ctx.tokenId, ctx.actor.id, method, '', 'ok', `count=${tools.length}`, ip);
-    return sendRpc(res, id, { tools });
-  }
-
-  if (method === 'tools/call') {
-    const toolName = typeof payload.params?.name === 'string' ? payload.params.name : '';
-    const tool = TOOL_BY_NAME.get(toolName);
-    if (!tool) {
-      recordAudit(ctx.tokenId, ctx.actor.id, method, toolName, 'denied', '未知工具', ip);
-      return sendRpcError(res, id, -32602, `未知采购 MCP 工具：${toolName}`);
-    }
-    if (!ctx.scopes.has(tool.scope)) {
-      const msg = `权限不足：当前 MCP 令牌未授予 ${tool.scope} 权限。`;
-      recordAudit(ctx.tokenId, ctx.actor.id, method, toolName, 'denied', msg, ip);
-      return sendRpc(res, id, { content: [{ type: 'text', text: msg }], isError: true });
-    }
-    try {
-      const result = await tool.execute(ctx, payload.params?.arguments);
-      recordAudit(ctx.tokenId, ctx.actor.id, method, toolName, 'ok', 'success', ip);
-      return sendRpc(res, id, {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        structuredContent: result,
-      });
-    } catch (error) {
-      const status = error instanceof HttpError ? (error.status === 403 ? 'denied' : 'error') : 'error';
-      const message = error instanceof HttpError ? error.message : '采购 MCP 工具执行失败。';
-      if (!(error instanceof HttpError)) console.error('procurement-mcp tool failed:', toolName, error.message);
-      recordAudit(ctx.tokenId, ctx.actor.id, method, toolName, status, message, ip);
-      return sendRpc(res, id, { content: [{ type: 'text', text: message }], isError: true });
-    }
-  }
-
-  return sendRpcError(res, id, -32601, `不支持的 MCP 方法：${method}`);
-}
+export const handleProcurementMcp = createMcpTransportHandler({
+  label: 'procurement-mcp',
+  serverInfo: { name: 'gitpolar-procurement-mcp', version: '1.0.0' },
+  instructions: 'Gitpolar 采购专用只隔离 MCP 服务。所有操作受令牌 scopes、绑定账号实时采购职责与车组白名单三重约束。',
+  supportedProtocols: ['2025-03-26', '2024-11-05'],
+  capabilities: { tools: { listChanged: false } },
+  allowDelete: false,
+  allowBatch: false,
+  maxBodyBytes: 1024 * 1024,
+  originErrorMessage: '禁止跨站来源访问采购 MCP 接口。',
+  methodNotAllowedMessage: '采购 MCP 端点仅支持 POST JSON-RPC 2.0 请求。',
+  tokenPrefix: MCP_TOKEN_PREFIX,
+  tokenTable: 'procurement_mcp_tokens',
+  auditTable: 'procurement_mcp_audit',
+  realm: 'gitpolar-procurement-mcp',
+  authFailLimit: 30,
+  authFailWindowMs: 15 * 60 * 1000,
+  tokenRateLimit: 120,
+  tokenRateWindowMs: 60 * 1000,
+  auditRetentionDays: 90,
+  resolveContext: async (record) => {
+    const actor = await resolveMcpActor(record);
+    if (!actor) return null;
+    return {
+      actor,
+      userId: actor.id,
+      scopes: new Set(parseMcpJsonArray(record.scopes)),
+      teamIds: parseMcpJsonArray(record.team_ids),
+    };
+  },
+  tools: TOOLS,
+  formatScopeDenied: (tool) => `权限不足：当前 MCP 令牌未授予 ${tool.scope} 权限。`,
+  unknownToolMessage: (toolName) => `未知采购 MCP 工具：${toolName}`,
+  fallbackErrorMessage: '采购 MCP 工具执行失败。',
+  authMessages: {
+    authRateLimited: '无效 MCP 令牌尝试过于频繁，请稍后再试。',
+    missingToken: '缺少有效的采购 MCP Bearer 令牌（仅接受 gpp_mcp_ 专用令牌）。',
+    invalidToken: '采购 MCP 令牌无效或已停用。',
+    expiredToken: '采购 MCP 令牌已过期。',
+    inactiveAccount: '采购 MCP 令牌绑定的账号已停用或失去访问资格。',
+    tokenRateLimited: '采购 MCP 请求过于频繁，请稍后重试。',
+  },
+});

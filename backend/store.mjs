@@ -2,6 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dataRoot, dbPath } from './config.mjs';
 import { prepareFeishuAccounts } from './feishu-access.mjs';
+import { ensureColumn } from './core/migrations.mjs';
+import { ensureOrgCoreTables } from './core/schema-org.mjs';
+
+export { ensureColumn };
 mkdirSync(dataRoot, { recursive: true });
 export const db = new DatabaseSync(dbPath);
 db.exec('PRAGMA busy_timeout=5000');
@@ -58,23 +62,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS preferences (user_id INTEGER NOT NULL REFERENCES users(id), repo_id TEXT NOT NULL REFERENCES repos(id), kind TEXT NOT NULL CHECK(kind IN ('star','watch')), PRIMARY KEY(user_id,repo_id,kind));
   CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 `);
-// Recheck under the write lock when two workers upgrade an existing database together.
-export function ensureColumn(table, column, definition) {
-  const exists = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column);
-  if (exists()) return;
-  if (db.isTransaction) {
-    if (!exists()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    return;
-  }
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if (!exists()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
-}
+export const now = () => new Date().toISOString();
 ensureColumn('users', 'club_office', "TEXT NOT NULL DEFAULT '' CHECK(club_office IN ('','项管','社长','副社长'))");
 ensureColumn('sessions', 'provider', "TEXT NOT NULL DEFAULT 'local'");
 ensureColumn('repos', 'kind', "TEXT NOT NULL DEFAULT 'files'");
@@ -82,7 +70,6 @@ ensureColumn('repos', 'group_name', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('issues', 'completion', "TEXT NOT NULL DEFAULT 'todo' CHECK(completion IN ('todo','in_progress','done','deferred'))");
 ensureColumn('issues', 'completed_at', 'TEXT');
 ensureColumn('issues', 'completed_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
-export const now = () => new Date().toISOString();
 db.exec(`CREATE TABLE IF NOT EXISTS site_permission_setup (
     id INTEGER PRIMARY KEY CHECK(id=1), user_id INTEGER NOT NULL REFERENCES users(id)
   );
@@ -90,16 +77,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS site_permission_setup (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   previous_role TEXT NOT NULL CHECK(previous_role IN ('reader','writer'))
 );
-  CREATE TABLE IF NOT EXISTS pc_chiefs (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL DEFAULT ''
-);
-  CREATE TABLE IF NOT EXISTS pc_cainiao_managers (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL DEFAULT ''
-);
   CREATE VIEW IF NOT EXISTS site_administrators AS
     SELECT user_id FROM site_permission_setup UNION SELECT user_id FROM site_super_admins`);
+ensureOrgCoreTables();
 export const hasSuperAdminPolicy = () => Boolean(db.prepare('SELECT 1 FROM site_administrators LIMIT 1').get());
 export const siteMaintainerId = () => db.prepare('SELECT user_id FROM site_permission_setup WHERE id=1').get()?.user_id;
 const accounts = prepareFeishuAccounts(db, ensureColumn);
