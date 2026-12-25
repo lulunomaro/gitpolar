@@ -1,3 +1,9 @@
+import { existsSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
+
 export const MIME_BY_EXT = Object.freeze({
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -43,6 +49,33 @@ export function registerDirFiles(map, urlPrefix, files, srcDir = urlPrefix.repla
     const target = cleanSrcDir ? `${cleanSrcDir}/${file}` : file;
     map.set(`${cleanUrlPrefix}/${file}`, [target, mimeTypeFor(target)]);
   }
+}
+
+export function registerJsModuleTree(map, urlPrefix, srcDir = urlPrefix.replace(/^\/+|\/+$/g, ''), rootDir = REPO_ROOT) {
+  const cleanUrlPrefix = urlPrefix === '/' ? '' : `/${urlPrefix.replace(/^\/+|\/+$/g, '')}`;
+  const cleanSrcDir = srcDir.replace(/^\/+|\/+$/g, '');
+  const absBase = join(rootDir, ...cleanSrcDir.split('/'));
+  if (!existsSync(absBase)) return;
+  const walk = (absDir, relSuffix) => {
+    let entries;
+    try {
+      entries = readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+      const nextRel = relSuffix ? `${relSuffix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(join(absDir, entry.name), nextRel);
+      } else if (entry.isFile() && /^[A-Za-z0-9._-]+\.js$/.test(entry.name)) {
+        const target = `${cleanSrcDir}/${nextRel}`;
+        map.set(`${cleanUrlPrefix}/${nextRel}`, [target, MIME_BY_EXT['.js']]);
+      }
+    }
+  };
+  walk(absBase, '');
 }
 
 export function buildStaticAssetMap() {
@@ -211,6 +244,20 @@ export function buildStaticAssetMap() {
     'fonts/MonaSansVF.woff2',
     'fonts/MonaSans-OFL.txt',
   ], 'assets');
+
+  // Auto-register strictly allowlisted frontend ES module subdirectories
+  for (const modDir of [
+    'ui/core',
+    'ui/root',
+    'ui/github',
+    'serial/modules',
+    'exams/modules',
+    'homework/modules',
+    'admin/modules',
+    'tasks/modules',
+  ]) {
+    registerJsModuleTree(map, `/${modDir}`, modDir);
+  }
 
   return map;
 }
