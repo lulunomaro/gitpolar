@@ -122,6 +122,15 @@ export function buildStaticAssetMap() {
     'step-dimensions.js',
     'workspace-manifest.json',
   ]);
+  registerDirFiles(map, '/ui/core', [
+    'escape.js',
+    'storage.js',
+    'clipboard.js',
+    'lifecycle.js',
+    'notify-stream.js',
+    'android-bridge.js',
+    'modal.js',
+  ]);
 
   // Albums workbench
   registerPage(map, 'albums', { includeIndexHtml: false });

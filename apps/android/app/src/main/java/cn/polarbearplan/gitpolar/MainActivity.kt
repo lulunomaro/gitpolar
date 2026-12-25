@@ -125,11 +125,7 @@ class MainActivity : AppCompatActivity() {
 
     inner class AndroidBridge {
         // Must NEVER call webView.* directly here because @JavascriptInterface runs on 'JavaBridge' background thread!
-        private fun isAllowedOrigin(): Boolean {
-            val host = Uri.parse(latestWebUrl).host.orEmpty()
-            val baseHost = Uri.parse(baseUrl()).host.orEmpty()
-            return host.isNotBlank() && (host.equals(baseHost, true) || host in setOf("work.polarbearplan.cn", "10.24.4.208", "gitpolar.10-24-4-208.sslip.io"))
-        }
+        private fun isAllowedOrigin(): Boolean = UrlRouter.isTrustedOrigin(latestWebUrl, baseUrl())
 
         @JavascriptInterface
         fun getInfo(): String {
@@ -239,11 +235,14 @@ class MainActivity : AppCompatActivity() {
             }
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.allowFileAccess = true
+            settings.allowFileAccess = false
             settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.userAgentString += " GitpolarAndroid/${UpdateChecker.installedVersionName(this@MainActivity)}"
+            val safeVersionName = UpdateChecker.installedVersionName(this@MainActivity)
+                .replace(Regex("\\s+"), "")
+                .ifBlank { "1.0.0" }
+            settings.userAgentString += " GitpolarAndroid/$safeVersionName"
             addJavascriptInterface(AndroidBridge(), "GitpolarAndroid")
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -266,9 +265,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                val request = android.app.DownloadManager.Request(Uri.parse(url)).apply {
-                    addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url).orEmpty())
-                    addRequestHeader("User-Agent", userAgent)
+                val downloadUri = runCatching { Uri.parse(url) }.getOrNull() ?: return@DownloadListener
+                if (downloadUri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return@DownloadListener
+                val currentBase = baseUrl()
+                val request = android.app.DownloadManager.Request(downloadUri).apply {
+                    if (UrlRouter.isTrustedOrigin(url, currentBase)) {
+                        val cookie = CookieManager.getInstance().getCookie(url).orEmpty()
+                        if (cookie.isNotBlank()) {
+                            addRequestHeader("Cookie", cookie)
+                        }
+                    }
+                    if (!userAgent.isNullOrBlank()) {
+                        addRequestHeader("User-Agent", userAgent)
+                    }
                     setMimeType(mimeType)
                     setTitle(contentDisposition ?: "Gitpolar 下载")
                     setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -331,9 +340,14 @@ class MainActivity : AppCompatActivity() {
         val openUrlExtra = intent?.getStringExtra(EXTRA_OPEN_URL)
         when {
             intent?.data?.let(UrlRouter::parseAppAuthCallback) != null -> handleAuthCallbackIntent(intent)
-            !openUrlExtra.isNullOrBlank() -> { latestWebUrl = openUrlExtra; webView.loadUrl(openUrlExtra) }
+            !openUrlExtra.isNullOrBlank() -> {
+                val target = if (UrlRouter.isTrustedOrigin(openUrlExtra, baseUrl())) openUrlExtra else homeUrl()
+                latestWebUrl = target
+                webView.loadUrl(target)
+            }
             else -> {
-                val initial = prefs.getString("url", homeUrl()) ?: homeUrl()
+                val saved = prefs.getString("url", homeUrl()) ?: homeUrl()
+                val initial = if (UrlRouter.isTrustedOrigin(saved, baseUrl())) saved else homeUrl()
                 latestWebUrl = initial
                 webView.loadUrl(initial)
             }
@@ -422,7 +436,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun route(uri: Uri): Boolean {
         val currentHost = Uri.parse(currentUrl()).host.orEmpty()
-        if (UrlRouter.isFeishuAuthStart(uri, currentHost)) { beginAppFeishuAuth(uri); return true }
+        if (UrlRouter.isTrustedOrigin(uri.toString(), baseUrl()) && UrlRouter.isFeishuAuthStart(uri, currentHost)) { beginAppFeishuAuth(uri); return true }
         if (UrlRouter.parseAppAuthCallback(uri) != null) { handleAuthCallbackIntent(Intent(Intent.ACTION_VIEW, uri)); return true }
         if (uri.scheme in listOf("feishu", "lark", "intent")) { runCatching { startActivity(UrlRouter.externalIntent(uri)) }; return true }
         if (UrlRouter.shouldStayInApp(uri, currentHost)) return false
@@ -445,22 +459,50 @@ class MainActivity : AppCompatActivity() {
     private fun handleAuthCallbackIntent(callbackIntent: Intent?) {
         val openUrlExtra = callbackIntent?.getStringExtra(EXTRA_OPEN_URL)
         if (!openUrlExtra.isNullOrBlank()) {
-            webView.loadUrl(openUrlExtra)
+            val target = if (UrlRouter.isTrustedOrigin(openUrlExtra, baseUrl())) openUrlExtra else homeUrl()
+            latestWebUrl = target
+            webView.loadUrl(target)
             return
         }
         val callback = callbackIntent?.data?.let(UrlRouter::parseAppAuthCallback) ?: return
         if (!callback.ticket.isNullOrBlank()) {
-            val verifier = prefs.getString(pendingVerifierKey, null); val origin = prefs.getString(pendingOriginKey, null); val expires = prefs.getLong(pendingExpiresKey, 0L); clearPendingAuth()
-            if (verifier.isNullOrBlank() || origin.isNullOrBlank() || expires < System.currentTimeMillis()) { showToastBanner("飞书登录已超时，请重试"); webView.loadUrl(homeUrl()); return }
-            webView.loadUrl(Uri.parse(origin.trimEnd('/') + "/auth/app-exchange").buildUpon().appendQueryParameter("ticket", callback.ticket).appendQueryParameter("verifier", verifier).build().toString()); return
+            val verifier = prefs.getString(pendingVerifierKey, null)
+            val origin = prefs.getString(pendingOriginKey, null)
+            val expires = prefs.getLong(pendingExpiresKey, 0L)
+            clearPendingAuth()
+            if (verifier.isNullOrBlank() || origin.isNullOrBlank() || expires < System.currentTimeMillis() || !UrlRouter.isTrustedOrigin(origin, baseUrl())) {
+                showToastBanner("飞书登录已超时，请重试")
+                val fallback = homeUrl()
+                latestWebUrl = fallback
+                webView.loadUrl(fallback)
+                return
+            }
+            val exchangeUrl = Uri.parse(origin.trimEnd('/') + "/auth/app-exchange")
+                .buildUpon()
+                .appendQueryParameter("ticket", callback.ticket)
+                .appendQueryParameter("verifier", verifier)
+                .build()
+                .toString()
+            latestWebUrl = exchangeUrl
+            webView.loadUrl(exchangeUrl)
+            return
         }
-        if (!callback.error.isNullOrBlank()) { clearPendingAuth(); showToastBanner(authErrorMessage(callback.error)); webView.loadUrl(homeUrl()) }
+        if (!callback.error.isNullOrBlank()) {
+            clearPendingAuth()
+            showToastBanner(authErrorMessage(callback.error))
+            val fallback = homeUrl()
+            latestWebUrl = fallback
+            webView.loadUrl(fallback)
+        }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleAuthCallbackIntent(intent) }
 
     private fun switchBaseUrl() {
         val next = if (baseUrl().startsWith("https://")) "http://10.24.4.208:4317" else "https://work.polarbearplan.cn"
-        prefs.edit().putString("baseUrl", next).putString("url", next + "/login/?returnTo=%2F%23%2Fworkbench").apply(); webView.loadUrl(homeUrl())
+        val nextHome = next + "/login/?returnTo=%2F%23%2Fworkbench"
+        prefs.edit().putString("baseUrl", next).putString("url", nextHome).apply()
+        latestWebUrl = nextHome
+        webView.loadUrl(nextHome)
     }
     private fun launchFileChooser(withCamera: Boolean, image: Boolean) {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (image) "image/*" else "*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -598,26 +640,25 @@ class MainActivity : AppCompatActivity() {
     }
     private fun scheduleUpdateCheck() { scope.launch { delay(1500); checkForUpdate(false) } }
     private fun syncWebDockPadding(url: String, dockEnabled: Boolean = PushPrefs.isDockEnabled(this)) {
-        if (!::webView.isInitialized) return
-        val host = Uri.parse(url).host.orEmpty()
-        val baseHost = Uri.parse(baseUrl()).host.orEmpty()
-        if (host.isBlank() || !(host.equals(baseHost, true) || host in setOf("work.polarbearplan.cn", "10.24.4.208", "gitpolar.10-24-4-208.sslip.io"))) return
+        if (!::webView.isInitialized || !UrlRouter.isTrustedOrigin(url, baseUrl())) return
         val paddingJs = PushPrefs.webDockPaddingScript(dockEnabled)
         webView.evaluateJavascript("(function(){var b=document.body;if(!b)return;$paddingJs})();", null)
     }
 
     private fun injectGlassCssIfAllowed(url: String) {
-        if (!Uri.parse(url).host.orEmpty().equals(Uri.parse(baseUrl()).host.orEmpty(), true)) return
+        if (!UrlRouter.isTrustedOrigin(url, baseUrl())) return
         val theme = if (palette.isDark) "dark" else "light"
         val paddingJs = PushPrefs.webDockPaddingScript(PushPrefs.isDockEnabled(this))
         webView.evaluateJavascript("(function(){var h=document.documentElement;if(!h)return;h.dataset.theme='$theme';try{localStorage.setItem('theme','$theme')}catch(e){}var b=document.body;if(!b)return;${paddingJs}b.style.setProperty('scroll-behavior','smooth');b.style.setProperty('overscroll-behavior-y','contain');})();", null)
     }
 
     private fun syncAuthAndPushState(url: String) {
+        val currentBase = baseUrl()
+        if (!UrlRouter.isTrustedOrigin(url, currentBase)) return
         val host = Uri.parse(url).host.orEmpty()
-        val baseHost = Uri.parse(baseUrl()).host.orEmpty()
+        val baseHost = Uri.parse(currentBase).host.orEmpty()
         if (!host.equals(baseHost, true)) return
-        val cookie = CookieManager.getInstance().getCookie(baseUrl()).orEmpty()
+        val cookie = CookieManager.getInstance().getCookie(currentBase).orEmpty()
         if (cookie.isBlank()) {
             PushPrefs.clearSession(this)
             GitpolarPushService.stop(this)
@@ -727,7 +768,7 @@ class MainActivity : AppCompatActivity() {
         GitpolarPushService.clearUnreadNotifications(this)
         updateDockBadge(PushPrefs.getUnreadCount(this))
         UpdateManager.resumePendingInstallIfPermitted(this)
-        if (::webView.isInitialized) {
+        if (::webView.isInitialized && UrlRouter.isTrustedOrigin(webView.url ?: latestWebUrl, baseUrl())) {
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('gitpolar:android-resume'));", null)
         }
         backdropHost.scheduleDockCapture(260L)
