@@ -1,18 +1,16 @@
+import { esc } from '../ui/core/escape.js';
 import {
   isDialogBackdropClick,
   markDialogOpened,
   shellIcon as icon,
   trackDialogBackdropPointer,
-} from '/ui/navigation.js';
+} from '../ui/navigation.js';
 
 const app = document.querySelector('#collab-docs-app');
 const dialog = document.querySelector('#cd-dialog');
 const lightbox = document.querySelector('#cd-lightbox');
 trackDialogBackdropPointer(lightbox);
 const toastEl = document.querySelector('#cd-toast');
-
-const esc = value =>
-  String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
 const enc = encodeURIComponent;
 const peerId = Math.random().toString(36).slice(2, 10);

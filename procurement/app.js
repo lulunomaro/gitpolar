@@ -28,7 +28,9 @@ import { createQuoteView, quoteLabel } from './quotes.js';
 import { createWorkbench } from './workbench.js';
 import { mountCainiaoManagers, mountChiefEditors, mountCncEditors, mountTeamLeaders } from './leader-editor.js';
 import { cartStorageKey, mountProcurementTabs, procurementIcon as icon, readStoredCart } from './navigation.js';
-import { isDialogBackdropClick, markDialogOpened, trackDialogBackdropPointer } from '/ui/navigation.js';
+import { writeClipboardText } from '../ui/core/clipboard.js';
+import { esc } from '../ui/core/escape.js';
+import { isDialogBackdropClick, markDialogOpened, trackDialogBackdropPointer } from '../ui/navigation.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 const base = '/api/procurement';
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -44,7 +46,6 @@ const cncColors = { submitted: 'amber', approved: 'amber', rejected: 'red', orde
 const actionLabels = { create: '创建草稿', update: '修改申请', submit: '提交组长审批', withdraw: '主动撤回修改', approve: '组长审批通过', reject: '退回修改', chiefApprove: '采购审批通过', chiefReject: '采购退回', orderReject: '未下单退回', cncApprove: 'CNC负责人批通过（开始加工）', cncReject: 'CNC负责人退回', cncComplete: 'CNC加工完成（转入待入库）', cncProcessingReject: 'CNC加工中退回', reject_note: '补充退回备注', item_return: '单件退回', order: '登记下单', receive: '确认到货', parcel_add: '登记订单包裹', parcel_update: '更新物流与取件码', parcel_remove: '移除包裹', invoice_add: '上传公账发票', invoice_remove: '删除公账发票', stockItem: '拍照入库', stock: '整单已入库', trash: '撤销移入回收站', superseded: '被新单顶掉', restore: '从回收站恢复' };
 const formatter = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const enc = value => encodeURIComponent(String(value));
 const money = cents => formatter.format(Number(cents || 0) / 100);
 const time = value => value && Number.isFinite(Date.parse(value)) ? dateFormat.format(new Date(value)) : '—';
@@ -3906,8 +3907,8 @@ document.addEventListener('click', async event => {
     event.preventDefault();
     const code = copyBtn.dataset.copyCode || '';
     if (code) {
-      try { await navigator.clipboard.writeText(code); notify(`已复制取件码：${code}`); }
-      catch { notify(`取件码：${code}`); }
+      const copied = await writeClipboardText(code);
+      notify(copied ? `已复制取件码：${code}` : `取件码：${code}`);
     }
     return;
   }
@@ -4091,8 +4092,8 @@ document.addEventListener('click', async event => {
       case 'copy-spec': {
         const text = el.dataset.spec || '';
         if (text) {
-          try { await navigator.clipboard.writeText(text); notify(`已复制规格型号：${text}`); }
-          catch { notify(`规格型号：${text}`); }
+          const copied = await writeClipboardText(text);
+          notify(copied ? `已复制规格型号：${text}` : `规格型号：${text}`);
         }
         return;
       }

@@ -765,17 +765,161 @@ test('homework custom target members: selective visibility, validation, expected
 });
 
 test('homework frontend guards modal flash-close, transform-free native pickers, and safe tab navigation in Edge', async () => {
-  const appJs = await readFile(new URL('../homework/app.js', import.meta.url), 'utf8');
+  const { readdir } = await import('node:fs/promises');
+  const { createModalController, cloneData } = await import('../ui/core/modal.js');
+  const { state } = await import('../homework/modules/state.js');
+  const { runSafeNav } = await import('../homework/modules/workspace-shell.js');
+  const { parseHomeworkHash } = await import('../homework/app.js');
+
+  // 1. cloneData deep-clones JSON payloads safely without structuredClone
+  const sample = { text: '已提交源码', tags: ['c', { rev: 2 }] };
+  const cloned = cloneData(sample, {});
+  assert.deepEqual(cloned, sample);
+  cloned.tags[1].rev = 99;
+  assert.equal(sample.tags[1].rev, 2);
+  assert.deepEqual(cloneData(null, { empty: true }), { empty: true });
+  assert.deepEqual(cloneData(undefined, {}), {});
+
+  // 2. ui/core/modal.js: default allowBackdropClose = false & 260ms Edge double-click guard
+  const makeEmitter = () => {
+    const map = new Map();
+    return {
+      addEventListener(type, fn) {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        map.get(type)?.delete(fn);
+      },
+      emit(type, ev = {}) {
+        for (const fn of [...(map.get(type) || [])]) fn(ev);
+      },
+    };
+  };
+  let nowMs = 1000;
+  const rootEv = makeEmitter();
+  const docEv = makeEmitter();
+  const closeEv = makeEmitter();
+  const dialogBox = { focus() {} };
+  const closeBtn = {
+    addEventListener: closeEv.addEventListener,
+    removeEventListener: closeEv.removeEventListener,
+    focus() {},
+  };
+  const overlay = {
+    hidden: true,
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    addEventListener: rootEv.addEventListener,
+    removeEventListener: rootEv.removeEventListener,
+    querySelector(sel) {
+      if (sel === '[data-modal-close]') return closeBtn;
+      if (sel === '[role="dialog"]') return dialogBox;
+      return null;
+    },
+    querySelectorAll(sel) {
+      return sel === '[data-modal-close]' ? [closeBtn] : [];
+    },
+  };
+  const ctrl = createModalController({
+    overlayEl: overlay,
+    guardMs: 260,
+    closeDelayMs: 0,
+    boxClass: 'hw-modal-box',
+    doc: { activeElement: null, addEventListener: docEv.addEventListener, removeEventListener: docEv.removeEventListener },
+    raf: (fn) => fn(),
+    now: () => nowMs,
+  });
+
+  // Default allowBackdropClose = false refuses backdrop clicks even after > 260ms
+  ctrl.open({ title: '作业确认', bodyHtml: '<p>确认</p>' });
+  assert.equal(ctrl.isOpen(), true);
+  nowMs = 1600;
+  rootEv.emit('pointerdown', { target: overlay });
+  rootEv.emit('click', { target: overlay, detail: 1 });
+  docEv.emit('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(ctrl.isOpen(), true);
+
+  // With allowBackdropClose = true, guard blocks detail === 0, inside-out drag, and <= 260ms pass-through
+  nowMs = 2000;
+  ctrl.open({ title: '预览弹窗', bodyHtml: '<p>内容</p>', allowBackdropClose: true });
+  nowMs = 2260; // delta === 260 (not > 260)
+  rootEv.emit('pointerdown', { target: overlay });
+  rootEv.emit('click', { target: overlay, detail: 2 });
+  assert.equal(ctrl.isOpen(), true);
+
+  nowMs = 2500;
+  rootEv.emit('pointerdown', { target: overlay });
+  rootEv.emit('click', { target: overlay, detail: 0 });
+  assert.equal(ctrl.isOpen(), true);
+
+  rootEv.emit('pointerdown', { target: dialogBox });
+  rootEv.emit('click', { target: overlay, detail: 1 });
+  assert.equal(ctrl.isOpen(), true);
+
+  // Genuine backdrop click after > 260ms closes cleanly
+  nowMs = 2261;
+  rootEv.emit('pointerdown', { target: overlay });
+  rootEv.emit('click', { target: overlay, detail: 1 });
+  assert.equal(ctrl.isOpen(), false);
+  ctrl.dispose();
+
+  // 3. homework/modules/workspace-shell.js: runSafeNav catches async errors & restores active tab aria-selected
+  const tabAttrs = new Map([['list', 'false'], ['publish', 'true']]);
+  const mockTabs = ['list', 'publish'].map((kind) => ({
+    dataset: { kind },
+    setAttribute(attr, val) {
+      if (attr === 'aria-selected') tabAttrs.set(kind, val);
+    },
+  }));
+  const toasts = [];
+  state.view = 'list';
+  await runSafeNav(
+    async () => { throw new Error('网络抖动'); },
+    'publish',
+    {
+      rootEl: { querySelectorAll: (sel) => (sel === '.hw-nav-tab' ? mockTabs : []) },
+      onErrorToast: (msg) => toasts.push(msg),
+    },
+  );
+  assert.deepEqual(toasts, ['网络抖动']);
+  assert.equal(tabAttrs.get('list'), 'true');
+  assert.equal(tabAttrs.get('publish'), 'false');
+  assert.deepEqual(parseHomeworkHash('#/grade/ab-12/cd-34'), {
+    kind: 'grade',
+    params: { homeworkId: 'ab-12', submissionId: 'cd-34' },
+  });
+
+  // 4. Source audit across ui/core/modal.js, homework/app.js, and all 7 homework/modules/*.js
+  const modalJs = await readFile(new URL('../ui/core/modal.js', import.meta.url), 'utf8');
+  assert.equal(/\bstructuredClone\b/.test(modalJs), false, 'ui/core/modal.js must not use structuredClone');
+
+  const moduleEntries = (await readdir(new URL('../homework/modules/', import.meta.url)))
+    .filter((f) => f.endsWith('.js'))
+    .sort();
+  assert.deepEqual(moduleEntries, [
+    'state.js',
+    'view-approval.js',
+    'view-grading.js',
+    'view-lobby-work.js',
+    'view-publish.js',
+    'view-stats.js',
+    'workspace-shell.js',
+  ]);
+
+  const hwFiles = [
+    ['homework/app.js', new URL('../homework/app.js', import.meta.url)],
+    ...moduleEntries.map((f) => [`homework/modules/${f}`, new URL(`../homework/modules/${f}`, import.meta.url)]),
+  ];
+  for (const [label, fileUrl] of hwFiles) {
+    const src = await readFile(fileUrl, 'utf8');
+    assert.equal(/\bstructuredClone\b/.test(src), false, `${label} must use cloneData without structuredClone`);
+    assert.equal(/(?:from|import)\s*\(?['"]\//.test(src), false, `${label} must use relative ES module imports`);
+  }
+
+  // 5. CSS GPU & native picker guards on homework/styles.css
   const stylesCss = await readFile(new URL('../homework/styles.css', import.meta.url), 'utf8');
   const strippedCss = stylesCss.replace(/\/\*[\s\S]*?\*\//g, '');
-
-  assert.match(appJs, /function openModal\(\{\s*title,\s*bodyHtml,\s*footerHtml,\s*onMount,\s*allowBackdropClose = false,/);
-  assert.match(appJs, /backdropPointerDown/);
-  assert.match(appJs, /e\.detail > 0/);
-  assert.match(appJs, /\(Date\.now\(\) - openedAt\) > 260/);
-  assert.match(appJs, /function runSafeNav\(/);
-  assert.match(appJs, /function cloneData\(/);
-  assert.equal(/structuredClone/.test(appJs), false, 'homework/app.js should use safe cloneData');
   assert.equal(/backdrop-filter/.test(strippedCss), false, 'homework/styles.css must avoid full-screen backdrop-filter');
   assert.equal(/\.hw-modal-box\s*\{[^}]*scale\(/.test(strippedCss), false, '.hw-modal-box must stay transform-free for Edge native pickers');
 });

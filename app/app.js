@@ -1,3 +1,5 @@
+import { copyWithFeedback } from '../ui/core/clipboard.js';
+
 const $ = selector => document.querySelector(selector);
 const state = { sha256: '' };
 const formatBytes = bytes => {
@@ -24,8 +26,14 @@ async function loadRelease() {
 }
 $('#copy-sha').addEventListener('click', async event => {
   if (!state.sha256) return;
-  await navigator.clipboard.writeText(state.sha256);
-  event.currentTarget.textContent = '已复制 SHA-256';
-  setTimeout(() => { event.currentTarget.textContent = '复制 SHA-256'; }, 1800);
+  const buttonEl = event.currentTarget;
+  await copyWithFeedback(state.sha256, {
+    buttonEl,
+    doneText: '已复制 SHA-256',
+    durationMs: 1800,
+    onFailure() {
+      $('#status').textContent = `SHA-256：${state.sha256}`;
+    },
+  });
 });
 loadRelease().catch(error => { $('#status').textContent = '暂时无法读取发布信息，请稍后重试。'; $('#notes').textContent = error.message; });

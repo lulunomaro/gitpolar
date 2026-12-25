@@ -1,11 +1,9 @@
-import { shellIcon as icon } from '/ui/navigation.js';
+import { esc } from '../ui/core/escape.js';
+import { shellIcon as icon } from '../ui/navigation.js';
 
 const app = document.querySelector('#issue-app');
 const dialog = document.querySelector('#issue-dialog');
 const toastEl = document.querySelector('#issue-toast');
-
-const esc = value =>
-  String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
 const enc = encodeURIComponent;
 

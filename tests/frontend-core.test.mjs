@@ -1192,10 +1192,25 @@ test('static-manifest & source audit: all 7 /ui/core/*.js registered with zero i
     'modal.js',
   ];
 
-  // Original 162 static assets + 7 new ui/core/*.js = 169
-  assert.equal(staticAssets.size, 169, `expected 169 static assets (162 original + 7 core), got ${staticAssets.size}`);
-  // Spot-check original assets remain intact
-  for (const legacyPath of ['/', '/app.js', '/ui/navigation.js', '/ui/shell.js', '/ui/github.css', '/serial/offline.html', '/admin/admin.js']) {
+  // Original 162 static assets + 7 ui/core/*.js + modularized Wave 3/4 subdirectories
+  assert.ok(staticAssets.size >= 169, `expected >= 169 static assets, got ${staticAssets.size}`);
+  // Spot-check original assets and modularized subdirectories remain intact
+  for (const legacyPath of [
+    '/',
+    '/app.js',
+    '/ui/navigation.js',
+    '/ui/shell.js',
+    '/ui/github.css',
+    '/ui/root/store.js',
+    '/ui/github/settings.js',
+    '/serial/offline.html',
+    '/serial/modules/encoding.js',
+    '/exams/modules/guard-fsm.js',
+    '/homework/modules/state.js',
+    '/admin/admin.js',
+    '/admin/modules/view-storage.js',
+    '/tasks/modules/view-gantt.js',
+  ]) {
     assert.ok(staticAssets.has(legacyPath), `existing asset missing: ${legacyPath}`);
   }
 

@@ -1,4 +1,4 @@
-const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+import { esc } from '../ui/core/escape.js';
 import { categories, folderProcess, itemCategory, knownCategory, supportsTapping } from './categories.js';
 import { formatStepDimensions } from '../ui/step-dimensions.js';
 import {

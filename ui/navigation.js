@@ -1,10 +1,13 @@
 import { icons } from './icons.js';
+import {
+  STORAGE_KEYS,
+  clearSessionCache,
+  readCachedSession as readCoreCachedSession,
+  readCachedUnread as readCoreCachedUnread,
+  writeCachedSession as writeCoreCachedSession,
+  writeCachedUnread as writeCoreCachedUnread,
+} from './core/storage.js';
 
-const SESSION_CACHE_KEY = 'gitpolar:shell-session:v1';
-const SESSION_UID_KEY = 'gitpolar:session-uid:v1';
-const NOTIFY_CACHE_KEY = 'gitpolar:notify-unread:v1';
-const NAV_TRANSITION_KEY = 'gitpolar:nav-transition:v1';
-const SESSION_CACHE_MAX_AGE = 30 * 60 * 1000;
 const NAV_TRANSITION_MAX_AGE = 2500;
 
 export const workspaceLinks = [
@@ -86,125 +89,45 @@ export function workspaceDirection(fromUrl, toUrl) {
 }
 
 export function clearCachedSession({ broadcast = true } = {}) {
-  try {
-    sessionStorage.removeItem(SESSION_CACHE_KEY);
-    sessionStorage.removeItem(NOTIFY_CACHE_KEY);
-  } catch {}
-  if (broadcast) {
-    try {
-      localStorage.setItem(SESSION_UID_KEY, '');
-    } catch {}
-  }
+  clearSessionCache({ broadcast });
 }
 
 export function writeCachedSession(session) {
   if (!session?.user || session.user.id == null || !session.user.username) {
-    clearCachedSession();
+    clearSessionCache({ broadcast: true });
     return;
   }
-  const user = session.user;
-  const username = String(user.username);
-  const avatarVersion =
-    session.avatars && Object.hasOwn(session.avatars, username) ? session.avatars[username] : null;
-  const payload = {
-    v: 1,
-    ts: Date.now(),
-    namespace: String(session.namespace || 'polar-lab'),
-    user: {
-      id: user.id,
-      username,
-      login: String(user.login || username),
-      name: String(user.name || username),
-      role: String(user.role || 'reader'),
-      personalOnly: Boolean(user.personalOnly),
-      contributor: Boolean(user.contributor),
-      agency: Boolean(user.agency),
-      company: String(user.company || ''),
-      bitLearner: Boolean(user.bitLearner),
-    },
-    avatarVersion,
-    capabilities: {
-      adminConsole: Boolean(session.capabilities?.adminConsole),
-      autoApproval: Boolean(session.capabilities?.autoApproval),
-      procurement: Boolean(session.capabilities?.procurement),
-      personalWorkbench: Boolean(session.capabilities?.personalWorkbench),
-    },
-    visibleLinks: workspaceLinks.map(([href]) => href).filter((href) => allowedLink(href, session)),
-  };
-  try {
-    sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(payload));
-  } catch {}
-  try {
-    localStorage.setItem(SESSION_UID_KEY, String(user.id));
-  } catch {}
+  const visibleLinks = Array.isArray(session.visibleLinks)
+    ? session.visibleLinks
+    : workspaceLinks.map(([href]) => href).filter((href) => allowedLink(href, session));
+  writeCoreCachedSession(session, { visibleLinks });
 }
 
 export function readCachedSession() {
-  try {
-    const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || parsed.v !== 1 || !parsed.user?.username || parsed.user.id == null) return null;
-    if (!Number.isFinite(parsed.ts) || Date.now() - parsed.ts > SESSION_CACHE_MAX_AGE) {
-      sessionStorage.removeItem(SESSION_CACHE_KEY);
-      return null;
-    }
-    try {
-      const activeUid = localStorage.getItem(SESSION_UID_KEY);
-      if (activeUid !== null && activeUid !== String(parsed.user.id)) {
-        sessionStorage.removeItem(SESSION_CACHE_KEY);
-        sessionStorage.removeItem(NOTIFY_CACHE_KEY);
-        return null;
-      }
-    } catch {}
-    const avatars = parsed.avatarVersion != null ? { [parsed.user.username]: parsed.avatarVersion } : {};
-    return {
-      cached: true,
-      namespace: parsed.namespace || 'polar-lab',
-      user: parsed.user,
-      avatars,
-      capabilities: parsed.capabilities || {},
-      visibleLinks: Array.isArray(parsed.visibleLinks) ? parsed.visibleLinks : null,
-    };
-  } catch {
-    return null;
-  }
+  return readCoreCachedSession();
 }
 
 export function readCachedUnread(userId) {
-  if (userId == null) return null;
-  try {
-    const raw = sessionStorage.getItem(NOTIFY_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || String(parsed.uid) !== String(userId) || !Number.isFinite(parsed.total)) return null;
-    if (!Number.isFinite(parsed.ts) || Date.now() - parsed.ts > SESSION_CACHE_MAX_AGE) return null;
-    return parsed.total;
-  } catch {
-    return null;
-  }
+  return readCoreCachedUnread(userId);
 }
 
 export function writeCachedUnread(userId, total) {
-  if (userId == null) return;
-  try {
-    sessionStorage.setItem(NOTIFY_CACHE_KEY, JSON.stringify({ uid: String(userId), total: Math.max(0, Number(total) || 0), ts: Date.now() }));
-  } catch {}
+  writeCoreCachedUnread(userId, total);
 }
 
 export function writeNavTransition(record) {
   try {
-    sessionStorage.setItem(NAV_TRANSITION_KEY, JSON.stringify(record));
+    sessionStorage.setItem(STORAGE_KEYS.NAV_TRANSITION, JSON.stringify(record));
   } catch {}
 }
 
 export function readNavTransition() {
   try {
-    const raw = sessionStorage.getItem(NAV_TRANSITION_KEY);
+    const raw = sessionStorage.getItem(STORAGE_KEYS.NAV_TRANSITION);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !Number.isFinite(parsed.ts) || Date.now() - parsed.ts > NAV_TRANSITION_MAX_AGE) {
-      sessionStorage.removeItem(NAV_TRANSITION_KEY);
+      sessionStorage.removeItem(STORAGE_KEYS.NAV_TRANSITION);
       return null;
     }
     return parsed;
@@ -221,7 +144,7 @@ export function consumeNavTransition() {
 
 export function clearNavTransition() {
   try {
-    sessionStorage.removeItem(NAV_TRANSITION_KEY);
+    sessionStorage.removeItem(STORAGE_KEYS.NAV_TRANSITION);
   } catch {}
 }
 

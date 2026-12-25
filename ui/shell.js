@@ -1,11 +1,18 @@
 import './motion.js';
+import { notifyAndroidLogout } from './core/android-bridge.js';
+import { avatarKey, avatarMarkup, esc } from './core/escape.js';
+import { applyNotificationDot, subscribeNotifications } from './core/notify-stream.js';
 import {
-  allowedLink,
-  clearCachedSession,
-  isDialogBackdropClick,
-  markDialogOpened,
+  STORAGE_KEYS,
+  clearSessionCache,
   readCachedSession,
   readCachedUnread,
+  writeCachedSession,
+} from './core/storage.js';
+import {
+  allowedLink,
+  isDialogBackdropClick,
+  markDialogOpened,
   readNavTransition,
   renderWorkspaceTabs,
   selectTabLink,
@@ -13,41 +20,11 @@ import {
   trackDialogBackdropPointer,
   workspaceHrefForUrl,
   workspaceLinks,
-  writeCachedSession,
-  writeCachedUnread,
 } from './navigation.js';
 import { mountGuide } from './guide.js';
-const esc = (value) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
-  );
 const page = document.body.dataset.uiPage;
 const appearance = window.GitpolarAppearance;
 let session;
-// Use the same deterministic account image as the repository application.
-function avatarMarkup(name, avatars, className = 'gp-mini-avatar') {
-  if (avatars && Object.hasOwn(avatars, name)) {
-    return `<span class="${className}"><img alt="" src="/api/profiles/${encodeURIComponent(name)}/avatar?v=${encodeURIComponent(avatars[name])}"></span>`;
-  }
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  const color = ['#a05bc7', '#218b7c', '#d08940', '#587bd1', '#ce6b85'][hash % 5];
-  let cells = '';
-  for (let y = 0; y < 5; y++) for (let x = 0; x < 3; x++) {
-    if ((hash >>> ((y * 3 + x) % 25)) & 1) {
-      cells += `<rect x="${x * 6 + 5}" y="${y * 6 + 5}" width="6" height="6"/>`;
-      if (x < 2) cells += `<rect x="${(4 - x) * 6 + 5}" y="${y * 6 + 5}" width="6" height="6"/>`;
-    }
-  }
-  return `<span class="${className}" aria-hidden="true"><svg viewBox="0 0 40 40"><rect width="40" height="40" fill="#f0edf3"/><g fill="${color}">${cells}</g></svg></span>`;
-}
-function avatarKey(name, avatars) {
-  return avatars && Object.hasOwn(avatars, name) ? `${name}:v:${avatars[name]}` : `${name}:svg`;
-}
-function avatar(name) {
-  return avatarMarkup(name, session?.avatars, 'gp-mini-avatar');
-}
 const links = [
   ['/#/workbench', 'home', '工作台'],
   ['/#/profile', 'person', '我的个人资料'],
@@ -113,7 +90,7 @@ if (page === 'root' && location.protocol !== 'file:') {
     }
     const cachedUnread = readCachedUnread(user.id);
     if (cachedUnread != null) {
-      document.querySelectorAll('.notification-dot').forEach((dot) => { dot.hidden = !(cachedUnread > 0); });
+      applyNotificationDot(cachedUnread, { userId: user.id, persist: false });
     }
   }
 }
@@ -127,7 +104,7 @@ if (page !== 'root' && page !== 'login') {
   const currentHref = '/' + page + '/';
   const label = page === 'app' ? 'Android App' : (workspaceLinks.find(([href]) => href === currentHref)?.[2] || '工作台');
   const initialUser = session?.user?.username || 'polar-lab';
-  shell.innerHTML = `<div class="gp-top"><button class="gp-icon-button" type="button" data-shell-open="navigation" aria-label="打开导航菜单" aria-expanded="false" aria-controls="gp-navigation">${icon('three-bars')}</button><a class="gp-brand" href="/#/" aria-label="gitpolar 首页"><img src="/assets/gitpolar-logo.png" width="32" height="32" alt=""><span>gitpolar</span></a><span class="gp-context">${repo ? esc(repo) : label}</span><form class="gp-search" action="/" method="get"><label>${icon('search')}<input name="q" placeholder="按 / 搜索" aria-label="搜索工作区"></label></form><a class="gp-icon-button gp-team-shortcut" href="/tasks/" title="任务" aria-label="任务">${icon('tasklist')}</a><a class="gp-icon-button gp-team-shortcut" href="/issues/" title="Issue" aria-label="Issue">${icon('issue-opened')}</a><a class="gp-icon-button gp-team-shortcut" href="/#/pulls" title="合并请求" aria-label="合并请求">${icon('git-pull-request')}</a><a class="gp-icon-button gp-team-shortcut" href="/notifications/" title="通知" aria-label="通知">${icon('inbox')}<span class="notification-dot" hidden></span></a><button class="gp-account" type="button" data-shell-open="account" aria-label="打开用户菜单" aria-expanded="false" aria-controls="gp-account">${avatar(initialUser)}</button></div><nav class="gp-tabs gp-workspace-tabs" aria-label="工作区导航" hidden></nav>`;
+  shell.innerHTML = `<div class="gp-top"><button class="gp-icon-button" type="button" data-shell-open="navigation" aria-label="打开导航菜单" aria-expanded="false" aria-controls="gp-navigation">${icon('three-bars')}</button><a class="gp-brand" href="/#/" aria-label="gitpolar 首页"><img src="/assets/gitpolar-logo.png" width="32" height="32" alt=""><span>gitpolar</span></a><span class="gp-context">${repo ? esc(repo) : label}</span><form class="gp-search" action="/" method="get"><label>${icon('search')}<input name="q" placeholder="按 / 搜索" aria-label="搜索工作区"></label></form><a class="gp-icon-button gp-team-shortcut" href="/tasks/" title="任务" aria-label="任务">${icon('tasklist')}</a><a class="gp-icon-button gp-team-shortcut" href="/issues/" title="Issue" aria-label="Issue">${icon('issue-opened')}</a><a class="gp-icon-button gp-team-shortcut" href="/#/pulls" title="合并请求" aria-label="合并请求">${icon('git-pull-request')}</a><a class="gp-icon-button gp-team-shortcut" href="/notifications/" title="通知" aria-label="通知">${icon('inbox')}<span class="notification-dot" hidden></span></a><button class="gp-account" type="button" data-shell-open="account" aria-label="打开用户菜单" aria-expanded="false" aria-controls="gp-account">${avatarMarkup(initialUser, session?.avatars, 'gp-mini-avatar')}</button></div><nav class="gp-tabs gp-workspace-tabs" aria-label="工作区导航" hidden></nav>`;
   document.body.prepend(shell);
   const workspaceNav = shell.querySelector('.gp-workspace-tabs');
   const accountButton = shell.querySelector('.gp-account');
@@ -167,7 +144,7 @@ if (page !== 'root' && page !== 'login') {
       navigation.innerHTML = navMarkup;
       lastNavMarkup = navMarkup;
     }
-    const accountMarkup = `<header><span class="gp-account-identity">${avatar(user?.username || 'polar-lab')}<span><strong>${esc(user?.name || user?.username || 'gitpolar')}</strong><small>${user ? '@' + esc(user.username) : '飞书登录'}</small></span></span>${close}</header><nav>${[
+    const accountMarkup = `<header><span class="gp-account-identity">${avatarMarkup(user?.username || 'polar-lab', session?.avatars, 'gp-mini-avatar')}<span><strong>${esc(user?.name || user?.username || 'gitpolar')}</strong><small>${user ? '@' + esc(user.username) : '飞书登录'}</small></span></span>${close}</header><nav>${[
       ['/#/profile','person','我的个人资料'],
       ['/app/','download','下载 Android App'],
       ['/#/profile/repositories','repo','我的仓库'],
@@ -185,7 +162,7 @@ if (page !== 'root' && page !== 'login') {
     const nextAvatarName = user?.username || 'polar-lab';
     const nextAvatarKey = avatarKey(nextAvatarName, session?.avatars);
     if (accountButton.dataset.avatarKey !== nextAvatarKey) {
-      accountButton.innerHTML = avatar(nextAvatarName);
+      accountButton.innerHTML = avatarMarkup(nextAvatarName, session?.avatars, 'gp-mini-avatar');
       accountButton.dataset.avatarKey = nextAvatarKey;
     }
   }
@@ -199,6 +176,11 @@ if (page !== 'root' && page !== 'login') {
       if (e.target.closest('[data-shell-close],a') || isDialogBackdropClick(target, e)) target.close();
     });
   }
+  let unsubscribeNotify = () => {};
+  const stopNotifySubscription = () => {
+    unsubscribeNotify();
+    unsubscribeNotify = () => {};
+  };
   account.addEventListener('click', async (e) => {
     const button = e.target.closest('[data-shell-logout]');
     if (!button) return;
@@ -206,130 +188,108 @@ if (page !== 'root' && page !== 'login') {
     try {
       const response = await fetch('/auth/logout', {method:'POST',credentials:'same-origin'});
       if (!response.ok) throw Error('无法退出，请重试。');
-      window.GitpolarAndroid?.onLogout?.();
-      clearCachedSession();
+      stopNotifySubscription();
+      notifyAndroidLogout();
+      clearSessionCache();
       location.assign('/login/');
     } catch (error) { account.querySelector('[role=status]').textContent = error.message; button.disabled = false; }
   });
-  // 拉取统一通知与消息未读状态，同步顶栏通知按钮的红点显示（对所有已登录用户生效）。
-  let notifyStream = null;
-  let notifyHideTimer = null;
-  function closeNotifyStream() {
-    clearTimeout(notifyHideTimer);
-    notifyHideTimer = null;
-    if (!notifyStream) return;
-    try { notifyStream.close(); } catch {}
-    notifyStream = null;
-  }
-  function openNotifyStream(currentSession) {
-    if (!currentSession?.user || page === 'notifications' || typeof EventSource !== 'function' || notifyStream || document.hidden) return;
-    try {
-      notifyStream = new EventSource('/api/notifications/stream');
-      const refresh = () => void refreshNotificationDot(session);
-      notifyStream.addEventListener('notification', refresh);
-      notifyStream.addEventListener('chat', refresh);
-      notifyStream.addEventListener('summary', refresh);
-      notifyStream.addEventListener('superseded', closeNotifyStream);
-    } catch {}
-  }
-  addEventListener('beforeunload', closeNotifyStream);
-  addEventListener('pagehide', closeNotifyStream);
-  addEventListener('pageshow', (e) => { if (e.persisted) openNotifyStream(session); });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clearTimeout(notifyHideTimer);
-      notifyHideTimer = setTimeout(closeNotifyStream, 4000);
-    } else {
-      clearTimeout(notifyHideTimer);
-      notifyHideTimer = null;
-      if (session?.user && !notifyStream) {
-        openNotifyStream(session);
-        void refreshNotificationDot(session);
-      }
-    }
-  });
-  addEventListener('focus', () => {
-    if (!document.hidden && session?.user && !notifyStream) openNotifyStream(session);
-  });
-  function applyNotificationDot(summary, persist = true) {
-    const dot = shell.querySelector('.notification-dot');
-    const link = shell.querySelector('a[href="/notifications/"]');
-    const total = Number(summary?.totalUnread || 0);
-    if (dot) dot.hidden = !(total > 0);
-    if (link) {
-      const text = total > 0 ? `通知（${total > 99 ? '99+' : total} 条未读）` : '通知';
-      link.title = text;
-      link.setAttribute('aria-label', text);
-    }
-    if (persist && session?.user?.id != null) writeCachedUnread(session.user.id, total);
-  }
   const initialUnread = readCachedUnread(session?.user?.id);
-  if (initialUnread != null) applyNotificationDot({ totalUnread: initialUnread }, false);
-  async function refreshNotificationDot(currentSession) {
-    const dot = shell.querySelector('.notification-dot');
-    if (!dot) return;
-    if (!currentSession?.user) {
-      dot.hidden = true;
+  if (initialUnread != null) {
+    applyNotificationDot(initialUnread, { userId: session?.user?.id, persist: false });
+  }
+  async function pullNotificationSummary(userId) {
+    if (!userId) {
+      applyNotificationDot(0, { persist: false });
       return;
     }
     try {
       const response = await fetch('/api/notifications/summary', { cache: 'no-store', credentials: 'same-origin' });
       if (!response.ok) return;
       const summary = await response.json();
-      applyNotificationDot(summary);
+      if (String(session?.user?.id) === String(userId)) {
+        applyNotificationDot(summary, { userId });
+      }
     } catch {
-      dot.hidden = true;
+      applyNotificationDot(0, { persist: false });
     }
   }
-  addEventListener('gitpolar:notifications-summary', (e) => applyNotificationDot(e.detail));
-  addEventListener('gitpolar:session-cleared', () => {
-    closeNotifyStream();
-    clearCachedSession();
+  function bindNotifySubscription(currentSession) {
+    stopNotifySubscription();
+    const uid = currentSession?.user?.id;
+    if (!uid || page === 'notifications') return;
+    unsubscribeNotify = subscribeNotifications({
+      userId: uid,
+      onEvent(eventName, payload) {
+        if (eventName === 'chat' && payload?.action === 'read_receipt') return;
+        if (typeof payload?.totalUnread === 'number') {
+          applyNotificationDot(payload, { userId: uid });
+        } else {
+          void pullNotificationSummary(uid);
+        }
+      },
+      onWake() {
+        void pullNotificationSummary(uid);
+      },
+    });
+  }
+  function resetShellSession({ broadcast = false } = {}) {
+    stopNotifySubscription();
+    clearSessionCache({ broadcast });
     session = null;
     drawMenus();
-    applyNotificationDot({ totalUnread: 0 }, false);
+    applyNotificationDot(0, { persist: false });
+  }
+  addEventListener('gitpolar:notifications-summary', (e) => {
+    applyNotificationDot(e.detail, { userId: session?.user?.id });
   });
+  addEventListener('gitpolar:session-cleared', () => resetShellSession({ broadcast: true }));
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      const sessionBus = new BroadcastChannel(STORAGE_KEYS.SESSION_CHANNEL);
+      sessionBus.addEventListener('message', (e) => {
+        if (e.data?.type === 'session-cleared') resetShellSession({ broadcast: false });
+      });
+    } catch {}
+  }
   function syncSessionFromServer() {
     return fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' })
       .then((r) => {
         if (!r.ok) {
-          if (r.status === 401) {
-            closeNotifyStream();
-            clearCachedSession({ broadcast: true });
-            session = null;
-            drawMenus();
-          }
+          if (r.status === 401) resetShellSession({ broadcast: true });
           return null;
         }
         return r.json();
       })
       .then((data) => {
         if (!data) return null;
-        if (data.user) writeCachedSession(data);
-        else {
-          closeNotifyStream();
-          clearCachedSession();
+        if (data.user) {
+          const visibleLinks = workspaceLinks
+            .map(([href]) => href)
+            .filter((href) => allowedLink(href, data));
+          writeCachedSession(data, { visibleLinks });
+        } else {
+          resetShellSession({ broadcast: true });
+          return data;
         }
         session = data;
         drawMenus();
-        void refreshNotificationDot(data);
-        openNotifyStream(data);
+        if (page !== 'notifications') {
+          void pullNotificationSummary(data.user.id);
+          bindNotifySubscription(data);
+        }
         return data;
       })
       .catch(() => null);
   }
   addEventListener('storage', (e) => {
-    if (e.key !== 'gitpolar:session-uid:v1') return;
+    if (e.key !== STORAGE_KEYS.SESSION_UID) return;
     if (!e.newValue) {
-      closeNotifyStream();
-      clearCachedSession({ broadcast: false });
-      session = null;
-      drawMenus();
-      applyNotificationDot({ totalUnread: 0 }, false);
+      resetShellSession({ broadcast: false });
       return;
     }
     if (!session?.user || String(session.user.id) !== e.newValue) {
-      closeNotifyStream();
+      stopNotifySubscription();
       void syncSessionFromServer();
     }
   });

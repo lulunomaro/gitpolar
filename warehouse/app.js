@@ -1,12 +1,12 @@
-import { icons } from '/ui/icons.js';
-import { cartStorageKey, mountProcurementTabs, readStoredCart } from '/procurement/navigation.js';
+import { esc as escape } from '../ui/core/escape.js';
+import { icons } from '../ui/icons.js';
+import { cartStorageKey, mountProcurementTabs, readStoredCart } from '../procurement/navigation.js';
 
 const $ = selector => document.querySelector(selector);
 const dialog = $('#entry');
 const aiDialog = $('#ai-entry');
 const form = $('#receive');
 const navigation = mountProcurementTabs($('#tabs'), true);
-const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = (name, size = 16) => {
   const [height,width,path] = icons[name];
   return `<svg class="gp-icon" width="${size}" height="${size}" viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="currentColor">${path}</svg>`;

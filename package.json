@@ -14,6 +14,7 @@
     "build:viewer": "node scripts/build-viewer.mjs",
     "build:firmware": "node scripts/build-firmware.mjs",
     "build:exams": "node scripts/build-exams.mjs",
+    "build:serial": "node scripts/build-serial-offline.mjs",
     "package:nas": "node scripts/package-nas.mjs",
     "build:solidworks": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File solidworks-addin/Build.ps1",
     "package:solidworks": "node scripts/package-solidworks.mjs",

@@ -1,10 +1,12 @@
+import { createScope } from '../ui/core/lifecycle.js';
 import { quoteVerdict } from './quote-result.js';
 
 export const quoteLabel={pending:'待核对铨洲回执',pass:'报价通过',issue:'报价有问题',returned:'已退回修订',cancelled:'已撤销送报'};
 const vendor='https://www.gy2025.com', channel='gitpolar-quote-v1';
 const resultOptions=[['','按回执识别'],['pass','报价通过'],['issue','有问题']];
 export function createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fileUrl,refreshMeta}) {
-  let active, transfer;
+  let active, transfer, transferScope=null;
+  const viewScope=createScope();
   const drafts=new Map();
   const link=id=>`#quote/${encodeURIComponent(id)}`;
   const status=(item,isBuyer)=> !item.quoteState ? '' : `<div class="pc-cell-sub">${isBuyer?`<a href="${link(item.quoteId)}">${quoteLabel[item.quoteState]}</a>`:quoteLabel[item.quoteState]}${item.revisionId?` · <a href="#request/${esc(item.revisionId)}">修订单</a>`:''}</div>`;
@@ -12,7 +14,11 @@ export function createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fil
     if(transfer) transfer.message=message;
     const host=view.querySelector('#quote-progress');if(host)host.textContent=message;
   }
-  function stop() { if (transfer) clearInterval(transfer.timer); transfer=null; }
+  function stop() {
+    transferScope?.dispose();
+    transferScope=null;
+    transfer=null;
+  }
   function connect(popup,batch) {
     stop();
     if(!popup){notify('浏览器拦截了报价窗口，可点击「打开铨洲并导入」。',true);return;}
@@ -25,7 +31,10 @@ export function createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fil
       if(popup.closed) {progress('报价窗口已关闭，可重新打开或手工录入回执。');stop();return;}
       popup.postMessage({channel,type:'hello',batch:ctx.id,items:lines.map(row=>({id:row.id,name:row.deliveryName}))},vendor);
     }
-    ctx.timer=setInterval(poll,1600);progress(ctx.message);
+    const scope=transferScope=createScope();
+    scope.setInterval(poll,1600);
+    scope.on(window,'hashchange',()=>{if(ctx===transfer && location.hash!==link(ctx.id))stop();});
+    progress(ctx.message);
   }
   async function start(ids,button) {
     if(!ids.length)throw new Error('请勾选待采购的碳板或 CNC 零件。');
@@ -87,8 +96,9 @@ export function createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fil
       view.inert=true;await record(button.dataset.quote);
     }catch(error){notify(error.message,true);}finally{view.inert=false;}
   });
-  window.addEventListener('pagehide',stop);
-  window.addEventListener('message',async event=>{
+  viewScope.on(window,'pagehide',stop);
+  viewScope.on(window,'beforeunload',stop);
+  viewScope.on(window,'message',async event=>{
     const ctx=transfer,data=event.data;
     if(!ctx || event.source!==ctx.popup || event.origin!==vendor || data?.channel!==channel || data.batch!==ctx.id)return;
     try {
@@ -118,5 +128,5 @@ export function createQuoteView({api,fetchChecked,view,esc,btnLink,notify,go,fil
       }
     }catch(error){ctx.inFlight=null;ctx.failed=true;progress('送报暂停。'+error.message+'。可重新打开报价窗口或下载送报包。');}
   });
-  return {start,page,status};
+  return {start,page,status,stop,dispose(){stop();viewScope.dispose();}};
 }

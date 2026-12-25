@@ -1,9 +1,12 @@
+import { writeClipboardText } from '../ui/core/clipboard.js';
+import { esc } from '../ui/core/escape.js';
+import { applyNotificationDot, subscribeNotifications } from '../ui/core/notify-stream.js';
 import {
   isDialogBackdropClick,
   markDialogOpened,
   shellIcon as icon,
   trackDialogBackdropPointer,
-} from '/ui/navigation.js';
+} from '../ui/navigation.js';
 
 const rootEl = document.getElementById('notify-app');
 const dialogEl = document.getElementById('nt-dialog');
@@ -99,21 +102,10 @@ function loadDraftForConv(convId) {
   state.mentionStartIndex = -1;
 }
 
-let sse = null;
-let sseReconnectTimer = null;
 let toastTimer = null;
 let searchDebounce = null;
 let sseRefreshTimer = null;
-
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  })[c]);
-}
+let unsubscribeNotify = () => {};
 
 function showToast(message) {
   if (!toastEl) return;
@@ -204,10 +196,7 @@ function broadcastSummary(summary) {
   state.summary = summary;
   if (summary.user) state.user = summary.user;
   window.dispatchEvent(new CustomEvent('gitpolar:notifications-summary', { detail: summary }));
-  const dotList = document.querySelectorAll('.notification-dot');
-  for (const dot of dotList) {
-    dot.hidden = !(summary.totalUnread > 0);
-  }
+  applyNotificationDot(summary, { userId: state.user?.id });
 }
 
 async function loadSummary() {
@@ -1481,9 +1470,9 @@ function scheduleLiveSync(eventType, payload) {
     try {
       await loadSummary();
       await loadConversations();
-      if (state.mode === 'system' && eventType === 'notification') {
+      if (state.mode === 'system' && (eventType === 'notification' || eventType === 'wake')) {
         await loadNotifications(false);
-      } else if (state.activeConvId && eventType === 'chat') {
+      } else if (state.activeConvId && (eventType === 'chat' || eventType === 'wake')) {
         if (payload?.action === 'group_dissolved' && payload.conversationId === state.activeConvId) {
           showToast('该群聊已被群主解散');
           state.activeConvId = null;
@@ -1538,67 +1527,24 @@ function applyDmReadReceipt(payload) {
   if (changed) renderAll();
 }
 
-let sseHideTimer = null;
-function disconnectSse() {
-  clearTimeout(sseReconnectTimer);
-  clearTimeout(sseHideTimer);
-  sseHideTimer = null;
-  if (sse) {
-    try { sse.close(); } catch {}
-    sse = null;
-  }
-}
-
-function connectSse() {
-  disconnectSse();
-  if (document.hidden || !state.session?.user) return;
-  try {
-    sse = new EventSource('/api/notifications/stream');
-    for (const evt of ['notification', 'chat', 'summary']) {
-      sse.addEventListener(evt, (e) => {
-        let payload = {};
-        try { payload = JSON.parse(e.data || '{}'); } catch {}
-        if (evt === 'chat' && payload?.action === 'read_receipt') {
-          applyDmReadReceipt(payload);
-          return;
-        }
-        scheduleLiveSync(evt, payload);
-      });
-    }
-    sse.addEventListener('superseded', disconnectSse);
-    sse.onerror = () => {
-      try { sse?.close(); } catch {}
-      sse = null;
-      clearTimeout(sseReconnectTimer);
-      if (!document.hidden && state.session?.user) {
-        sseReconnectTimer = setTimeout(connectSse, 5000);
+function startNotifySubscription() {
+  unsubscribeNotify();
+  unsubscribeNotify = () => {};
+  if (!state.user?.id) return;
+  unsubscribeNotify = subscribeNotifications({
+    userId: state.user.id,
+    onEvent(eventName, payload) {
+      if (eventName === 'chat' && payload?.action === 'read_receipt') {
+        applyDmReadReceipt(payload);
+        return;
       }
-    };
-  } catch {
-    if (!document.hidden && state.session?.user) {
-      sseReconnectTimer = setTimeout(connectSse, 8000);
-    }
-  }
+      scheduleLiveSync(eventName, payload);
+    },
+    onWake() {
+      scheduleLiveSync('wake', {});
+    },
+  });
 }
-window.addEventListener('beforeunload', disconnectSse);
-window.addEventListener('pagehide', disconnectSse);
-window.addEventListener('pageshow', (e) => { if (e.persisted && state.session?.user) connectSse(); });
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    clearTimeout(sseHideTimer);
-    sseHideTimer = setTimeout(disconnectSse, 15000);
-  } else {
-    clearTimeout(sseHideTimer);
-    sseHideTimer = null;
-    if (state.session?.user && !sse) {
-      connectSse();
-      scheduleLiveSync('summary', {});
-    }
-  }
-});
-window.addEventListener('focus', () => {
-  if (!document.hidden && state.session?.user && !sse) connectSse();
-});
 
 // ---------------------------------------------------------------------------
 // Route Parsing (#category/..., #dm, #groups, #chat/..., #dm-user/...)
@@ -1826,10 +1772,8 @@ rootEl.addEventListener('click', async (event) => {
       const lines = [`#接龙 ${s.title}`];
       if (s.description) lines.push(s.description);
       s.entries.forEach((e) => lines.push(`${e.ordinal}. ${e.content}`));
-      navigator.clipboard?.writeText(lines.join('\n')).then(
-        () => showToast('已复制接龙文本到剪贴板'),
-        () => showToast('复制失败，请手动选择复制')
-      );
+      const copied = await writeClipboardText(lines.join('\n'));
+      showToast(copied ? '已复制接龙文本到剪贴板' : '复制失败，请手动选择复制');
     }
     return;
   }
@@ -2152,21 +2096,13 @@ lightboxEl.addEventListener('click', (event) => {
 window.addEventListener('hashchange', () => {
   applyHashRoute().catch(() => {});
 });
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    loadSummary().catch(() => {});
-    if (state.activeConvId) {
-      openConversation(state.activeConvId, { scrollBottom: false, markRead: true }).catch(() => {});
-    }
-  }
-});
 
 // Boot
 async function boot() {
   try {
     await Promise.all([loadSummary(), loadConversations(), ensureUsersLoaded()]);
     await applyHashRoute();
-    connectSse();
+    startNotifySubscription();
   } catch (err) {
     rootEl.innerHTML = `<div class="nt-empty"><h3>无法加载通知中心</h3><p>${esc(err.message)}</p></div>`;
   }

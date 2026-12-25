@@ -207,11 +207,10 @@ test('cross-page navigation direction and session cache isolation follow workspa
 });
 
 test('standalone Settings sits below left-drawer bottom hr, strips profile items, and toggles Android Dock', async () => {
-  const vm = await import('node:vm');
-  const [indexHtml, shellJs, githubAppJs] = await Promise.all([
+  const [indexHtml, shellJs, { createGithubApp }] = await Promise.all([
     readFile(new URL('index.html', root), 'utf8'),
     readFile(new URL('ui/shell.js', root), 'utf8'),
-    readFile(new URL('ui/github-app.js', root), 'utf8'),
+    import('../ui/github-app.js'),
   ]);
 
   // Left navigation drawer bottom <hr> placement on root index.html & subpage ui/shell.js
@@ -220,155 +219,341 @@ test('standalone Settings sits below left-drawer bottom hr, strips profile items
   assert.match(shellJs, /<hr><nav>\$\{allowed\('\/#\/settings'\)\s*\?\s*go\('\/#\/settings','gear','设置'\)\s*:\s*''\}<\/nav><footer>/);
   assert.equal(shellJs.includes("'/#' + '/profile/auto-approval'") || shellJs.includes("'/#/profile/auto-approval'"), false);
 
-  // Execute ui/github-app.js in an isolated VM context and test rendering + Dock switch handler
+  // Import ui/github-app.js as native ESM with injected DOM/Window environment and test rendering + Dock switch handler
   const docListeners = new Map();
   let dockEnabled = true;
   const toasts = [];
   let rerenders = 0;
-  const sandbox = {
-    URLSearchParams,
-    location: { hash: '#/settings', replace(next) { this.hash = next; } },
-    navigator: {},
-    document: {
-      addEventListener(type, fn) {
-        if (!docListeners.has(type)) docListeners.set(type, []);
-        docListeners.get(type).push(fn);
-      },
-      querySelector() { return null; },
-      querySelectorAll() { return []; },
+  let openedNotif = 0;
+  let openedBattery = 0;
+  const mockLocation = { hash: '#/settings', origin: 'http://127.0.0.1:8080', replace(next) { this.hash = next; } };
+  const mockDocument = {
+    hidden: false,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
     },
-    window: {
-      GitpolarLabel: (x) => x,
-      GitpolarAppearance: { current: { preset: 'github', colorMode: 'light' }, async save() {} },
-      GitpolarCollab: { inbox: () => '<div>inbox</div>' },
-      GitpolarAndroid: {
-        getInfo: () => JSON.stringify({
-          versionName: '1.0.6',
-          versionCode: 7,
-          dockEnabled,
-          bgPushEnabled: true,
-          notificationsEnabled: true,
-          batteryUnrestricted: false,
-          oemBrand: '小米 / 澎湃OS',
-          pushConnected: true,
-          pushStatus: 'SSE 已连接',
-        }),
-        setDockEnabled(next) { dockEnabled = Boolean(next); },
-        setBgPushEnabled() {},
-        openNotificationSettings() { sandbox.__openedNotif = (sandbox.__openedNotif || 0) + 1; },
-        openBatterySettings() { sandbox.__openedBattery = (sandbox.__openedBattery || 0) + 1; },
-      },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  const mockWindow = {
+    addEventListener() {},
+    removeEventListener() {},
+    GitpolarLabel: (x) => x,
+    GitpolarAppearance: { current: { preset: 'github', colorMode: 'light' }, async save() {} },
+    GitpolarCollab: { inbox: () => '<div>inbox</div>' },
+    GitpolarAndroid: {
+      getInfo: () => JSON.stringify({
+        versionName: '1.0.6',
+        versionCode: 7,
+        dockEnabled,
+        bgPushEnabled: true,
+        notificationsEnabled: true,
+        batteryUnrestricted: false,
+        oemBrand: '小米 / 澎湃OS',
+        pushConnected: true,
+        pushStatus: 'SSE 已连接',
+      }),
+      setDockEnabled(next) { dockEnabled = Boolean(next); },
+      setBgPushEnabled() {},
+      openNotificationSettings() { openedNotif += 1; },
+      openBatterySettings() { openedBattery += 1; },
     },
   };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(githubAppJs, sandbox);
-  const gh = sandbox.window.GitpolarGithub;
+  const gh = createGithubApp({
+    window: mockWindow,
+    document: mockDocument,
+    location: mockLocation,
+    navigator: {},
+  });
   assert.ok(gh);
 
-  const ctx = {
-    onServer: false,
-    session: { namespace: 'polar-lab', user: { id: 1, username: 'polar', name: 'Polar', personalOnly: false }, capabilities: { autoApproval: true } },
-    repos: [],
-    tickets: [],
-    codePulls: [],
-    pinned: [],
-    icon: (name) => `<i data-i="${name}"></i>`,
-    avatar: (u) => `<span>${u}</span>`,
-    escape: (v) => String(v ?? ''),
-    repoHref: (r) => `#/repos/${r}`,
-    starButton: () => '',
-    canContribute: () => true,
-    notify: (msg) => toasts.push(msg),
-    rerender: () => { rerenders++; },
-  };
+  try {
+    const ctx = {
+      onServer: false,
+      session: { namespace: 'polar-lab', user: { id: 1, username: 'polar', name: 'Polar', personalOnly: false }, capabilities: { autoApproval: true } },
+      repos: [],
+      tickets: [],
+      codePulls: [],
+      pinned: [],
+      icon: (name) => `<i data-i="${name}"></i>`,
+      avatar: (u) => `<span>${u}</span>`,
+      escape: (v) => String(v ?? ''),
+      repoHref: (r) => `#/repos/${r}`,
+      starButton: () => '',
+      canContribute: () => true,
+      notify: (msg) => toasts.push(msg),
+      rerender: () => { rerenders++; },
+    };
 
-  // 1. Personal Profile (#/profile) no longer contains 自动审批, 外观设置, 开发者设置, or Android controls
-  const profileHtml = gh.profilePage(ctx, 'polar', 'overview');
-  assert.equal(profileHtml.includes('自动审批'), false);
-  assert.equal(profileHtml.includes('app-toggle-push'), false);
-  assert.equal(profileHtml.includes('href="#/profile/edit"'), true);
+    // 1. Personal Profile (#/profile) no longer contains 自动审批, 外观设置, 开发者设置, or Android controls
+    const profileHtml = gh.profilePage(ctx, 'polar', 'overview');
+    assert.equal(profileHtml.includes('自动审批'), false);
+    assert.equal(profileHtml.includes('app-toggle-push'), false);
+    assert.equal(profileHtml.includes('href="#/profile/edit"'), true);
 
-  // 2. Personal Profile edit (#/profile/edit) renders profile form without auto-approval callout
-  const profileEditHtml = gh.profilePage(ctx, 'polar', 'edit');
-  assert.equal(profileEditHtml.includes('id="gh-profile-form"'), true);
-  assert.equal(profileEditHtml.includes('gh-aa-callout'), false);
+    // 2. Personal Profile edit (#/profile/edit) renders profile form without auto-approval callout
+    const profileEditHtml = gh.profilePage(ctx, 'polar', 'edit');
+    assert.equal(profileEditHtml.includes('id="gh-profile-form"'), true);
+    assert.equal(profileEditHtml.includes('gh-aa-callout'), false);
 
-  // 3. Standalone Settings (#/settings) consolidates 外观设置, 开发者设置, 自动审批, and 应用与 Dock 栏
-  const settingsHtml = gh.settings(ctx, 'appearance');
-  assert.equal(settingsHtml.includes('外观设置'), true);
-  assert.equal(settingsHtml.includes('开发者设置'), true);
-  assert.equal(settingsHtml.includes('自动审批'), true);
-  assert.equal(settingsHtml.includes('应用与 Dock 栏'), true);
-  assert.equal(settingsHtml.includes('data-gh-action="app-toggle-dock"'), true);
-  assert.equal(settingsHtml.includes('aria-checked="true"'), true);
+    // 3. Standalone Settings (#/settings) consolidates 外观设置, 开发者设置, 自动审批, and 应用与 Dock 栏
+    const settingsHtml = gh.settings(ctx, 'appearance');
+    assert.equal(settingsHtml.includes('外观设置'), true);
+    assert.equal(settingsHtml.includes('开发者设置'), true);
+    assert.equal(settingsHtml.includes('自动审批'), true);
+    assert.equal(settingsHtml.includes('应用与 Dock 栏'), true);
+    assert.equal(settingsHtml.includes('data-gh-action="app-toggle-dock"'), true);
+    assert.equal(settingsHtml.includes('aria-checked="true"'), true);
 
-  // 4. Clicking app-toggle-dock toggles native window.GitpolarAndroid.setDockEnabled(false) and updates state
-  const appPanelBefore = gh.settings(ctx, 'app');
-  assert.match(appPanelBefore, /aria-checked="true"[^>]*data-gh-action="app-toggle-dock"/);
-  const fakeSwitchBtn = {
-    dataset: { ghAction: 'app-toggle-dock' },
-    disabled: false,
-    getAttribute(k) { return k === 'aria-checked' ? (dockEnabled ? 'true' : 'false') : null; },
-    closest(sel) { return sel === '[data-gh-action]' ? this : null; },
-  };
-  for (const handler of docListeners.get('click') || []) {
-    await handler({ target: fakeSwitchBtn });
-  }
-  assert.equal(dockEnabled, false);
-  assert.ok(rerenders >= 1);
-  assert.ok(toasts.some((m) => m.includes('已隐藏底部 Dock 栏')));
-  const appPanelAfter = gh.settings(ctx, 'app');
-  assert.match(appPanelAfter, /aria-checked="false"[^>]*data-gh-action="app-toggle-dock"/);
-
-  // 5. Notification Settings (#/settings/notifications) renders 3 switches + 1 background lock tip and dispatches jumps & cloud toggle
-  let savedFeishuPref = null;
-  const serverCtx = {
-    ...ctx,
-    onServer: true,
-    async api(path, opts) {
-      if (path === 'notifications/settings' && (!opts || !opts.method || opts.method === 'GET')) {
-        return { ok: true, feishuNotifyEnabled: savedFeishuPref ?? true, feishuBound: true, feishuBotConfigured: true };
-      }
-      if (path === 'notifications/settings' && opts?.method === 'PUT') {
-        savedFeishuPref = Boolean(opts.body.feishuNotifyEnabled);
-        return { ok: true, feishuNotifyEnabled: savedFeishuPref, feishuBound: true, feishuBotConfigured: true };
-      }
-      return {};
-    },
-  };
-  gh.settings(serverCtx, 'notifications');
-  await new Promise((r) => setTimeout(r, 15));
-  const notifHtml = gh.settings(serverCtx, 'notifications');
-  assert.equal(notifHtml.includes('通知开关'), true);
-  assert.equal(notifHtml.includes('data-gh-action="notif-jump-permission"'), true);
-  assert.equal(notifHtml.includes('后台电源耗电管理（允许一切后台行为）'), true);
-  assert.equal(notifHtml.includes('data-gh-action="notif-jump-battery"'), true);
-  assert.equal(notifHtml.includes('接收飞书通知'), true);
-  assert.equal(notifHtml.includes('data-gh-action="notif-toggle-feishu"'), true);
-  assert.equal(notifHtml.includes('后台锁定提示'), true);
-  assert.equal(notifHtml.includes('is-current-oem'), true);
-
-  const clickAction = async (ghAction, ariaChecked = 'true') => {
-    const btn = {
-      dataset: { ghAction },
+    // 4. Clicking app-toggle-dock toggles native window.GitpolarAndroid.setDockEnabled(false) and updates state
+    const appPanelBefore = gh.settings(ctx, 'app');
+    assert.match(appPanelBefore, /aria-checked="true"[^>]*data-gh-action="app-toggle-dock"/);
+    const fakeSwitchBtn = {
+      dataset: { ghAction: 'app-toggle-dock' },
       disabled: false,
-      getAttribute(k) { return k === 'aria-checked' ? ariaChecked : null; },
+      getAttribute(k) { return k === 'aria-checked' ? (dockEnabled ? 'true' : 'false') : null; },
       closest(sel) { return sel === '[data-gh-action]' ? this : null; },
     };
     for (const handler of docListeners.get('click') || []) {
-      await handler({ target: btn });
+      await handler({ target: fakeSwitchBtn });
     }
-  };
-  await clickAction('notif-jump-permission', 'true');
-  assert.equal(sandbox.__openedNotif, 1);
-  await clickAction('notif-jump-battery', 'false');
-  assert.equal(sandbox.__openedBattery, 1);
-  await clickAction('notif-toggle-feishu', 'true');
-  assert.equal(savedFeishuPref, false);
+    assert.equal(dockEnabled, false);
+    assert.ok(rerenders >= 1);
+    assert.ok(toasts.some((m) => m.includes('已隐藏底部 Dock 栏')));
+    const appPanelAfter = gh.settings(ctx, 'app');
+    assert.match(appPanelAfter, /aria-checked="false"[^>]*data-gh-action="app-toggle-dock"/);
 
-  // 6. Even in plain web browser (no window.GitpolarAndroid), 外观设置 still displays the Dock bar setting row
-  delete sandbox.window.GitpolarAndroid;
-  const webAppearanceHtml = gh.settings(ctx, 'appearance');
-  assert.equal(webAppearanceHtml.includes('底部悬浮 Dock 栏'), true);
-  assert.equal(webAppearanceHtml.includes('data-gh-action="app-toggle-dock"'), true);
+    // 5. Notification Settings (#/settings/notifications) renders 3 switches + 1 background lock tip and dispatches jumps & cloud toggle
+    let savedFeishuPref = null;
+    const serverCtx = {
+      ...ctx,
+      onServer: true,
+      async api(path, opts) {
+        if (path === 'notifications/settings' && (!opts || !opts.method || opts.method === 'GET')) {
+          return { ok: true, feishuNotifyEnabled: savedFeishuPref ?? true, feishuBound: true, feishuBotConfigured: true };
+        }
+        if (path === 'notifications/settings' && opts?.method === 'PUT') {
+          savedFeishuPref = Boolean(opts.body.feishuNotifyEnabled);
+          return { ok: true, feishuNotifyEnabled: savedFeishuPref, feishuBound: true, feishuBotConfigured: true };
+        }
+        return {};
+      },
+    };
+    gh.settings(serverCtx, 'notifications');
+    await new Promise((r) => setTimeout(r, 15));
+    const notifHtml = gh.settings(serverCtx, 'notifications');
+    assert.equal(notifHtml.includes('通知开关'), true);
+    assert.equal(notifHtml.includes('data-gh-action="notif-jump-permission"'), true);
+    assert.equal(notifHtml.includes('后台电源耗电管理（允许一切后台行为）'), true);
+    assert.equal(notifHtml.includes('data-gh-action="notif-jump-battery"'), true);
+    assert.equal(notifHtml.includes('接收飞书通知'), true);
+    assert.equal(notifHtml.includes('data-gh-action="notif-toggle-feishu"'), true);
+    assert.equal(notifHtml.includes('后台锁定提示'), true);
+    assert.equal(notifHtml.includes('is-current-oem'), true);
+    assert.equal(/\sstyle\s*=/i.test(notifHtml), false, 'notification settings must stay strict-CSP clean with zero inline style=');
+
+    const clickAction = async (ghAction, ariaChecked = 'true') => {
+      const btn = {
+        dataset: { ghAction },
+        disabled: false,
+        getAttribute(k) { return k === 'aria-checked' ? ariaChecked : null; },
+        closest(sel) { return sel === '[data-gh-action]' ? this : null; },
+      };
+      for (const handler of docListeners.get('click') || []) {
+        await handler({ target: btn });
+      }
+    };
+    await clickAction('notif-jump-permission', 'true');
+    assert.equal(openedNotif, 1);
+    await clickAction('notif-jump-battery', 'false');
+    assert.equal(openedBattery, 1);
+    await clickAction('notif-toggle-feishu', 'true');
+    assert.equal(savedFeishuPref, false);
+
+    // 6. Even in plain web browser (no window.GitpolarAndroid), 外观设置 still displays the Dock bar setting row
+    delete mockWindow.GitpolarAndroid;
+    const webAppearanceHtml = gh.settings(ctx, 'appearance');
+    assert.equal(webAppearanceHtml.includes('底部悬浮 Dock 栏'), true);
+    assert.equal(webAppearanceHtml.includes('data-gh-action="app-toggle-dock"'), true);
+  } finally {
+    gh.dispose();
+  }
+});
+
+test('root live-sync defers DOM commits while editing without dropping updates and coalesces forced post-write refreshes', async () => {
+  const [{ createRootStore }, { createLiveSync, isUserEditing }] = await Promise.all([
+    import('../ui/root/store.js'),
+    import('../ui/root/live-sync.js'),
+  ]);
+
+  let editingInView = false;
+  let dirtyForm = false;
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const makeEmitter = (map) => ({
+    addEventListener(type, fn) {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      map.get(type)?.delete(fn);
+    },
+    emit(type, evt = {}) {
+      for (const fn of [...(map.get(type) || [])]) fn(evt);
+    },
+  });
+  const docEmitter = makeEmitter(docListeners);
+  const winEmitter = makeEmitter(winListeners);
+
+  const activeInput = {
+    matches: (sel) => sel.includes('input'),
+    closest: (sel) => (sel === '#view' && editingInView ? {} : null),
+  };
+  const mockDoc = {
+    hidden: false,
+    body: {},
+    get activeElement() { return editingInView ? activeInput : this.body; },
+    querySelector: (sel) => (dirtyForm && sel.includes('data-dirty') ? {} : null),
+    querySelectorAll: () => [],
+    addEventListener: docEmitter.addEventListener,
+    removeEventListener: docEmitter.removeEventListener,
+  };
+  const mockWin = {
+    addEventListener: winEmitter.addEventListener,
+    removeEventListener: winEmitter.removeEventListener,
+  };
+  const mockLoc = { hash: '#/repos', pathname: '/', search: '' };
+
+  let sseInstance = null;
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      this.closed = false;
+      sseInstance = this;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    emit(type, evt = {}) {
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(evt);
+    }
+    close() { this.closed = true; }
+  }
+
+  let repoVersion = 1;
+  let releaseFirstRepos = null;
+  let reposCalls = 0;
+  const store = createRootStore({
+    onServer: true,
+    storageOptions: { storage: null },
+    api: async (path) => {
+      if (path === 'session') return { namespace: 'polar-lab', user: { id: 1, username: 'polar', name: 'Polar', role: 'writer', personalOnly: false }, capabilities: {} };
+      if (path === 'repos') {
+        reposCalls += 1;
+        const callIndex = reposCalls;
+        if (callIndex === 2) {
+          await new Promise((r) => { releaseFirstRepos = r; });
+        }
+        return { repos: [{ name: `repo-v${repoVersion}`, description: '', updated: '2026-12-25T00:00:00Z' }], groups: [], selectableGroups: [], userGroups: [], groupEnforced: false };
+      }
+      if (path === 'issues') return { issues: [] };
+      if (path === 'pulls') return { pulls: [] };
+      if (path === 'notifications/summary') return { totalUnread: 0 };
+      return {};
+    },
+  });
+
+  let renders = 0;
+  let cadRefreshes = 0;
+  let notifySubscribed = 0;
+  const liveSync = createLiveSync({
+    store,
+    onRender: () => { renders += 1; },
+    onAccountUpdate: () => {},
+    onCadLocksRefresh: () => { cadRefreshes += 1; },
+    onInvalidateExternal: () => {},
+    onNotify: () => {},
+    env: {
+      window: mockWin,
+      document: mockDoc,
+      location: mockLoc,
+      EventSource: FakeEventSource,
+      subscribeNotifications: () => { notifySubscribed += 1; return () => {}; },
+      applyNotificationDot: () => 0,
+      renderWorkspaceTabs: () => {},
+      writeCachedSession: () => {},
+      clearCachedSession: () => {},
+    },
+  });
+
+  try {
+    // 1. Initial load renders immediately & opens repository SSE + unified notify subscription
+    await liveSync.refreshLive({ force: true, reason: 'init' });
+    assert.equal(renders, 1);
+    assert.equal(store.repos[0].name, 'repo-v1');
+    assert.equal(notifySubscribed, 1);
+    assert.ok(sseInstance);
+
+    // 2. While user is editing inside #view, SSE 'repository' still clears browseCache & fetches fresh state + CAD locks,
+    //    but defers DOM render until focusout instead of swallowing the update!
+    editingInView = true;
+    assert.equal(isUserEditing(mockDoc), true);
+    store.browseCache.set('stale-key', { old: true });
+    repoVersion = 2;
+
+    sseInstance.emit('repository');
+    assert.equal(store.browseCache.size, 0, 'repository SSE must immediately invalidate browseCache even while editing');
+    assert.equal(cadRefreshes, 1, 'repository SSE must immediately refresh CAD locks');
+
+    // 3. While SSE refresh (call #2) is in flight, a post-write force refresh arrives with newer server state (repo-v3).
+    //    Coalesced Single-Flight MUST queue a trailing refresh so caller awaits repo-v3 instead of stale repo-v2!
+    while (!releaseFirstRepos) await new Promise((r) => setTimeout(r, 2));
+    repoVersion = 3;
+    const forcedPromise = liveSync.refreshLive({ force: true });
+    releaseFirstRepos();
+    await forcedPromise;
+    assert.equal(reposCalls, 3, 'forced post-write refresh must trigger a trailing cycle');
+    assert.equal(store.repos[0].name, 'repo-v3', 'store must hold post-write state instead of stale in-flight snapshot');
+
+    // 4. Another SSE while editing defers DOM commit (renders stays unchanged), then focusout flushes cleanly.
+    const rendersBeforeSse = renders;
+    repoVersion = 4;
+    sseInstance.emit('repository');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(store.repos[0].name, 'repo-v4', 'memory store updated immediately during editing');
+    assert.equal(renders, rendersBeforeSse, 'DOM render deferred while user is actively editing in #view');
+    assert.equal(liveSync.isPendingRender(), true);
+
+    editingInView = false;
+    docEmitter.emit('focusout');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(renders, rendersBeforeSse + 1, 'focusout cleanly flushes deferred render');
+    assert.equal(liveSync.isPendingRender(), false);
+
+    // 5. Dirty form also defers SSE renders without hardcoded selectors
+    dirtyForm = true;
+    assert.equal(isUserEditing(mockDoc), true);
+    const rendersBeforeDirty = renders;
+    sseInstance.emit('repository');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(renders, rendersBeforeDirty);
+    assert.equal(liveSync.isPendingRender(), true);
+
+    dirtyForm = false;
+    docEmitter.emit('submit');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(renders, rendersBeforeDirty + 1);
+    assert.equal(liveSync.isPendingRender(), false);
+  } finally {
+    liveSync.dispose();
+  }
 });

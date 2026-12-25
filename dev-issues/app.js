@@ -1,9 +1,10 @@
+import { avatarMarkup, esc } from '../ui/core/escape.js';
 import {
   isDialogBackdropClick,
   markDialogOpened,
   shellIcon as icon,
   trackDialogBackdropPointer,
-} from '/ui/navigation.js';
+} from '../ui/navigation.js';
 
 const app = document.querySelector('#dev-issue-app');
 const formDialog = document.querySelector('#di-form-dialog');
@@ -31,31 +32,9 @@ const GROUP_ICONS = {
   跨组通用: 'globe',
 };
 
-const esc = (value) =>
-  String(value ?? '').replace(/[&<>"']/g, (ch) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
-  ));
-
-// Deterministic account image matching ui/shell.js
 function renderAvatar(username, avatarsMap, sizeClass = '') {
-  const name = String(username || 'polar-lab');
   const cls = sizeClass ? `di-avatar ${sizeClass}` : 'di-avatar';
-  if (avatarsMap && Object.hasOwn(avatarsMap, name) && avatarsMap[name] != null && avatarsMap[name] !== '') {
-    return `<span class="${cls}"><img alt="" src="/api/profiles/${encodeURIComponent(name)}/avatar?v=${encodeURIComponent(avatarsMap[name])}"></span>`;
-  }
-  let hash = 0;
-  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  const color = ['#a05bc7', '#218b7c', '#d08940', '#587bd1', '#ce6b85'][hash % 5];
-  let cells = '';
-  for (let y = 0; y < 5; y++) {
-    for (let x = 0; x < 3; x++) {
-      if ((hash >>> ((y * 3 + x) % 25)) & 1) {
-        cells += `<rect x="${x * 6 + 5}" y="${y * 6 + 5}" width="6" height="6"/>`;
-        if (x < 2) cells += `<rect x="${(4 - x) * 6 + 5}" y="${y * 6 + 5}" width="6" height="6"/>`;
-      }
-    }
-  }
-  return `<span class="${cls}" aria-hidden="true"><svg viewBox="0 0 40 40"><rect width="40" height="40" fill="#f0edf3"/><g fill="${color}">${cells}</g></svg></span>`;
+  return avatarMarkup(username || 'polar-lab', avatarsMap, cls);
 }
 
 function shanghaiNowLocalInput() {

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import vm from 'node:vm';
+import { storagePanel } from '../admin/modules/view-storage.js';
 
 test('linuxMajorMinor and inspectLinuxDevices handle NVMe/SATA partitions, concurrent mountinfo fuseblk, and RAID slaves', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'gitpolar-sysfs-'));
@@ -270,41 +270,7 @@ test('admin overview accounts site storage across volumes without double countin
 });
 
 test('admin storagePanel renders SSD/HDD breakdown, preview legend, unknown medium, and legacy disk fallback', async () => {
-  const source = await readFile(new URL('../admin/admin.js', import.meta.url), 'utf8');
-  const trimmed = source.replace(/\bstart\(\);\s*$/, '');
-  const stubElement = () => ({
-    hidden: false,
-    textContent: '',
-    innerHTML: '',
-    dataset: {},
-    classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener() {},
-    setAttribute() {},
-    removeAttribute() {},
-    replaceChildren() {},
-    focus() {},
-    querySelector: () => stubElement(),
-  });
-  const context = vm.createContext({
-    Intl,
-    URL,
-    AbortController,
-    TypeError,
-    setTimeout,
-    clearTimeout,
-    fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
-    location: { hash: '#overview' },
-    window: { addEventListener() {} },
-    document: {
-      title: '',
-      querySelector: () => stubElement(),
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-  });
-  vm.runInContext(`${trimmed}\nglobalThis.__renderStoragePanel = storagePanel;`, context);
-
-  const html = context.__renderStoragePanel({
+  const html = storagePanel({
     totalBytes: 44675000000,
     gitBytes: 41943040,
     lfsBytes: 44130798592,
@@ -355,7 +321,7 @@ test('admin storagePanel renders SSD/HDD breakdown, preview legend, unknown medi
   assert.match(html, /本站 <strong>41\.6 GiB<\/strong> · 可用/);
 
   // Unidentified-only + legacy disk fallback
-  const unknownHtml = context.__renderStoragePanel({
+  const unknownHtml = storagePanel({
     totalBytes: 2048,
     gitBytes: 1024,
     lfsBytes: 0,
@@ -376,4 +342,28 @@ test('admin storagePanel renders SSD/HDD breakdown, preview legend, unknown medi
   assert.match(unknownHtml, /介质类型未识别/);
   assert.match(unknownHtml, /未识别介质<\/span><strong>2 KiB<\/strong>/);
   assert.match(unknownHtml, /数据目录所在卷<\/span><span>可用 <strong>1 MiB<\/strong> \/ 2 MiB<\/span>/);
+
+  // Full ESM module graph link-time check + strict CSP / relative-import guard across admin/**/*.js
+  const adminEntry = await import('../admin/admin.js');
+  assert.equal(typeof adminEntry.start, 'function');
+  assert.equal(typeof adminEntry.loadSection, 'function');
+
+  const adminFiles = [
+    '../admin/admin.js',
+    '../admin/modules/state.js',
+    '../admin/modules/format.js',
+    '../admin/modules/dialog.js',
+    '../admin/modules/combos.js',
+    '../admin/modules/view-storage.js',
+    '../admin/modules/view-duties.js',
+    '../admin/modules/view-accounts.js',
+    '../admin/modules/view-integrations.js',
+  ];
+  for (const rel of adminFiles) {
+    const src = await readFile(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(/from\s+['"]\//.test(src), false, `${rel} must use relative ESM imports only`);
+    assert.equal(/\sstyle\s*=/i.test(src), false, `${rel} must not contain inline style=`);
+    assert.equal(/\.style\./.test(src), false, `${rel} must not mutate element.style.*`);
+    assert.equal(/setAttribute\s*\(\s*['"]style['"]/i.test(src), false, `${rel} must not call setAttribute('style', ...)`);
+  }
 });

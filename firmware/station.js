@@ -1,3 +1,5 @@
+import { createScope } from '../ui/core/lifecycle.js';
+
 const $ = id => document.getElementById(id);
 const kinds={build:'编译',flash:'烧录',edit:'VS Code 编辑','serial-open':'打开串口','serial-close':'关闭串口','serial-write':'串口发送'};
 const states={queued:'排队中',running:'运行中',ok:'成功',failed:'失败',unknown:'结果待核对',expired:'已过期'};
@@ -48,7 +50,7 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
     $('log').textContent=job ? (job.result?.error || job.result?.log || [kinds[job.kind],states[job.state],job.id,job.result?.sha256].filter(Boolean).join('\n')) : '';
   }
   function reset(id) {current=id;requestGeneration++;jobs=[];selectedJob='';after=0;received=[];$('samples').textContent='等待串口数据…';}
-  async function refresh() {
+  async function runRefresh({ throwOnError = false } = {}) {
     if(!started||reading)return;
     reading=true;
     const generation=requestGeneration;
@@ -75,9 +77,13 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
         }
       }
       drawJobs();controls();pollError='';
-    } catch(error){if(pollError!==error.message){pollError=error.message;notice('读取工位失败 · '+error.message,true);}}
+    } catch(error){
+      if(pollError!==error.message){pollError=error.message;notice('读取工位失败 · '+error.message,true);}
+      if(throwOnError)throw error;
+    }
     finally{reading=false;}
   }
+  const refresh=()=>runRefresh({throwOnError:false});
   $('station').onchange=()=>{reset($('station').value);controls();drawJobs();refresh();};
   $('profile').onchange=$('generate').onchange=$('image').onchange=$('port').onchange=controls;
   async function submit(kind) {
@@ -124,9 +130,14 @@ export function workstation({api,target,notice,escape,restoreDesktop}) {
     } catch(error){$('pair-result').textContent=error.message;}
     finally{button.disabled=false;}
   };
-  return {controls,refresh,start(canWrite){
-    member=canWrite;started=true;$('pair-open').disabled=!canWrite;refresh();
-    setInterval(()=>{if(!document.hidden)refresh();},2600);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+  let scope=null,pollHandle=null;
+  function stop(){started=false;pollHandle=null;scope?.dispose();scope=null;}
+  return {controls,refresh,stop,start(canWrite){
+    stop();
+    member=canWrite;started=true;$('pair-open').disabled=!canWrite;
+    scope=createScope();
+    scope.on(window,'pagehide',stop);
+    pollHandle=scope.poll(()=>runRefresh({throwOnError:true}),{intervalMs:2600,pauseWhenHidden:true,immediate:true});
+    scope.on(document,'visibilitychange',()=>{if(!document.hidden)pollHandle?.trigger();});
   }};
 }

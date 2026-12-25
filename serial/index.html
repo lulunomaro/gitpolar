@@ -7,18 +7,23 @@
        完整提示词在 body 末尾 id="ai-agent-prompt"。 -->
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>standrobot串口 · gitpolar</title>
+  <!-- @online-only:start -->
   <link rel="icon" href="/assets/favicon.png">
   <script src="/ui/appearance.js"></script>
   <script src="/live.js"></script>
   <link rel="stylesheet" href="/ui/motion.css">
   <link rel="stylesheet" href="/ui/github.css">
+  <!-- @online-only:end -->
   <link rel="stylesheet" href="/serial/styles.css">
   <script src="/serial/bootstrap.js"></script>
+  <!-- @online-only:start -->
   <script type="module" blocking="render" src="/ui/shell.js"></script>
-  <script defer src="/serial/app.js"></script>
+  <!-- @online-only:end -->
+  <script type="module" src="/serial/app.js"></script>
 </head>
 <body data-ui-page="serial" spellcheck="false">
   <div id="serialweb-root" class="serialweb-root layout-expanded">
+    <!-- @online-only:start -->
     <div class="gp-serial-notices">
       <div id="serial-https-banner" class="serial-https-banner" role="status" hidden>
         <span>需安装内网 HTTPS 根证书</span>
@@ -49,6 +54,7 @@
         </div>
       </div>
     </dialog>
+    <!-- @online-only:end -->
   <div class="app-shell">
     <header id="app-topbar" class="topbar">
       <div class="gp-serial-heading">
@@ -131,8 +137,10 @@
                 <button id="confirm-user-config-btn" class="danger-btn" type="button">确认</button>
                 <button id="cancel-user-config-btn" type="button">取消</button>
               </div>
+              <!-- @online-only:start -->
               <a class="serial-lan-cert-item" href="/serial/install-lan-ca.cmd" download="install-gitpolar-lan-ca.cmd">Windows 一键信任 HTTPS 证书 (.cmd)</a>
               <a class="serial-lan-cert-item" href="/serial/gitpolar-lan-ca.crt" download="gitpolar-lan-ca.crt">下载内网根证书 (.crt)</a>
+              <!-- @online-only:end -->
               <a id="download-local-link" href="/serial/offline.html" download="standrobot串口离线版.html">下载单文件离线版 (.html)</a>
               <a id="serial-license-link" href="/serial/LICENSE" target="_blank" rel="noopener noreferrer">开源许可 (AGPL-3.0)</a>
             </div>
@@ -298,6 +306,7 @@
                 </div>
               </div>
             </div>
+            <!-- @online-only:start -->
             <div id="mcp-bridge-field" class="field span-4 signal-config-field">
               <label>AI / MCP 串口桥接（仅限本人令牌）</label>
               <div class="signal-config-grid">
@@ -317,6 +326,7 @@
                 </div>
               </div>
             </div>
+            <!-- @online-only:end -->
           </div>
 
           <div id="advanced-panel" class="advanced-grid">

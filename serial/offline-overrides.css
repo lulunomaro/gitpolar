@@ -1,0 +1,30 @@
+/* Offline standalone single-file overrides for standrobot串口 */
+:root.theme-dark {
+  --gp-bg: #0d1117;
+  --gp-soft: #151b23;
+  --gp-line: #3d444d;
+  --gp-text: #f0f6fc;
+  --gp-muted: #9198a1;
+  --gp-link: #4493f8;
+  --line-muted: #30363d;
+  --hover: #212830;
+}
+
+.gp-clipboard-sink {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.serial-site-back,
+.serial-lan-cert-item,
+#serialweb-root #download-local-link,
+#serialweb-root #version-hero-action-wrap {
+  display: none !important;
+}

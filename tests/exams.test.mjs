@@ -1724,18 +1724,95 @@ test('scores-center group metadata & strict candidate score/ranking privacy (inc
 });
 
 test('exam authoring tabs and question editor modal guard against backdrop flash-dismissal, GPU blur/scale crashes, and cached DOM clobbering (Issue #5)', async () => {
-  const appJs = await readFile(new URL('../exams/app.js', import.meta.url), 'utf8');
+  const { createModalController, cloneData } = await import('../ui/core/modal.js');
+  const { runSafeNav } = await import('../exams/modules/workspace-shell.js');
+  const { builderRenderSignature } = await import('../exams/modules/view-builder.js');
+  const modalJs = await readFile(new URL('../ui/core/modal.js', import.meta.url), 'utf8');
+  const shellJs = await readFile(new URL('../exams/modules/workspace-shell.js', import.meta.url), 'utf8');
   const stylesCss = await readFile(new URL('../exams/styles.css', import.meta.url), 'utf8');
 
-  // 1. openModal defaults allowBackdropClose = false and enforces pointerdown+260ms guard so clicking "+ 添加题目" or native <select> never flash-closes the modal
-  assert.match(appJs, /function openModal\(\{\s*title,\s*bodyHtml,\s*footerHtml,\s*onMount,\s*allowBackdropClose = false,/);
-  assert.match(appJs, /backdropPointerDown/);
-  assert.match(appJs, /\(Date\.now\(\) - openedAt\) > 260/);
+  // 1. ui/core/modal.js defaults allowBackdropClose = false, enforces pointerdown + e.detail > 0 + >260ms guard, and cloneData avoids structuredClone
+  assert.equal(/\bstructuredClone\b/.test(modalJs), false, 'ui/core/modal.js must not use structuredClone');
+  assert.deepEqual(cloneData({ a: 1, nested: [2, 3] }), { a: 1, nested: [2, 3] });
+
+  let nowMs = 10_000;
+  const listeners = new Map();
+  const overlay = {
+    hidden: true,
+    innerHTML: '',
+    classList: {
+      set: new Set(),
+      add(c) { this.set.add(c); },
+      remove(c) { this.set.delete(c); },
+      toggle(c, f) { if (f) this.set.add(c); else this.set.delete(c); },
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type, evt) {
+      for (const fn of [...(listeners.get(type) || [])]) fn(evt);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const modal = createModalController({
+    overlayEl: overlay,
+    doc: { addEventListener() {}, removeEventListener() {}, activeElement: null },
+    raf: (fn) => fn(),
+    now: () => nowMs,
+    closeDelayMs: 0,
+  });
+
+  // Default allowBackdropClose = false must never close on overlay click even after >260ms
+  modal.open({ title: '添加题目', bodyHtml: '<p>body</p>' });
+  nowMs += 500;
+  overlay.dispatch('pointerdown', { target: overlay });
+  overlay.dispatch('click', { target: overlay, detail: 1 });
+  assert.equal(modal.isOpen(), true, 'default allowBackdropClose=false must block backdrop dismissal');
+  modal.close({ immediate: true });
+
+  // allowBackdropClose = true still blocks clicks within 260ms, clicks without backdrop pointerdown, and detail===0
+  modal.open({ title: '导出 JSON', bodyHtml: '<p>json</p>', allowBackdropClose: true });
+  nowMs += 200;
+  overlay.dispatch('pointerdown', { target: overlay });
+  overlay.dispatch('click', { target: overlay, detail: 1 });
+  assert.equal(modal.isOpen(), true, 'backdrop click within 260ms must be ignored');
+
+  nowMs += 200; // total 400ms > 260ms
+  overlay.dispatch('pointerdown', { target: {} }); // pointerdown inside dialog, released on backdrop
+  overlay.dispatch('click', { target: overlay, detail: 1 });
+  assert.equal(modal.isOpen(), true, 'drag-release onto backdrop without backdrop pointerdown must not close modal');
+
+  overlay.dispatch('pointerdown', { target: overlay });
+  overlay.dispatch('click', { target: overlay, detail: 0 });
+  assert.equal(modal.isOpen(), true, 'synthetic click (detail === 0) must not close modal');
+
+  overlay.dispatch('pointerdown', { target: overlay });
+  overlay.dispatch('click', { target: overlay, detail: 1 });
+  assert.equal(modal.isOpen(), false, 'genuine pointerdown + click after >260ms closes allowBackdropClose modal');
 
   // 2. Switching to "编写试题" tab uses runSafeNav and builderRenderSignature so background refresh never detaches active authoring DOM or throws unhandled rejections
-  assert.match(appJs, /function builderRenderSignature\(/);
-  assert.match(appJs, /function runSafeNav\(/);
-  assert.match(appJs, /target === 'author' && state\.view !== 'builder'\) runSafeNav\(\(\) => openBuilder\(\), 'author'\)/);
+  assert.equal(typeof runSafeNav, 'function');
+  assert.match(shellJs, /target === 'author' && state\.view !== 'builder'\)\s*runSafeNav\(\(\) => nav\.openBuilder\(\), 'author'\)/);
+  const safeRes = await runSafeNav(() => Promise.reject(new Error('network blip')), 'author');
+  assert.equal(safeRes.ok, false);
+  assert.equal(safeRes.error.message, 'network blip');
+
+  const sampleCenter = {
+    selectedPaperId: 'p1',
+    papers: [{ id: 'p1', title: '电控试卷', updatedAt: '2026-01-01T00:00:00Z', writtenCount: 2, practicalCount: 1, publishedCount: 0 }],
+  };
+  const sampleBuilder = { paper: { id: 'p1', title: '电控试卷' }, questions: [{ id: 'q1', title: 'PID' }] };
+  const sigA = builderRenderSignature(sampleCenter, sampleBuilder);
+  const sigB = builderRenderSignature(cloneData(sampleCenter), cloneData(sampleBuilder));
+  const sigC = builderRenderSignature(sampleCenter, { ...sampleBuilder, questions: [{ id: 'q1', title: 'PID v2' }] });
+  assert.ok(sigA.length > 10);
+  assert.equal(sigA, sigB, 'identical authoring snapshots must produce identical render signatures');
+  assert.notEqual(sigA, sigC, 'mutated questions must produce a distinct render signature');
 
   // 3. .exam-modal-root and .exam-modal-box must NOT use backdrop-filter or scale/translate3d transforms (prevents Edge/WebView2 GPU crash & native <select> popup misalignment)
   const strippedCss = stylesCss.replace(/\/\*[\s\S]*?\*\//g, '');

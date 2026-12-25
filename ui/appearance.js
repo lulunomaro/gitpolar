@@ -18,7 +18,7 @@
     const root = document.documentElement;
     root.dataset.preset = value.preset;
     root.dataset.theme = getTheme();
-    if (/GitpolarAndroid\//i.test(navigator.userAgent || '')) root.classList.add('gp-android-app');
+    if (Boolean(window.GitpolarAndroid) || /GitpolarAndroid\//i.test(navigator.userAgent || '')) root.classList.add('gp-android-app');
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch {}

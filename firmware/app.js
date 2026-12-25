@@ -1,9 +1,9 @@
-import { icons } from '/ui/icons.js';
+import { esc as escape } from '../ui/core/escape.js';
+import { icons } from '../ui/icons.js';
 import { workstation } from './station.js';
 
 const $ = id => document.getElementById(id);
 const api = (path,options) => window.GitpolarAPI('firmware'+path,options);
-const escape = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function icon(name) {
   const [h,w,path]=icons[name] || icons.file;
   return `<svg width="16" height="16" viewBox="0 0 ${w} ${h}" aria-hidden="true">${path}</svg>`;
