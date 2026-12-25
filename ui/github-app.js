@@ -15,6 +15,58 @@
   const A = () => window.GitpolarAppearance;
   const isGithub = () => A()?.current.preset === 'github';
   const panel = (body, extra = '') => `<section class="gh-box ${extra}">${body}</section>`;
+  function execDirectClipboardCopy(value) {
+    const prev = document.activeElement;
+    const host = document.querySelector('dialog[open]') || document.body || document.documentElement;
+    const ta = document.createElement('textarea');
+    ta.className = 'gp-clipboard-sink';
+    ta.value = String(value ?? '');
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.tabIndex = -1;
+    host.appendChild(ta);
+    let copied = false;
+    try {
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      copied = Boolean(document.execCommand && document.execCommand('copy'));
+    } catch {
+      copied = false;
+    } finally {
+      ta.remove();
+      if (prev && typeof prev.focus === 'function') {
+        try { prev.focus({ preventScroll: true }); } catch {}
+      }
+    }
+    return copied;
+  }
+  async function copyDirectWithFeedback(text, buttonEl, c, toastMessage) {
+    const str = String(text ?? '');
+    let copied = false;
+    if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(str);
+        copied = true;
+      } catch {
+        copied = execDirectClipboardCopy(str);
+      }
+    } else {
+      copied = execDirectClipboardCopy(str);
+    }
+    if (copied && buttonEl) {
+      if (!buttonEl.dataset.origHtml) buttonEl.dataset.origHtml = buttonEl.innerHTML;
+      buttonEl.innerHTML = `${c.icon('check-circle')}已复制`;
+      clearTimeout(buttonEl._copyFeedbackTimer);
+      buttonEl._copyFeedbackTimer = setTimeout(() => {
+        if (buttonEl.isConnected && buttonEl.dataset.origHtml) {
+          buttonEl.innerHTML = buttonEl.dataset.origHtml;
+        }
+      }, 1600);
+    }
+    c.notify(copied ? toastMessage : '当前环境限制了剪贴板自动写入，请选中文本后按 Ctrl+C 复制。');
+    return copied;
+  }
   function empty(c, title, description = '', icon = 'repo') {
     return `<div class="gh-empty">${c.icon(icon, 28)}<h2>${c.escape(title)}</h2>${description ? `<p>${c.escape(description)}</p>` : ''}</div>`;
   }
@@ -429,7 +481,7 @@
     const tokensCard = result.loading && !tokens.length
       ? ''
       : tokens.length
-        ? `<section class="gh-box gh-aa-group" style="margin-bottom:16px"><header class="gh-aa-group-head"><div><h2>${c.icon('lock')}我的个人 MCP 令牌<span class="count">${tokens.length}</span></h2><p>随时可暂停、切换串口发送权限或立即撤销；撤销后 AI 客户端立即无法继续调用。</p></div></header><div class="gh-aa-rule-list">${tokens.map((t) => {
+        ? `<section class="gh-box gh-aa-group gh-mcp-tokens-box"><header class="gh-aa-group-head"><div><h2>${c.icon('lock')}我的个人 MCP 令牌<span class="count">${tokens.length}</span></h2><p>随时可暂停、切换串口发送权限或立即撤销；撤销后 AI 客户端立即无法继续调用。</p></div></header><div class="gh-aa-rule-list">${tokens.map((t) => {
             const hasSerialTx = Array.isArray(t.scopes) && t.scopes.includes('serial:write');
             const statusBadge = t.expired
               ? '<span class="gh-aa-badge is-pending">已过期</span>'
@@ -747,10 +799,7 @@
         window.GitpolarAndroid?.openKeepAliveSettings?.();
       } else if (action === 'copy-token') {
         const val = document.querySelector('#gh-new-token-value')?.value || lastCreatedToken || '';
-        if (val) {
-          if (c.copyText) c.copyText(val);
-          else navigator.clipboard?.writeText(val).then(() => c.notify('令牌已复制到剪贴板。'));
-        }
+        if (val) await copyDirectWithFeedback(val, b, c, '个人访问令牌已复制到剪贴板。');
       } else if (action === 'revoke-token') {
         await c.api('tokens/' + encodeURIComponent(b.dataset.tokenId), { method: 'DELETE' });
         tokenCache.clear();
@@ -764,23 +813,13 @@
         c.rerender();
       } else if (action === 'copy-mcp-token') {
         const val = document.querySelector('#gh-new-mcp-token-value')?.value || lastCreatedMcpToken || '';
-        if (val) {
-          if (c.copyText) c.copyText(val);
-          else await navigator.clipboard?.writeText(val);
-          c.notify('个人 MCP 令牌已复制到剪贴板。');
-        }
+        if (val) await copyDirectWithFeedback(val, b, c, '个人 MCP 令牌已复制到剪贴板。');
       } else if (action === 'copy-mcp-endpoint') {
         const val = b.dataset.endpoint || `${location.origin}/mcp`;
-        if (c.copyText) c.copyText(val);
-        else await navigator.clipboard?.writeText(val);
-        c.notify('MCP 端点地址已复制。');
+        await copyDirectWithFeedback(val, b, c, 'MCP 端点地址已复制到剪贴板。');
       } else if (action === 'copy-mcp-snippet') {
         const val = document.querySelector('#gh-mcp-snippet')?.textContent || '';
-        if (val) {
-          if (c.copyText) c.copyText(val);
-          else await navigator.clipboard?.writeText(val);
-          c.notify('客户端 MCP 配置已复制到剪贴板。');
-        }
+        if (val) await copyDirectWithFeedback(val, b, c, '客户端 MCP 配置已复制到剪贴板。');
       } else if (action === 'mcp-preset-scopes') {
         const preset = b.dataset.preset || 'recommended';
         for (const box of document.querySelectorAll('#gh-mcp-token-form input[name="scopes"]')) {

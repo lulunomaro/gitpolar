@@ -495,6 +495,9 @@ dialog::backdrop { background: #1f23285c; }
 .mcp-legacy-details > summary { list-style: none; cursor: pointer; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; font-size: 14px; }
 .mcp-legacy-details > summary::-webkit-details-marker { display: none; }
 .mcp-legacy-details[open] > summary { border-bottom: 1px solid var(--faint); }
+.mcp-pre-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.mcp-pre-head h3 { margin: 0 !important; }
+.gp-clipboard-sink { position: fixed; top: 0; left: -9999px; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 @media (max-width: 620px) {
   .appsync-dialog-grid { grid-template-columns: 1fr; }
 }

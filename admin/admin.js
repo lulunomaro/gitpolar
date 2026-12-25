@@ -1512,7 +1512,7 @@ function showUserMcpTokenCreated(result) {
   openDialog('user-mcp-created', record, '全功能工作区 MCP 令牌已签发', `${notice('明文令牌仅显示这一次，请立即复制保存；关闭后无法再次查看明文。', true)}
     ${detailRows([['令牌名称', escape(record.name)], ['绑定成员', `${escape(record.userDisplayName)} (@${escape(record.username)})`], ['已授权范围数', `${count((record.scopes || []).length)} 项`]])}
     <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${escape(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
-    <div class="clone-block"><h3>MCP 客户端配置（Cursor / Antigravity / Claude Desktop 通用）</h3><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
+    <div class="clone-block"><div class="mcp-pre-head"><h3>MCP 客户端配置（Cursor / Antigravity / Claude Desktop 通用）</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
 }
 
 function mcpScopesCheckboxes(selectedScopes = ['procurement:read']) {
@@ -1571,7 +1571,7 @@ function showMcpTokenCreated(result) {
   openDialog('mcp-created', record, '采购 MCP 令牌已签发', `${notice('明文令牌仅显示这一次，请妥善保存；关闭后无法再次查看。', true)}
     ${detailRows([['令牌名称', escape(record.name)], ['绑定账号', `${escape(record.userDisplayName)} (@${escape(record.username)})`], ['授权范围', escape((record.scopes || []).join(', '))]])}
     <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${escape(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
-    <div class="clone-block"><h3>MCP 客户端配置示例</h3><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
+    <div class="clone-block"><div class="mcp-pre-head"><h3>MCP 客户端配置示例</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1828,7 +1828,7 @@ function showAppSyncTokenCreated(result) {
   openDialog('app-sync-token-created', record, '研发同步 MCP 令牌已签发', `${notice('明文令牌仅显示这一次，请发给对应开发者填入其 AI 客户端（Codex / Claude Code / Cursor / Antigravity）的 MCP 配置中。', true)}
     ${detailRows([['令牌名称', escape(record.name)], ['绑定开发者', `${escape(record.userDisplayName)} (@${escape(record.username)})`], ['授权范围', escape((record.scopes || []).join(', '))]])}
     <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${escape(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
-    <div class="clone-block"><h3>AI 客户端 MCP 配置（Codex / Claude Code / Cursor / Antigravity 通用）</h3><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
+    <div class="clone-block"><div class="mcp-pre-head"><h3>AI 客户端 MCP 配置（Codex / Claude Code / Cursor / Antigravity 通用）</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${escape(configSnippet)}</pre></div>`);
 }
 let modalClearTimer = null;
 function openDialog(kind, record, title, body, saveLabel = '', {danger = false, focus = ''} = {}) {
@@ -1931,33 +1931,91 @@ function showUnlock(lock) {
     ${detailRows([['仓库', escape(lock.repositoryName)], ['文件', `<code dir="auto">${escape(lock.path)}</code>`], ['持有人', escape(lock.ownerName)], ['锁定时间', time(lock.lockedAt)]])}`, '确认强制解锁', {danger: true, focus: '#dialog-cancel'});
 }
 
-async function copyLine(button) {
-  const code = button.closest('.code-line').querySelector('code');
-  let message;
+function execAdminClipboardCopy(value) {
+  const prev = document.activeElement;
+  const host = modal.open ? modal : (document.body || document.documentElement);
+  const ta = document.createElement('textarea');
+  ta.className = 'gp-clipboard-sink';
+  ta.value = String(value ?? '');
+  ta.setAttribute('readonly', '');
+  ta.setAttribute('aria-hidden', 'true');
+  ta.tabIndex = -1;
+  host.appendChild(ta);
+  let ok = false;
   try {
-    await navigator.clipboard.writeText(code.textContent);
-    message = '已复制到剪贴板。';
+    ta.focus({preventScroll: true});
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    ok = Boolean(document.execCommand && document.execCommand('copy'));
   } catch {
-    // HTTP NAS installations can select text even when clipboard access is unavailable.
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    message = '已选中文本，请使用系统复制命令。';
+    ok = false;
+  } finally {
+    ta.remove();
+    if (prev && typeof prev.focus === 'function') {
+      try { prev.focus({preventScroll: true}); } catch {}
+    }
   }
-  if (modal.open) {
+  return ok;
+}
+
+async function writeAdminClipboard(text) {
+  const str = String(text ?? '');
+  if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch {
+      return execAdminClipboardCopy(str);
+    }
+  }
+  return execAdminClipboardCopy(str);
+}
+
+function showAdminCopyFeedback(anchorEl, message) {
+  if (modal.open && anchorEl) {
     let feedback = $('.copy-feedback', modal);
     if (!feedback) {
       feedback = document.createElement('p');
       feedback.className = 'copy-feedback';
       feedback.setAttribute('role', 'status');
-      code.closest('.code-line').after(feedback);
+      anchorEl.after(feedback);
     }
     feedback.textContent = message;
   } else {
     toast(message);
   }
+}
+
+async function copyLine(button) {
+  const line = button.closest('.code-line');
+  const code = line?.querySelector('code');
+  if (!code) return;
+  const copied = await writeAdminClipboard(code.textContent);
+  let message;
+  if (copied) {
+    message = '已复制到剪贴板。';
+  } else {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    message = '已选中文本，请按 Ctrl+C 复制。';
+  }
+  showAdminCopyFeedback(line, message);
+}
+
+async function copyPreBlock(button) {
+  const block = button.closest('.clone-block');
+  const pre = block?.querySelector('pre');
+  if (!pre) return;
+  const copied = await writeAdminClipboard(pre.textContent);
+  if (copied) {
+    const oldHtml = button.innerHTML;
+    button.innerHTML = `${icon('check-circle')}已复制`;
+    setTimeout(() => { if (button.isConnected) button.innerHTML = oldHtml; }, 1600);
+  }
+  showAdminCopyFeedback(pre, copied ? '客户端配置已复制到剪贴板。' : '复制受限，请手动选中复制。');
 }
 
 async function submitDialog(event) {
@@ -2302,6 +2360,7 @@ modalContent.addEventListener('click', event => {
     case 'password': showPassword(state.dialog.record); break;
     case 'credentials': showRevoke(state.dialog.record); break;
     case 'copy': copyLine(button); break;
+    case 'copy-pre': copyPreBlock(button); break;
     case 'user-mcp-preset': applyAdminUserMcpPreset(button.dataset.preset || 'recommended'); break;
     case 'generate-agency-password': {
       const input = modalContent.querySelector('input[name="password"]');
@@ -2398,6 +2457,7 @@ page.addEventListener('click', event => {
     }
     case 'unlock': showUnlock(byId(state.data.locks, id)); break;
     case 'copy': copyLine(button); break;
+    case 'copy-pre': copyPreBlock(button); break;
     case 'agency-password': {
       const account = (state.data.accounts || []).find(row => String(row.userId) === id);
       if (account) showAgencyPassword(account);

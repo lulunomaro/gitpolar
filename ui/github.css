@@ -3414,6 +3414,20 @@ body[data-ui-page='exams'].exam-focus-mode .gp-preset-switch {
   line-height: 1.45;
   color: var(--muted, #59636e);
 }
+.gh-mcp-tokens-box {
+  margin-bottom: 16px;
+}
+.gp-clipboard-sink {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
 @media (max-width: 720px) {
   .gh-mcp-form-grid {
     grid-template-columns: 1fr;

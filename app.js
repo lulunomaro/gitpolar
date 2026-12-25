@@ -1261,9 +1261,51 @@ const GITPOLAR_LOGO = './assets/gitpolar-logo.png';
     try { const response = await fetch('./auth/logout', { method: 'POST' }); if (!response.ok) throw new Error(); window.GitpolarAndroid?.onLogout?.(); clearCachedSession?.(); location.reload(); }
     catch { notify('退出登录失败，请重试。'); }
   }
-  async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); notify('已复制'); }
-    catch { openDialog('复制到剪贴板', `<input readonly autofocus class="search-input" aria-label="待复制的文本" value="${escape(text)}">`); dialog.querySelector('input').select(); }
+  function execClipboardCopy(value) {
+    const prev = document.activeElement;
+    const host = (dialog?.open ? dialog : null) || document.querySelector('dialog[open]') || document.body || document.documentElement;
+    const ta = document.createElement('textarea');
+    ta.className = 'gp-clipboard-sink';
+    ta.value = String(value ?? '');
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.tabIndex = -1;
+    host.appendChild(ta);
+    let copied = false;
+    try {
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      copied = Boolean(document.execCommand && document.execCommand('copy'));
+    } catch {
+      copied = false;
+    } finally {
+      ta.remove();
+      if (prev && typeof prev.focus === 'function') {
+        try { prev.focus({ preventScroll: true }); } catch {}
+      }
+    }
+    return copied;
+  }
+  async function copyText(text, message = '已复制到剪贴板') {
+    const str = String(text ?? '');
+    let copied = false;
+    if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(str);
+        copied = true;
+      } catch {
+        copied = execClipboardCopy(str);
+      }
+    } else {
+      copied = execClipboardCopy(str);
+    }
+    if (copied) {
+      if (message) notify(message);
+      return true;
+    }
+    notify('当前浏览器限制了剪贴板写入，请选中文本后按 Ctrl+C 复制。');
+    return false;
   }
   function codeMenu(repo) {
     if(onServer) return liveCodeMenu(repo,repo.live?.ref||repo.defaultBranch);
