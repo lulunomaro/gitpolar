@@ -8,13 +8,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { origin } from './config.mjs';
-import { getOrgUserTeamIds } from './org-duties.mjs';
+import { createLeaseWorker } from './core/lease-worker.mjs';
 import {
   deliverFeishuCardToTargets,
   feishuNotifyConfigured,
   resolveFeishuBotApps,
   resolveRecipientTargets,
-} from './procurement-notify.mjs';
+} from './feishu-bot.mjs';
+import { getOrgUserTeamIds } from './org-duties.mjs';
 import { db, now } from './store.mjs';
 
 const MAX_ATTEMPTS = 8;
@@ -54,11 +55,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS hw_feishu_notifications_hw
     ON homework_feishu_notifications(homework_id, id);
 `);
-
-let activeFlush = null;
-let flushQueued = false;
-let shuttingDown = false;
-let currentAbort = null;
 
 function singleLine(value, maxLen = 100) {
   const clean = String(value ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
@@ -356,242 +352,40 @@ async function deliverSingleHomeworkNotification(claimedRow, apps, signal) {
   });
 }
 
-function claimNextDueHomeworkNotification(nowMs) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db.prepare(`
-      SELECT *
-      FROM homework_feishu_notifications
-      WHERE (
-        status = 'pending'
-        OR (status = 'failed' AND attempts < ? AND next_attempt_at <= ?)
-        OR (status = 'sending' AND attempts < ? AND lease_until <= ?)
-      )
-      ORDER BY attempts ASC, created_at ASC, id ASC
-      LIMIT 1
-    `).get(MAX_ATTEMPTS, nowMs, MAX_ATTEMPTS, nowMs);
-
-    if (!row) {
-      db.exec('COMMIT');
-      return null;
-    }
-
-    const leaseToken = randomUUID();
-    const expiredSendingBump = row.status === 'sending' ? 1 : 0;
-    const nextAttempts = Number(row.attempts || 0) + expiredSendingBump;
-    if (nextAttempts >= MAX_ATTEMPTS) {
-      db.prepare(`
-        UPDATE homework_feishu_notifications
-        SET status = 'failed',
-            attempts = ?,
-            last_error = COALESCE(last_error, '发送租约多次超时，已暂停自动重试。'),
-            lease_token = NULL,
-            lease_until = 0
-        WHERE id = ? AND status = 'sending' AND lease_until <= ?
-      `).run(nextAttempts, row.id, nowMs);
-      db.exec('COMMIT');
-      return null;
-    }
-
-    const res = db.prepare(`
-      UPDATE homework_feishu_notifications
-      SET status = 'sending',
-          attempts = ?,
-          lease_token = ?,
-          lease_until = ?
-      WHERE id = ? AND status <> 'sent'
-    `).run(nextAttempts, leaseToken, nowMs + LEASE_MS, row.id);
-
-    db.exec('COMMIT');
-    if (!res.changes) return null;
-    return { ...row, attempts: nextAttempts, lease_token: leaseToken };
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
+const homeworkNotifyWorker = createLeaseWorker({
+  table: 'homework_feishu_notifications',
+  scopeColumn: 'homework_id',
+  includeTotalInStatus: true,
+  logLabel: 'homework feishu notify',
+  maxAttempts: MAX_ATTEMPTS,
+  maxDrainPerRun: MAX_DRAIN_PER_RUN,
+  leaseMs: LEASE_MS,
+  pollIntervalMs: POLL_INTERVAL_MS,
+  baseRetryMs: BASE_RETRY_MS,
+  maxRetryMs: MAX_RETRY_MS,
+  isConfigured: feishuNotifyConfigured,
+  resolveApps: resolveFeishuBotApps,
+  deliverRow: deliverSingleHomeworkNotification,
+});
 
 export function getHomeworkFeishuStatus(homeworkId = '') {
-  const counts = { pending: 0, sending: 0, sent: 0, failed: 0, skipped: 0 };
-  const rows = homeworkId
-    ? db.prepare('SELECT status, COUNT(*) AS n FROM homework_feishu_notifications WHERE homework_id = ? GROUP BY status').all(homeworkId)
-    : db.prepare('SELECT status, COUNT(*) AS n FROM homework_feishu_notifications GROUP BY status').all();
-  for (const r of rows) {
-    if (Object.hasOwn(counts, r.status)) counts[r.status] = Number(r.n || 0);
-  }
-  const lastError = homeworkId
-    ? (db.prepare("SELECT last_error FROM homework_feishu_notifications WHERE homework_id = ? AND status = 'failed' AND last_error IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1").get(homeworkId)?.last_error || null)
-    : (db.prepare("SELECT last_error FROM homework_feishu_notifications WHERE status = 'failed' AND last_error IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1").get()?.last_error || null);
-  const total = counts.pending + counts.sending + counts.sent + counts.failed + counts.skipped;
-  return {
-    configured: feishuNotifyConfigured(),
-    total,
-    ...counts,
-    ...(lastError ? { lastError } : {}),
-  };
+  return homeworkNotifyWorker.getStatus(homeworkId);
 }
 
-export async function flushHomeworkNotifications({ beforeStart = null } = {}) {
-  if (shuttingDown) return getHomeworkFeishuStatus();
-  if (beforeStart) {
-    while (activeFlush) {
-      await activeFlush.catch(() => {});
-    }
-    if (shuttingDown) return getHomeworkFeishuStatus();
-    beforeStart();
-  } else if (activeFlush) {
-    flushQueued = true;
-    return activeFlush;
-  }
-
-  activeFlush = (async () => {
-    let sent = 0, failed = 0, skipped = 0;
-    do {
-      flushQueued = false;
-      if (shuttingDown) break;
-
-      for (let processed = 0; processed < MAX_DRAIN_PER_RUN && !shuttingDown; processed++) {
-        const apps = resolveFeishuBotApps();
-        if (!apps.length) break;
-
-        const row = claimNextDueHomeworkNotification(Date.now());
-        if (!row) break;
-
-        const controller = new AbortController();
-        currentAbort = controller;
-        try {
-          const result = await deliverSingleHomeworkNotification(row, apps, controller.signal);
-          if (result.kind === 'aborted_lease') continue;
-          if (result.kind === 'sent') {
-            const changes = db.prepare(`
-              UPDATE homework_feishu_notifications
-              SET status = 'sent',
-                  app_id = ?,
-                  receive_id_type = ?,
-                  receive_id = ?,
-                  feishu_message_id = ?,
-                  last_error = NULL,
-                  sent_at = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND status <> 'sent'
-                AND (lease_token = ? OR lease_token IS NULL)
-            `).run(
-              result.appId,
-              result.receiveIdType,
-              result.receiveId,
-              result.messageId,
-              now(),
-              row.id,
-              row.lease_token,
-            ).changes;
-            sent += changes;
-          } else if (result.kind === 'skipped') {
-            const changes = db.prepare(`
-              UPDATE homework_feishu_notifications
-              SET status = 'skipped',
-                  last_error = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND lease_token = ? AND status <> 'sent'
-            `).run(String(result.reason || '').slice(0, 500), row.id, row.lease_token).changes;
-            skipped += changes;
-          } else {
-            const nextAttempts = Number(row.attempts || 0) + 1;
-            const backoffMs = result.retryAfterSec > 0
-              ? Math.min(MAX_RETRY_MS, result.retryAfterSec * 1000)
-              : Math.min(MAX_RETRY_MS, BASE_RETRY_MS * (2 ** Math.min(nextAttempts - 1, 6)));
-            const changes = db.prepare(`
-              UPDATE homework_feishu_notifications
-              SET status = 'failed',
-                  attempts = ?,
-                  next_attempt_at = ?,
-                  last_error = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND lease_token = ? AND status <> 'sent'
-            `).run(
-              nextAttempts,
-              Date.now() + backoffMs,
-              String(result.errorMessage || '飞书消息发送失败。').slice(0, 500),
-              row.id,
-              row.lease_token,
-            ).changes;
-            failed += changes;
-          }
-        } finally {
-          if (currentAbort === controller) currentAbort = null;
-        }
-      }
-    } while (flushQueued && !shuttingDown);
-
-    return {
-      ...getHomeworkFeishuStatus(),
-      batchSent: sent,
-      batchFailed: failed,
-      batchSkipped: skipped,
-    };
-  })().finally(() => {
-    activeFlush = null;
-  });
-
-  return activeFlush;
+export function flushHomeworkNotifications(options) {
+  return homeworkNotifyWorker.flush(options);
 }
 
 export function kickHomeworkNotifications() {
-  if (shuttingDown || !feishuNotifyConfigured()) return;
-  queueMicrotask(() => {
-    flushHomeworkNotifications().catch((error) => {
-      if (!shuttingDown) console.error('homework feishu notify:', error.message);
-    });
-  });
+  homeworkNotifyWorker.kick();
 }
 
 export async function retryHomeworkNotifications(homeworkId = '') {
-  await flushHomeworkNotifications({
-    beforeStart: () => {
-      if (homeworkId) {
-        db.prepare(`
-          UPDATE homework_feishu_notifications
-          SET next_attempt_at = 0,
-              attempts = CASE WHEN attempts >= ? THEN ? - 1 ELSE attempts END
-          WHERE homework_id = ? AND status IN ('failed', 'pending')
-        `).run(MAX_ATTEMPTS, MAX_ATTEMPTS, homeworkId);
-      } else {
-        db.prepare(`
-          UPDATE homework_feishu_notifications
-          SET next_attempt_at = 0,
-              attempts = CASE WHEN attempts >= ? THEN ? - 1 ELSE attempts END
-          WHERE status IN ('failed', 'pending')
-        `).run(MAX_ATTEMPTS, MAX_ATTEMPTS);
-      }
-    },
-  });
-  return getHomeworkFeishuStatus(homeworkId);
+  if (homeworkId) return homeworkNotifyWorker.retry(homeworkId);
+  await homeworkNotifyWorker.retry('');
+  return homeworkNotifyWorker.getStatus('');
 }
 
 export function startHomeworkNotifications() {
-  shuttingDown = false;
-  if (feishuNotifyConfigured()) {
-    flushHomeworkNotifications().catch((error) => {
-      if (!shuttingDown) console.error('homework feishu notify:', error.message);
-    });
-  }
-  const timer = setInterval(() => {
-    if (!shuttingDown && feishuNotifyConfigured()) {
-      flushHomeworkNotifications().catch((error) => {
-        if (!shuttingDown) console.error('homework feishu notify:', error.message);
-      });
-    }
-  }, POLL_INTERVAL_MS);
-  timer.unref?.();
-
-  return async () => {
-    shuttingDown = true;
-    clearInterval(timer);
-    currentAbort?.abort();
-    while (activeFlush) {
-      await activeFlush.catch(() => {});
-    }
-  };
+  return homeworkNotifyWorker.start();
 }

@@ -5,8 +5,11 @@
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { examsService } from '../../exams.mjs';
+import { mcpInternalCaller, registerDirectService } from '../internal-caller.mjs';
 import { resolveTeamIdInput, resolveUserIdInput } from '../user-lookups.mjs';
+
+registerDirectService(/^\/api\/exams(?:\/|$)/, examsService.invoke);
 
 export const examTools = [
   {

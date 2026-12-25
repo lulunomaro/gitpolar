@@ -1,12 +1,23 @@
 /**
  * @file       homework.mjs
- * @brief      个人工作区 MCP 领域工具 6：作业中心（/homework/）。
+ * @brief      个人工作区 MCP 领域工具 6：作业中心（/homework/）—— 零流直调 homeworkService。
  */
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { homeworkService } from '../../homework.mjs';
 import { resolveTeamIdInput, resolveUserIdInput } from '../user-lookups.mjs';
+
+function requireMcpHomeworkUser(ctx) {
+  const user = ctx?.user;
+  if (!user || typeof user !== 'object') {
+    fail(401, '请先登录 gitpolar 后再进入作业中心。');
+  }
+  if (user.agency) {
+    fail(403, '公司采购代理账号仅可访问采购业务接口。');
+  }
+  return user;
+}
 
 export const homeworkTools = [
   {
@@ -33,55 +44,37 @@ export const homeworkTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpHomeworkUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       switch (args.action) {
         case 'lobby':
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'GET',
-            pathname: '/api/homework',
-            query: { track: args.track || '', status: args.status || '' },
-          });
-        case 'detail': {
-          const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/${encodeURIComponent(hwId)}` });
-        }
-        case 'export': {
-          const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/${encodeURIComponent(hwId)}/export` });
-        }
+          return homeworkService.lobby(user, { track: args.track || '', status: args.status || '' });
+        case 'detail':
+          return homeworkService.detail(user, cleanMcpText(args.homeworkId, 80, 'homeworkId', true));
+        case 'export':
+          return homeworkService.exportHomework(user, cleanMcpText(args.homeworkId, 80, 'homeworkId', true));
         case 'publish_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/homework/publish-center' });
+          return homeworkService.publishCenter(user);
         case 'approval_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/homework/approval-center' });
+          return homeworkService.approvalCenter(user);
         case 'grading_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/homework/grading-center' });
+          return homeworkService.gradingCenter(user);
         case 'stats_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/homework/stats-center' });
+          return homeworkService.statsCenter(user);
         case 'my_grading_tasks':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/homework/grading-tasks' });
-        case 'grading_task_detail': {
-          const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/grading-tasks/${encodeURIComponent(assignmentId)}` });
-        }
-        case 'submissions_list': {
-          const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/${encodeURIComponent(hwId)}/submissions` });
-        }
+          return homeworkService.myGradingTasks(user);
+        case 'grading_task_detail':
+          return homeworkService.gradingTaskDetail(user, cleanMcpText(args.assignmentId, 80, 'assignmentId', true));
+        case 'submissions_list':
+          return homeworkService.submissionsList(user, cleanMcpText(args.homeworkId, 80, 'homeworkId', true));
         case 'submission_detail': {
           const subId = cleanMcpText(args.submissionId, 80, 'submissionId', true);
-          if (args.homeworkId) {
-            return mcpInternalCaller(ctx, runtime, {
-              method: 'GET',
-              pathname: `/api/homework/${encodeURIComponent(cleanMcpText(args.homeworkId, 80, 'homeworkId', true))}/submissions/${encodeURIComponent(subId)}/detail`,
-            });
-          }
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/submissions/${encodeURIComponent(subId)}` });
+          const hwId = args.homeworkId ? cleanMcpText(args.homeworkId, 80, 'homeworkId', true) : '';
+          return homeworkService.submissionDetail(user, { homeworkId: hwId, submissionId: subId });
         }
-        case 'grading_assignments': {
-          const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/homework/${encodeURIComponent(hwId)}/grading-assignments` });
-        }
+        case 'grading_assignments':
+          return homeworkService.gradingAssignments(user, cleanMcpText(args.homeworkId, 80, 'homeworkId', true));
         default:
           fail(400, '未知的作业查询动作。');
       }
@@ -108,7 +101,8 @@ export const homeworkTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpHomeworkUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (data.teamId) data.teamId = resolveTeamIdInput(data.teamId, true);
@@ -118,36 +112,31 @@ export const homeworkTools = [
       }
 
       if (args.action === 'create') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/homework', jsonBody: data });
+        return homeworkService.create(user, data);
       }
       if (args.action === 'import') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/homework/import', jsonBody: data });
+        return homeworkService.importHomework(user, data);
       }
       const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-      const base = `/api/homework/${encodeURIComponent(hwId)}`;
       switch (args.action) {
         case 'update':
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: base, jsonBody: data });
+          return homeworkService.update(user, hwId, data);
         case 'set_status':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/status`, jsonBody: data });
+          return homeworkService.setStatus(user, hwId, data);
         case 'feishu_remind':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/feishu-remind`, jsonBody: {} });
+          return homeworkService.feishuRemind(user, hwId);
         case 'duplicate':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/duplicate`, jsonBody: data });
+          return homeworkService.duplicate(user, hwId, data);
         case 'delete':
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: base });
+          return homeworkService.deleteHomework(user, hwId);
         case 'add_question':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/questions`, jsonBody: data });
-        case 'update_question': {
-          const qid = cleanMcpText(args.questionId, 80, 'questionId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `${base}/questions/${encodeURIComponent(qid)}`, jsonBody: data });
-        }
-        case 'delete_question': {
-          const qid = cleanMcpText(args.questionId, 80, 'questionId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `${base}/questions/${encodeURIComponent(qid)}` });
-        }
+          return homeworkService.addQuestion(user, hwId, data);
+        case 'update_question':
+          return homeworkService.updateQuestion(user, hwId, cleanMcpText(args.questionId, 80, 'questionId', true), data);
+        case 'delete_question':
+          return homeworkService.deleteQuestion(user, hwId, cleanMcpText(args.questionId, 80, 'questionId', true));
         case 'reorder_questions':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/questions/reorder`, jsonBody: data });
+          return homeworkService.reorderQuestions(user, hwId, data);
         default:
           fail(400, '不支持的作业管理动作。');
       }
@@ -176,20 +165,21 @@ export const homeworkTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpHomeworkUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (args.action === 'start') {
         const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `/api/homework/${encodeURIComponent(hwId)}/start`, jsonBody: {} });
+        return homeworkService.startSubmission(user, hwId);
       }
-      if (args.action === 'submit' || args.action === 'withdraw') {
+      if (args.action === 'submit') {
         const subId = cleanMcpText(args.submissionId, 80, 'submissionId', true);
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/homework/submissions/${encodeURIComponent(subId)}/${args.action}`,
-          jsonBody: data,
-        });
+        return homeworkService.submitSubmission(user, subId, data);
+      }
+      if (args.action === 'withdraw') {
+        const subId = cleanMcpText(args.submissionId, 80, 'submissionId', true);
+        return homeworkService.withdrawSubmission(user, subId);
       }
       if (args.action === 'submit_task_grades') {
         const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
@@ -200,16 +190,11 @@ export const homeworkTools = [
             note: it.note !== undefined ? it.note : (it.graderNote ?? ''),
           } : it));
         }
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PUT',
-          pathname: `/api/homework/grading-tasks/${encodeURIComponent(assignmentId)}/grade`,
-          jsonBody: data,
-        });
+        return homeworkService.submitTaskGrades(user, assignmentId, data);
       }
       const hwId = cleanMcpText(args.homeworkId, 80, 'homeworkId', true);
-      const base = `/api/homework/${encodeURIComponent(hwId)}`;
       if (args.action === 'approve_batch') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/submissions/approve-batch`, jsonBody: data });
+        return homeworkService.approveBatch(user, hwId, data);
       }
       if (args.action === 'assign_grading_task') {
         if (data.assignee !== undefined && data.assigneeId === undefined) {
@@ -217,15 +202,15 @@ export const homeworkTools = [
         } else if (data.assigneeId !== undefined) {
           data.assigneeId = resolveUserIdInput(data.assigneeId, '作业批改人');
         }
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/grading-assignments`, jsonBody: data });
+        return homeworkService.assignGradingTask(user, hwId, data);
       }
       if (args.action === 'cancel_grading_task') {
         const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `${base}/grading-assignments/${encodeURIComponent(assignmentId)}` });
+        return homeworkService.cancelGradingTask(user, hwId, assignmentId);
       }
       const subId = cleanMcpText(args.submissionId, 80, 'submissionId', true);
       if (args.action === 'approve_submission') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/submissions/${encodeURIComponent(subId)}/approve`, jsonBody: data });
+        return homeworkService.approveSubmission(user, hwId, subId, data);
       }
       if (args.action === 'grade_submission') {
         if (data.scores && typeof data.scores === 'object' && !Array.isArray(data.scores)) {
@@ -244,7 +229,7 @@ export const homeworkTools = [
           data.scores = normScores;
           data.notes = normNotes;
         }
-        return mcpInternalCaller(ctx, runtime, { method: 'PUT', pathname: `${base}/submissions/${encodeURIComponent(subId)}/grade`, jsonBody: data });
+        return homeworkService.gradeSubmission(user, hwId, subId, data);
       }
       fail(400, '不支持的作业批改操作。');
     },

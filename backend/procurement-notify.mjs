@@ -7,13 +7,28 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { origin } from './config.mjs';
-import { feishuPolicy } from './feishu-access.mjs';
+import { createLeaseWorker } from './core/lease-worker.mjs';
+import {
+  deliverFeishuCardToTargets,
+  feishuNotifyConfigured,
+  isUserFeishuNotifyEnabled,
+  resolveFeishuBotApps,
+  resolveRecipientTargets,
+  setUserFeishuNotifyEnabled,
+} from './feishu-bot.mjs';
 import { itemCategory } from './procurement-categories.mjs';
 import { activeLine } from './procurement-quotes.mjs';
 import { db, now } from './store.mjs';
+
+export {
+  deliverFeishuCardToTargets,
+  feishuNotifyConfigured,
+  isUserFeishuNotifyEnabled,
+  resolveFeishuBotApps,
+  resolveRecipientTargets,
+  setUserFeishuNotifyEnabled,
+};
 
 const MAX_ATTEMPTS = 8;
 const MAX_DRAIN_PER_RUN = 100;
@@ -21,35 +36,6 @@ const LEASE_MS = 30_000;
 const POLL_INTERVAL_MS = 30_000;
 const BASE_RETRY_MS = 15_000;
 const MAX_RETRY_MS = 30 * 60_000;
-
-// 飞书应用级权限、机器人未启用或可见范围受限错误码：允许尝试同租户下一候选应用。
-const APP_FALLBACK_CODES = new Set([
-  10011,     // 应用能力未开启
-  230002,    // 机器人能力未开启或不可见
-  230006,    // 机器人能力未开启
-  230013,    // 用户不在当前应用可见范围内
-  230017,    // 机器人未启用或不可对话
-  230027,    // 缺少接口所需权限
-  99991401,  // 应用鉴权受限
-  99991663,  // tenant_access_token 无效或应用停用
-  99991672,  // 缺少 im:message / im:message:send_as_bot 权限
-]);
-
-// tenant_access_token 失效错误码：需立即驱逐本地 token 缓存。
-const TOKEN_INVALID_CODES = new Set([
-  99991661,
-  99991663,
-  99991664,
-  99991668,
-]);
-
-// open_id 不存在或跨应用不匹配错误码（99992361 为跨应用 open_id）。
-const INVALID_OPEN_ID_CODES = new Set([
-  230001,
-  99992351,
-  99992360,
-  99992361,
-]);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS pc_feishu_notifications (
@@ -81,39 +67,7 @@ db.exec(`
     ON pc_feishu_notifications(status, lease_until);
   CREATE INDEX IF NOT EXISTS pc_feishu_notifications_request
     ON pc_feishu_notifications(request_id, id);
-
-  CREATE TABLE IF NOT EXISTS user_notification_settings (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    feishu_notify_enabled INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
-  );
 `);
-
-import {
-  deliverFeishuCardToTargets,
-  feishuNotifyConfigured,
-  isUserFeishuNotifyEnabled,
-  resolveFeishuBotApps,
-  resolveRecipientTargets,
-  setUserFeishuNotifyEnabled,
-} from './feishu-bot.mjs';
-
-export {
-  deliverFeishuCardToTargets,
-  feishuNotifyConfigured,
-  isUserFeishuNotifyEnabled,
-  resolveFeishuBotApps,
-  resolveRecipientTargets,
-  setUserFeishuNotifyEnabled,
-};
-
-const tokenCache = new Map();
-const tokenInflight = new Map();
-
-let activeFlush = null;
-let flushQueued = false;
-let shuttingDown = false;
-let currentAbort = null;
 
 function singleLine(value, maxLen = 80) {
   const clean = String(value ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
@@ -128,80 +82,6 @@ function truncateMultiline(value, maxLen = 240) {
 
 function formatYuan(cents) {
   return '¥' + (Number(cents || 0) / 100).toFixed(2);
-}
-
-/**
- * @brief      读取显式配置的飞书 CLI 应用凭据（仅接受明文字符串凭据，忽略钥匙串引用对象）
- */
-function readExplicitCliApp() {
-  const explicitDir = process.env.FEISHU_CLI_CONFIG_DIR?.trim() || process.env.LARKSUITE_CLI_CONFIG_DIR?.trim();
-  if (!explicitDir) return null;
-  const cfgPath = join(resolve(explicitDir), 'config.json');
-  if (!existsSync(cfgPath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));
-    if (!Array.isArray(parsed?.apps) || !parsed.apps.length) return null;
-    const selector = process.env.FEISHU_CLI_PROFILE?.trim()
-      || process.env.LARKSUITE_CLI_PROFILE?.trim()
-      || parsed.currentApp;
-    const selected = selector
-      ? parsed.apps.find(app => app?.name === selector) || parsed.apps.find(app => app?.appId === selector)
-      : parsed.apps[0];
-    if (typeof selected?.appId !== 'string' || typeof selected?.appSecret !== 'string') return null;
-    const appId = selected.appId.trim();
-    const appSecret = selected.appSecret.trim();
-    if (!appId || !appSecret) return null;
-    return { appId, appSecret, source: 'cli' };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * @brief      收集可用于发送飞书机器人消息的候选应用凭据，同时记录各来源标记以便匹配签发 open_id 的应用
- */
-// 核心应用解析与消息发送已统一收口至 ./feishu-bot.mjs
-function _unusedLegacyStub() {}
-
-async function fetchAppTenantToken(app, signal) {
-  const cached = tokenCache.get(app.appId);
-  if (cached && cached.expires > Date.now() + 60_000) return cached.token;
-  if (!tokenInflight.has(app.appId)) {
-    const work = (async () => {
-      const timeoutSignal = AbortSignal.timeout(10_000);
-      const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-      const accountsBase = process.env.NODE_ENV === 'test' && process.env.FEISHU_MOCK_ORIGIN
-        ? process.env.FEISHU_MOCK_ORIGIN.replace(/\/+$/, '')
-        : 'https://accounts.feishu.cn';
-      const response = await fetch(accountsBase + '/oauth/v3/token', {
-        method: 'POST',
-        redirect: 'error',
-        signal: combinedSignal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          grant_type: 'client_credentials',
-          client_id: app.appId,
-          client_secret: app.appSecret,
-        }),
-      });
-      const value = await response.json().catch(() => ({}));
-      if (!response.ok || typeof value.access_token !== 'string' || !Number.isFinite(value.expires_in) || value.expires_in <= 0) {
-        const err = new Error(`飞书应用认证失败（状态码 ${value.code ?? response.status}）`);
-        err.feishuCode = value.code ?? response.status;
-        err.appFallback = true;
-        throw err;
-      }
-      tokenCache.set(app.appId, {
-        token: value.access_token,
-        expires: Date.now() + value.expires_in * 1000,
-      });
-      return value.access_token;
-    })().finally(() => {
-      tokenInflight.delete(app.appId);
-    });
-    tokenInflight.set(app.appId, work);
-  }
-  return tokenInflight.get(app.appId);
 }
 
 function submitTypeLabel(payload) {
@@ -854,251 +734,50 @@ async function deliverSingleNotification(claimedRow, apps, signal) {
   });
 }
 
-/**
- * @brief      每次仅以极短写事务认领单条到期通知并赋予独立 30s 租约，避免整批排队导致后序条目租约提前过期
- */
-function claimNextDueNotification(nowMs) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db.prepare(`
-      SELECT *
-      FROM pc_feishu_notifications
-      WHERE (
-        status = 'pending'
-        OR (status = 'failed' AND attempts < ? AND next_attempt_at <= ?)
-        OR (status = 'sending' AND attempts < ? AND lease_until <= ?)
-      )
-      ORDER BY attempts ASC, created_at ASC, id ASC
-      LIMIT 1
-    `).get(MAX_ATTEMPTS, nowMs, MAX_ATTEMPTS, nowMs);
-
-    if (!row) {
-      db.exec('COMMIT');
-      return null;
-    }
-
-    const leaseToken = randomUUID();
-    const expiredSendingBump = row.status === 'sending' ? 1 : 0;
-    const nextAttempts = Number(row.attempts || 0) + expiredSendingBump;
-    if (nextAttempts >= MAX_ATTEMPTS) {
-      db.prepare(`
-        UPDATE pc_feishu_notifications
-        SET status = 'failed',
-            attempts = ?,
-            last_error = COALESCE(last_error, '发送租约多次超时，已暂停自动重试。'),
-            lease_token = NULL,
-            lease_until = 0
-        WHERE id = ? AND status = 'sending' AND lease_until <= ?
-      `).run(nextAttempts, row.id, nowMs);
-      db.exec('COMMIT');
-      return null;
-    }
-
-    const res = db.prepare(`
-      UPDATE pc_feishu_notifications
-      SET status = 'sending',
-          attempts = ?,
-          lease_token = ?,
-          lease_until = ?
-      WHERE id = ? AND status <> 'sent'
-    `).run(nextAttempts, leaseToken, nowMs + LEASE_MS, row.id);
-
-    db.exec('COMMIT');
-    if (!res.changes) return null;
-    return { ...row, attempts: nextAttempts, lease_token: leaseToken };
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
-
-function notificationCounts() {
-  const counts = { pending: 0, sending: 0, sent: 0, failed: 0, skipped: 0 };
-  for (const row of db.prepare(
-    'SELECT status, COUNT(*) AS n FROM pc_feishu_notifications GROUP BY status'
-  ).all()) {
-    if (Object.hasOwn(counts, row.status)) counts[row.status] = row.n;
-  }
-  return counts;
-}
+const procurementNotifyWorker = createLeaseWorker({
+  table: 'pc_feishu_notifications',
+  scopeColumn: null,
+  includeTotalInStatus: false,
+  logLabel: 'procurement feishu notify',
+  maxAttempts: MAX_ATTEMPTS,
+  maxDrainPerRun: MAX_DRAIN_PER_RUN,
+  leaseMs: LEASE_MS,
+  pollIntervalMs: POLL_INTERVAL_MS,
+  baseRetryMs: BASE_RETRY_MS,
+  maxRetryMs: MAX_RETRY_MS,
+  isConfigured: feishuNotifyConfigured,
+  resolveApps: resolveFeishuBotApps,
+  deliverRow: deliverSingleNotification,
+});
 
 export function getProcurementNotificationStatus() {
-  const counts = notificationCounts();
-  const lastError = db.prepare(
-    "SELECT last_error FROM pc_feishu_notifications WHERE status = 'failed' AND last_error IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1"
-  ).get()?.last_error || null;
-  return {
-    configured: feishuNotifyConfigured(),
-    ...counts,
-    ...(lastError ? { lastError } : {}),
-  };
+  return procurementNotifyWorker.getStatus();
 }
 
 /**
  * @brief      串行扫描并发送待投递的采购飞书通知
  */
-export async function flushProcurementNotifications({ beforeStart = null } = {}) {
-  if (shuttingDown) return getProcurementNotificationStatus();
-  if (beforeStart) {
-    while (activeFlush) {
-      await activeFlush.catch(() => {});
-    }
-    if (shuttingDown) return getProcurementNotificationStatus();
-    beforeStart();
-  } else if (activeFlush) {
-    flushQueued = true;
-    return activeFlush;
-  }
-
-  activeFlush = (async () => {
-    let sent = 0, failed = 0, skipped = 0;
-    do {
-      flushQueued = false;
-      if (shuttingDown) break;
-
-      for (let processed = 0; processed < MAX_DRAIN_PER_RUN && !shuttingDown; processed++) {
-        const apps = resolveFeishuBotApps();
-        if (!apps.length) break;
-
-        const row = claimNextDueNotification(Date.now());
-        if (!row) break;
-
-        const controller = new AbortController();
-        currentAbort = controller;
-        try {
-          const result = await deliverSingleNotification(row, apps, controller.signal);
-          if (result.kind === 'aborted_lease') {
-            continue;
-          }
-          if (result.kind === 'sent') {
-            const changes = db.prepare(`
-              UPDATE pc_feishu_notifications
-              SET status = 'sent',
-                  app_id = ?,
-                  receive_id_type = ?,
-                  receive_id = ?,
-                  feishu_message_id = ?,
-                  last_error = NULL,
-                  sent_at = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND status <> 'sent'
-                AND (lease_token = ? OR lease_token IS NULL)
-            `).run(
-              result.appId,
-              result.receiveIdType,
-              result.receiveId,
-              result.messageId,
-              now(),
-              row.id,
-              row.lease_token
-            ).changes;
-            sent += changes;
-          } else if (result.kind === 'skipped') {
-            const changes = db.prepare(`
-              UPDATE pc_feishu_notifications
-              SET status = 'skipped',
-                  last_error = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND lease_token = ? AND status <> 'sent'
-            `).run(String(result.reason || '').slice(0, 500), row.id, row.lease_token).changes;
-            skipped += changes;
-          } else {
-            const nextAttempts = Number(row.attempts || 0) + 1;
-            const backoffMs = result.retryAfterSec > 0
-              ? Math.min(MAX_RETRY_MS, result.retryAfterSec * 1000)
-              : Math.min(MAX_RETRY_MS, BASE_RETRY_MS * (2 ** Math.min(nextAttempts - 1, 6)));
-            const changes = db.prepare(`
-              UPDATE pc_feishu_notifications
-              SET status = 'failed',
-                  attempts = ?,
-                  next_attempt_at = ?,
-                  last_error = ?,
-                  lease_token = NULL,
-                  lease_until = 0
-              WHERE id = ? AND lease_token = ? AND status <> 'sent'
-            `).run(
-              nextAttempts,
-              Date.now() + backoffMs,
-              String(result.errorMessage || '飞书消息发送失败。').slice(0, 500),
-              row.id,
-              row.lease_token
-            ).changes;
-            failed += changes;
-          }
-        } finally {
-          if (currentAbort === controller) currentAbort = null;
-        }
-      }
-    } while (flushQueued && !shuttingDown);
-
-    return {
-      ...getProcurementNotificationStatus(),
-      batchSent: sent,
-      batchFailed: failed,
-      batchSkipped: skipped,
-    };
-  })().finally(() => {
-    activeFlush = null;
-  });
-
-  return activeFlush;
+export function flushProcurementNotifications(options) {
+  return procurementNotifyWorker.flush(options);
 }
 
 /**
  * @brief      在采购写事务成功提交后异步唤醒飞书通知发送器
  */
 export function kickProcurementNotifications() {
-  if (shuttingDown || !feishuNotifyConfigured()) return;
-  queueMicrotask(() => {
-    flushProcurementNotifications().catch(error => {
-      if (!shuttingDown) console.error('procurement feishu notify:', error.message);
-    });
-  });
+  procurementNotifyWorker.kick();
 }
 
 /**
  * @brief      串行等待在途任务结束后重置失败记录等待窗口并立即补发
  */
-export async function retryProcurementNotifications() {
-  return flushProcurementNotifications({
-    beforeStart: () => {
-      db.prepare(`
-        UPDATE pc_feishu_notifications
-        SET next_attempt_at = 0,
-            attempts = CASE WHEN attempts >= ? THEN ? - 1 ELSE attempts END
-        WHERE status IN ('failed', 'pending')
-      `).run(MAX_ATTEMPTS, MAX_ATTEMPTS);
-    },
-  });
+export function retryProcurementNotifications() {
+  return procurementNotifyWorker.retry();
 }
 
 /**
  * @brief      启动后台定时补发循环，并返回优雅停止函数
  */
 export function startProcurementNotifications() {
-  shuttingDown = false;
-  if (feishuNotifyConfigured()) {
-    flushProcurementNotifications().catch(error => {
-      if (!shuttingDown) console.error('procurement feishu notify:', error.message);
-    });
-  }
-  const timer = setInterval(() => {
-    if (!shuttingDown && feishuNotifyConfigured()) {
-      flushProcurementNotifications().catch(error => {
-        if (!shuttingDown) console.error('procurement feishu notify:', error.message);
-      });
-    }
-  }, POLL_INTERVAL_MS);
-  timer.unref?.();
-
-  return async () => {
-    shuttingDown = true;
-    clearInterval(timer);
-    currentAbort?.abort();
-    while (activeFlush) {
-      await activeFlush.catch(() => {});
-    }
-  };
+  return procurementNotifyWorker.start();
 }
