@@ -16,10 +16,23 @@ service_group=$(id -gn "$service_user")
 [[ -f /etc/gitpolar/gitpolar.env ]] || { echo 'Prepare /etc/gitpolar/gitpolar.env first.' >&2; exit 1; }
 [[ ! -e /opt/gitpolar/current || -L /opt/gitpolar/current ]] || { echo 'current must be a symlink.' >&2; exit 1; }
 /opt/gitpolar/runtime/node/bin/node --check "$release/server.mjs"
+if [[ -f "$release/deploy/ubuntu/gitpolar-backup.py" ]]; then
+  install -m 0755 "$release/deploy/ubuntu/gitpolar-backup.py" /usr/local/bin/gitpolar-backup
+  if [[ -f "$release/deploy/ubuntu/gitpolar-backup.service" && -f "$release/deploy/ubuntu/gitpolar-backup.timer" ]]; then
+    install -m 0644 "$release/deploy/ubuntu/gitpolar-backup.service" /etc/systemd/system/gitpolar-backup.service
+    install -m 0644 "$release/deploy/ubuntu/gitpolar-backup.timer" /etc/systemd/system/gitpolar-backup.timer
+  fi
+fi
+if [[ -x /usr/local/bin/gitpolar-backup && -f /var/lib/gitpolar/gitpolar.sqlite ]] && mountpoint -q /mnt/hdd2; then
+  /usr/bin/python3 /usr/local/bin/gitpolar-backup create --tag "pre-deploy-$(basename "$release")"
+fi
 sed -e "s/@SERVICE_USER@/$service_user/g" -e "s/@SERVICE_GROUP@/$service_group/g" "$release/deploy/ubuntu/gitpolar.service" > /etc/systemd/system/gitpolar.service
 ln -sfnT "$release" /opt/gitpolar/current
 systemd-analyze verify /etc/systemd/system/gitpolar.service
 systemctl daemon-reload
+if [[ -f /etc/systemd/system/gitpolar-backup.timer ]]; then
+  systemctl enable --now gitpolar-backup.timer
+fi
 systemctl enable gitpolar.service
 systemctl restart gitpolar.service
 for attempt in 1 2 3 4 5; do

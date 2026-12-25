@@ -1,0 +1,14 @@
+[Unit]
+Description=Gitpolar online SQLite and config snapshot backup (keep-all policy)
+After=local-fs.target
+RequiresMountsFor=/var/lib/gitpolar /mnt/hdd2
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0027
+ExecStart=/usr/bin/python3 /usr/local/bin/gitpolar-backup create --tag scheduled-daily
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gitpolar-backup

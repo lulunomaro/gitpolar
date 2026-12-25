@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily verified online backup for Gitpolar
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=120
+Persistent=true
+Unit=gitpolar-backup.service
+
+[Install]
+WantedBy=timers.target
