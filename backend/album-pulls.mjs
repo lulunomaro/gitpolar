@@ -161,8 +161,9 @@ async function createPull(repo, user, input) {
           expectedHead: pr.head,
           autoApprovalNote: autoNote,
         });
-      } catch {
+      } catch (err) {
         // 自动合并如遇并发冲突则保留为待审核，不影响投稿人提交成功。
+        console.warn(`[auto-approval] album pull #${pr.number} auto-merge skipped:`, err?.message || err);
       }
     }
     notifyRepoChange({
@@ -321,7 +322,8 @@ registerAutoApprovalHandler('album_pull', {
           } else {
             skippedCount++;
           }
-        } catch {
+        } catch (err) {
+          console.warn(`[auto-approval] album pull #${r.number} batch merge skipped:`, err?.message || err);
           skippedCount++;
         }
       }

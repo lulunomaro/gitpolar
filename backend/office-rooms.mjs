@@ -3,6 +3,7 @@ import { db } from './store.mjs';
 import { fail, json } from './auth.mjs';
 import { canWriteRepository, git } from './git.mjs';
 import { seed, exportDocx, blankDocumentBytes, mergeUpdates, decodeUpdate } from './office-engine.bundle.mjs';
+import { runTx } from './core/tx.mjs';
 
 // A version is acknowledged only after its increment and delta are committed together.
 // The binary draft belongs to one exact branch/path. A Git commit is a separate checkpoint.
@@ -65,17 +66,12 @@ async function openRoom(res, repo, user, branch, path, tools) {
         room.committed === room.version &&
         room.blob !== source.file.oid)
     ) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      runTx(() => {
         if (room) db.prepare('DELETE FROM office_rooms WHERE id=?').run(room.id);
         db.prepare(
           'INSERT INTO office_rooms(id,repo_id,branch,path,base,blob,snapshot) VALUES(?,?,?,?,?,?,?)',
         ).run(randomUUID(), repo.id, branch, path, head, source.file.oid, state);
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      });
       room = find.get(repo.id, branch, path);
     }
   }
@@ -157,8 +153,7 @@ async function append(req, repo, user, room) {
   const compact = version - room.snapshot_version >= 64 || usage + size > maxState;
   const snapshot = compact ? mergeUpdates([at(room, -1), bytes]) : null;
   if (snapshot && snapshot.length > maxState) fail(413, '文档超过协作空间上限。');
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     db.prepare('INSERT INTO office_deltas(room,version,digest,bytes) VALUES(?,?,?,?)').run(
       room.id,
       version,
@@ -177,11 +172,7 @@ async function append(req, repo, user, room) {
         room.snapshot_version,
       );
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
   return byId.get(room.id);
 }
 const committing = new Set();

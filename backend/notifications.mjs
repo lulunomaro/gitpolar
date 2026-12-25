@@ -13,10 +13,9 @@ import {
   resolveRecipientTargets,
   setUserFeishuNotifyEnabled,
 } from './feishu-bot.mjs';
-
-function isFullSiteAdmin(user) {
-  return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
-}
+import { isFullSiteAdmin } from './core/authz.mjs';
+import { safeJsonParse } from './core/json.mjs';
+import { runTx } from './core/tx.mjs';
 
 export const NOTIFICATION_CATEGORIES = [
   { id: 'task', label: '任务通知' },
@@ -149,21 +148,8 @@ function hasTable(name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('table','view') AND name=?").get(name));
 }
 
-function runTx(work) {
-  if (db.isTransaction) return work();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
-
 // ---------------------------------------------------------------------------
-// Per-user SSE realtime notification hub (credential-validated & rollback-safe)
+// Per-user SSE realtime notification hub (credential-validated & transaction-safe)
 // ---------------------------------------------------------------------------
 const sseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, isAndroidApp }>
 const androidBgSseClients = new Map(); // userId -> Set<{ res, userId, sessionHash, tokenHash, isAndroidApp }>
@@ -260,7 +246,8 @@ function isSseEntryValid(entry) {
       }
       return authProvider !== 'feishu';
     }
-  } catch {
+  } catch (err) {
+    console.error('[sse] credential check failed:', err?.message || err);
     return false;
   }
   return false;
@@ -644,7 +631,10 @@ function scheduleFeishuOfflineFallback({
             WHERE m.id = ? AND m.conversation_id = ?
           `).get(uid, itemId, conversationId);
           return Boolean(row && Number(row.lastReadId || 0) < itemId);
-        } catch {
+        } catch (err) {
+          if (db.isOpen && !signal.aborted && !/database is not open/i.test(String(err?.message || ''))) {
+            console.error('[notifications] unread check failed:', err?.message || err);
+          }
           return false;
         }
       };
@@ -823,8 +813,11 @@ export function recordRepoParticipant(repoId, userId, source = 'activity', at = 
       VALUES(?, ?, ?, ?)
       ON CONFLICT(repo_id, user_id) DO UPDATE SET updated_at=excluded.updated_at
     `).run(repoId, Number(userId), String(source || 'activity').slice(0, 40), at);
-  } catch {
-    // Ignore if repo/user no longer exists
+  } catch (err) {
+    if (err?.errcode === 787 || /FOREIGN KEY constraint failed/i.test(String(err?.message || ''))) {
+      return;
+    }
+    console.error('[notifications] recordRepoParticipant failed:', err?.message || err);
   }
 }
 
@@ -1300,8 +1293,8 @@ function listNotifications(user, params) {
   const categoryLabels = Object.fromEntries(NOTIFICATION_CATEGORIES.map((c) => [c.id, c.label]));
 
   const items = rows.map((r) => {
-    let meta = {};
-    try { meta = JSON.parse(r.metaJson || '{}'); } catch {}
+    const parsedMeta = safeJsonParse(r.metaJson, {}, 'user_notifications.meta_json');
+    const meta = parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta) ? parsedMeta : {};
     return {
       id: r.id,
       category: r.category,
@@ -1405,13 +1398,13 @@ function formatConversationSummary(conv, myMember, userId, usersMap) {
       LIMIT 50
     `).all(conv.id, myMember.last_read_message_id || 0, userId);
     for (const m of unreadMsgs) {
-      try {
-        const parsed = JSON.parse(m.mentions_json || '{}');
-        if (parsed.all || (Array.isArray(parsed.users) && parsed.users.some((u) => Number(u.id) === userId))) {
+      const parsed = safeJsonParse(m.mentions_json, null, 'chat_messages.mentions_json');
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.all || (Array.isArray(parsed.users) && parsed.users.some((u) => Number(u?.id) === userId))) {
           hasUnreadMention = true;
           break;
         }
-      } catch {}
+      }
     }
   }
 
@@ -1662,14 +1655,13 @@ function hydrateMessages(rows, usersMap) {
 
   return rows.map((r) => {
     const sender = r.sender_id ? usersMap.get(r.sender_id) : null;
-    let mentions = { all: false, users: [] };
-    try {
-      const parsed = JSON.parse(r.mentions_json || '{}');
-      mentions = {
-        all: Boolean(parsed.all),
-        users: Array.isArray(parsed.users) ? parsed.users : [],
-      };
-    } catch {}
+    const parsedMentions = safeJsonParse(r.mentions_json, null, 'chat_messages.mentions_json');
+    const mentions = parsedMentions && typeof parsedMentions === 'object'
+      ? {
+          all: Boolean(parsedMentions.all),
+          users: Array.isArray(parsedMentions.users) ? parsedMentions.users : [],
+        }
+      : { all: false, users: [] };
     return {
       id: r.id,
       conversationId: r.conversation_id,

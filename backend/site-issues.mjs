@@ -1,5 +1,6 @@
 import { db, ensureColumn, now, repository } from './store.mjs';
 import { authenticate, requireOrigin, body, json, fail } from './auth.mjs';
+import { isFullSiteAdmin as isSiteAdmin } from './core/authz.mjs';
 import { field, nextNumber, deliver, transaction } from './collab-store.mjs';
 import {
   ISSUE_COMPLETION_STATES,
@@ -82,10 +83,6 @@ function requireIssueUser(req, mutate = false) {
   if (!auth) fail(401, '请先登录后再访问或提交 Issue。');
   if (mutate && !auth.token) requireOrigin(req);
   return auth.user;
-}
-
-function isSiteAdmin(user) {
-  return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
 }
 
 function findIssueRepo(name) {

@@ -4,6 +4,7 @@ import { db, now, repository, ensureColumn } from './store.mjs';
 import { git, repoPath, branches } from './git.mjs';
 import { fail } from './auth.mjs';
 import { field } from './collab-store.mjs';
+import { runTx } from './core/tx.mjs';
 
 db.exec(`CREATE TABLE IF NOT EXISTS ci_runs(id INTEGER PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), oid TEXT NOT NULL, branch TEXT NOT NULL, workflow TEXT NOT NULL, event TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', log TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ci_settings(repo_id TEXT PRIMARY KEY REFERENCES repos(id), auto INTEGER NOT NULL DEFAULT 0);
@@ -84,8 +85,7 @@ export function alerts(repo) {
   return db.prepare('SELECT * FROM scan_alerts WHERE repo_id=? ORDER BY id DESC').all(repo.id);
 }
 function recordFindings(repo, branch, oid, tool, findings) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     db.prepare(
       "UPDATE scan_alerts SET state='fixed' WHERE repo_id=? AND branch=? AND tool=? AND state='open'",
     ).run(repo.id, branch, tool);
@@ -93,11 +93,7 @@ function recordFindings(repo, branch, oid, tool, findings) {
       `INSERT INTO scan_alerts(repo_id,branch,tool,rule,path,line,message,oid) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(repo_id,branch,tool,rule,path,line) DO UPDATE SET state=CASE WHEN state='dismissed' THEN state ELSE 'open' END,oid=excluded.oid,message=excluded.message`,
     );
     for (const f of findings) insert.run(repo.id, branch, tool, f.rule, f.path, f.line, f.message, oid);
-    db.exec('COMMIT');
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
+  });
 }
 export async function importSarif(repo, v) {
   const ref = (await branches(repo)).find((b) => b.name === v.branch);

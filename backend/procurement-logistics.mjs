@@ -2,7 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { itemCategory } from './procurement-categories.mjs';
 import { activeLine, itemReturnFields, itemReturnJoin, quoteFields, quoteJoin } from './procurement-quotes.mjs';
 import { fail } from './auth.mjs';
-import { db, ensureColumn, getUser, now } from './store.mjs';
+import { db, getUser, now } from './store.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
+import { safeJsonParse } from './core/json.mjs';
+import { ensureColumn, runMigrationOnce } from './core/migrations.mjs';
 import { isProjectManagerDuty } from './org-duties.mjs';
 import { createNotification } from './notifications.mjs';
 import {
@@ -73,6 +76,10 @@ db.exec(`
     pickup_station TEXT NOT NULL DEFAULT '',
     last_event TEXT NOT NULL DEFAULT '',
     events_json TEXT NOT NULL DEFAULT '[]',
+    item_titles_json TEXT NOT NULL DEFAULT '[]',
+    platform_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    closed INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     synced_at TEXT NOT NULL,
     PRIMARY KEY(owner_id, id)
@@ -94,6 +101,7 @@ db.exec(`
     pickup_station TEXT NOT NULL DEFAULT '',
     last_event TEXT NOT NULL DEFAULT '',
     events_json TEXT NOT NULL DEFAULT '[]',
+    trusted_match INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -116,19 +124,21 @@ ensureColumn('pc_mcp_packages', 'platform_item_ids_json', "TEXT NOT NULL DEFAULT
 ensureColumn('pc_mcp_packages', 'closed', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('pc_parcels', 'trusted_match', 'INTEGER NOT NULL DEFAULT 0');
 
-// 为已有由采购负责人、菜鸟驿站负责人或管理员创建的包裹补齐可信匹配标记
-db.exec(`
-  UPDATE pc_parcels SET trusted_match = 1
-  WHERE trusted_match = 0 AND (
-    mcp_package_id IS NOT NULL
-    OR created_by IN (SELECT user_id FROM pc_effective_chiefs)
-    OR created_by IN (SELECT user_id FROM pc_cainiao_managers)
-    OR created_by IN (SELECT id FROM users WHERE role = 'admin')
-  )
-`);
+// 为已有由采购负责人、菜鸟驿站负责人或管理员创建的包裹补齐可信匹配标记（仅版本化执行一次）
+runMigrationOnce('pc_parcels_trusted_match_v1', () => {
+  db.exec(`
+    UPDATE pc_parcels SET trusted_match = 1
+    WHERE trusted_match = 0 AND (
+      mcp_package_id IS NOT NULL
+      OR created_by IN (SELECT user_id FROM pc_effective_chiefs)
+      OR created_by IN (SELECT user_id FROM pc_cainiao_managers)
+      OR created_by IN (SELECT id FROM users WHERE role = 'admin')
+    )
+  `);
+});
 
 export function isAdminUser(user) {
-  return Boolean(user && (isProjectManagerDuty(user) || user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
+  return Boolean(user && (isProjectManagerDuty(user) || isFullSiteAdmin(user)));
 }
 
 function cleanText(value, label, limit, required = false) {
@@ -415,8 +425,8 @@ export function reconcileSyncedPackages() {
       const itemsByReq = new Map(reqIds.map(id => [id, []]));
       const platformIdToEntries = new Map();
       for (const it of activeItems) {
-        let metaObj = {};
-        try { metaObj = JSON.parse(it.meta || '{}'); } catch {}
+        const parsedMeta = safeJsonParse(it.meta, {}, 'pc_items.meta');
+        const metaObj = parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta) ? parsedMeta : {};
         const pids = new Set([
           ...extractPlatformItemIdsFromText(it.url),
           ...extractPlatformItemIdsFromText(metaObj.lcscCode || ''),
@@ -574,8 +584,8 @@ export function reconcileSyncedPackages() {
 
         // 4. 购买链接平台商品 ID（tb:/jd:/1688:/lcsc:）精确匹配（仅在无订单号冲突且唯一命中未入库采购单时自动归属）
         if (!targets.length) {
-          let pkgPlatformIds = [];
-          try { pkgPlatformIds = JSON.parse(pkg.platform_item_ids_json || '[]'); } catch {}
+          const parsedPlatformIds = safeJsonParse(pkg.platform_item_ids_json, [], 'pc_mcp_packages.platform_item_ids_json');
+          const pkgPlatformIds = Array.isArray(parsedPlatformIds) ? parsedPlatformIds : [];
           if (pkgPlatformIds.length > 0) {
             const matchedByReq = new Map();
             for (const pid of pkgPlatformIds) {
@@ -804,7 +814,10 @@ function loadParcelsForRequests(requestIds) {
       pickupCode: row.pickupCode,
       pickupStation: row.pickupStation,
       lastEvent: row.lastEvent,
-      events: JSON.parse(row.eventsJson || '[]'),
+      events: (() => {
+        const parsed = safeJsonParse(row.eventsJson, [], 'pc_parcels.events_json');
+        return Array.isArray(parsed) ? parsed : [];
+      })(),
       itemIds: itemLinks.get(row.id) || [],
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -1391,7 +1404,10 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
         pickupCode: r.pickupCode,
         pickupStation: r.pickupStation,
         lastEvent: r.lastEvent,
-        events: JSON.parse(r.eventsJson || '[]'),
+        events: (() => {
+          const parsed = safeJsonParse(r.eventsJson, [], 'pc_parcels.events_json');
+          return Array.isArray(parsed) ? parsed : [];
+        })(),
         updatedAt: r.updatedAt,
         syncedAt: r.syncedAt,
       })),
@@ -1602,10 +1618,13 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
           if (profileLocks.has(runtime.userDir)) continue;
           const savedAuth = readSavedAuthMetaSync(runtime.userDir);
           if (!savedAuth.hasSavedSession) continue;
-          runSerializedMcpSync(mgrUser, {}, runTransaction).catch(() => {});
+          runSerializedMcpSync(mgrUser, {}, runTransaction).catch(err => {
+            console.error('[cainiao-auto-sync]', err?.message || err);
+          });
         }
-      } catch {
+      } catch (err) {
         // 定时后台同步容错，不影响主服务请求
+        console.error('[cainiao-auto-sync]', err?.message || err);
       }
     }, intervalMs);
     timer.unref?.();
@@ -1719,7 +1738,8 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
     const at = now();
     let eventsJson = existing.events_json;
     if (lastEvent && lastEvent !== existing.last_event) {
-      const prevEvents = JSON.parse(existing.events_json || '[]');
+      const parsedPrev = safeJsonParse(existing.events_json, [], 'pc_parcels.events_json');
+      const prevEvents = Array.isArray(parsedPrev) ? [...parsedPrev] : [];
       prevEvents.unshift({ time: at, description: lastEvent });
       eventsJson = JSON.stringify(prevEvents.slice(0, 50));
     }
@@ -1855,10 +1875,11 @@ export function createLogisticsController({ isChief, isCncManager = () => false,
       const itemImagesMap = loadItemImagesMap(rawItems.map(r => r.id));
       for (const raw of rawItems) {
         const imgs = itemImagesMap.get(raw.id) || [];
+        const parsedRawMeta = safeJsonParse(raw.meta, {}, 'pc_items.meta');
         const item = {
           ...raw,
           category: itemCategory(raw),
-          meta: JSON.parse(raw.meta || '{}'),
+          meta: parsedRawMeta && typeof parsedRawMeta === 'object' && !Array.isArray(parsedRawMeta) ? parsedRawMeta : {},
           images: imgs,
           imageFileIds: imgs.map(img => img.id),
           hasThumb: Boolean(raw.hasThumb),

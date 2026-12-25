@@ -7,7 +7,9 @@
 
 import { db, getAccountAccess, now } from './store.mjs';
 import { fail } from './auth.mjs';
-import { isFullSiteAdmin, sortTeamRows, syncOrgTeamsFromDirectory } from './org-duties.mjs';
+import { runTx } from './core/tx.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
+import { sortTeamRows, syncOrgTeamsFromDirectory } from './org-duties.mjs';
 import { authProvider } from './config.mjs';
 import { isAlbumReviewer } from './album-reviewers.mjs';
 
@@ -461,6 +463,14 @@ function countPendingSync(user, cap) {
       const kind = approvalType === 'cnc_lead' ? 'cnc' : 'procurement';
       if (scopeId === '*') {
         // 超管全局：排除「本人不是本组正式组长却提交的本人申请」
+        if (!hasTable('pc_effective_team_leads')) {
+          return Number(db.prepare(`
+            SELECT COUNT(*) AS n
+            FROM pc_requests r
+            WHERE r.trashed_at IS NULL AND r.request_kind = ? AND r.state = 'submitted'
+              AND r.applicant_id <> ?
+          `).get(kind, user.id)?.n || 0);
+        }
         return Number(db.prepare(`
           SELECT COUNT(*) AS n
           FROM pc_requests r
@@ -551,7 +561,11 @@ function countPendingSync(user, cap) {
           )
       `).get(scopeId, user.id)?.n || 0);
     }
-  } catch {
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (!/no such table/i.test(msg)) {
+      console.error('[auto-approval] countPendingSync failed:', cap.approvalType, msg);
+    }
     return 0;
   }
   return 0;
@@ -635,7 +649,8 @@ export async function getMyAutoApprovals(user) {
     if (handler?.countPending) {
       try {
         pendingCount = Number(await handler.countPending(user, cap.scopeId)) || 0;
-      } catch {
+      } catch (err) {
+        console.error('[auto-approval] handler.countPending failed:', cap.approvalType, err?.message || err);
         pendingCount = 0;
       }
     } else {
@@ -732,8 +747,7 @@ export async function updateMyAutoApprovals(user, input) {
     }
   }
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     const stmt = db.prepare(`
       INSERT INTO user_auto_approvals(user_id, approval_type, scope_id, enabled, note, updated_at)
       VALUES(?, ?, ?, ?, ?, ?)
@@ -745,11 +759,7 @@ export async function updateMyAutoApprovals(user, input) {
     for (const u of updates) {
       stmt.run(user.id, u.approvalType, u.scopeId, u.enabled ? 1 : 0, u.note, at);
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 
   return getMyAutoApprovals(user);
 }

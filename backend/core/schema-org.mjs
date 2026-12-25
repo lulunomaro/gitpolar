@@ -8,6 +8,52 @@
 import { db } from '../store.mjs';
 import { runTx } from './tx.mjs';
 
+function hasRoutingTable() {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_routing'").get(),
+  );
+}
+
+function isAdminRoleSchemaReady() {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n
+       FROM sqlite_master
+       WHERE type = 'table'
+         AND name IN ('pc_chiefs', 'pc_cainiao_managers')`,
+    )
+    .get();
+  return Boolean(row && row.n === 2);
+}
+
+/**
+ * @brief      仅创建 store.mjs 基础层所需的管理员附属角色表（pc_chiefs / pc_cainiao_managers），
+ *             不提前创建 pc_teams / pc_routing 以兼容测试对旧库延迟迁移的模拟。
+ */
+export function ensureAdminRoleTables() {
+  if (isAdminRoleSchemaReady()) return;
+  runTx(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pc_chiefs (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS pc_cainiao_managers (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    if (hasRoutingTable()) {
+      db.exec(`
+        INSERT OR IGNORE INTO pc_chiefs(user_id, created_at)
+          SELECT chief_user_id, datetime('now')
+          FROM pc_routing
+          WHERE id = 1 AND chief_user_id IS NOT NULL;
+      `);
+    }
+  });
+}
+
 function isOrgCoreSchemaReady() {
   const row = db
     .prepare(
@@ -28,7 +74,14 @@ function isOrgCoreSchemaReady() {
   if (!row || row.n !== 7) return false;
   const blankTeam = db.prepare("SELECT 1 FROM pc_teams WHERE id = ''").get();
   const routingRow = db.prepare('SELECT 1 FROM pc_routing WHERE id = 1').get();
-  return Boolean(blankTeam && routingRow);
+  const unsyncedChief = db
+    .prepare(
+      `SELECT 1 FROM pc_routing r
+       WHERE r.id = 1 AND r.chief_user_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM pc_chiefs c WHERE c.user_id = r.chief_user_id)`,
+    )
+    .get();
+  return Boolean(blankTeam && routingRow && !unsyncedChief);
 }
 
 /**

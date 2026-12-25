@@ -3,10 +3,18 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { db, getAccountAccess, now } from './store.mjs';
 import { authProvider, personalWorkspacesEnabled, root } from './config.mjs';
-import { requestOrigin } from './request-origin.mjs';
-import { HttpError, body, fail, hash, json } from './auth.mjs';
+import { fail } from './auth.mjs';
 import { getAgencyAccount } from './agency.mjs';
 import { getBitLearnerAccount } from './bit-learner.mjs';
+import { runTx } from './core/tx.mjs';
+import {
+  assertMcpObjectArgs,
+  cleanMcpText,
+  createMcpTransportHandler,
+  issueMcpTokenMaterial,
+  normalizeMcpExpiry,
+  parseMcpJsonArray,
+} from './core/mcp-engine.mjs';
 
 export const APP_SYNC_MCP_ENDPOINT_PATH = '/mcp/dev-sync';
 export const APP_SYNC_MCP_TOKEN_PREFIX = 'gpd_mcp_';
@@ -25,16 +33,6 @@ export const APP_SYNC_STATUS_LABELS = {
 const VALID_STATUSES = new Set(['pending_app', 'in_progress', 'synced']);
 const VALID_PRIORITIES = new Set(['high', 'medium', 'low']);
 const SCOPE_SET = new Set(APP_SYNC_MCP_SCOPES.map(item => item.id));
-const SUPPORTED_PROTOCOLS = ['2025-03-26', '2024-11-05'];
-const MAX_BODY_BYTES = 1024 * 1024;
-const AUTH_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const AUTH_FAIL_LIMIT = 30;
-const TOKEN_RATE_WINDOW_MS = 60 * 1000;
-const TOKEN_RATE_LIMIT = 120;
-const AUDIT_RETENTION_DAYS = 90;
-
-const authFailuresByIp = new Map();
-const callsByToken = new Map();
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS app_feature_sync (
@@ -126,22 +124,8 @@ function readCurrentAndroidRelease() {
   }
 }
 
-function parseJsonArray(raw) {
-  try {
-    const parsed = JSON.parse(raw || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function cleanText(value, max, label, required = false) {
-  const result = value == null ? '' : String(value).trim();
-  if (result.length > max || result.includes('\0') || (required && !result)) {
-    fail(400, `${label}无效。`);
-  }
-  return result;
-}
+const parseJsonArray = parseMcpJsonArray;
+const cleanText = cleanMcpText;
 
 function normalizeStringList(raw, maxItems = 40, maxLen = 300) {
   if (raw == null) return [];
@@ -205,102 +189,99 @@ export function ensureRepoAppSyncLoaded(force = false) {
     return;
   }
 
-  db.exec('BEGIN IMMEDIATE');
   try {
-    const selectStmt = db.prepare('SELECT * FROM app_feature_sync WHERE id=?');
-    const insertStmt = db.prepare(`
-      INSERT INTO app_feature_sync(
-        id, module, module_label, title, status, priority, summary,
-        web_version_note, target_app_version, synced_app_version,
-        api_contract, web_files_json, checklist_json,
-        source, repo_status, synced_by, synced_at, added_by, created_at, updated_at
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    `);
-    const updateStmt = db.prepare(`
-      UPDATE app_feature_sync SET
-        module=?, module_label=?, title=?, status=?, priority=?, summary=?,
-        web_version_note=?, target_app_version=?, synced_app_version=?,
-        api_contract=?, web_files_json=?, checklist_json=?,
-        repo_status=?, synced_by=?, synced_at=?, updated_at=?
-      WHERE id=?
-    `);
+    runTx(() => {
+      const selectStmt = db.prepare('SELECT * FROM app_feature_sync WHERE id=?');
+      const insertStmt = db.prepare(`
+        INSERT INTO app_feature_sync(
+          id, module, module_label, title, status, priority, summary,
+          web_version_note, target_app_version, synced_app_version,
+          api_contract, web_files_json, checklist_json,
+          source, repo_status, synced_by, synced_at, added_by, created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `);
+      const updateStmt = db.prepare(`
+        UPDATE app_feature_sync SET
+          module=?, module_label=?, title=?, status=?, priority=?, summary=?,
+          web_version_note=?, target_app_version=?, synced_app_version=?,
+          api_contract=?, web_files_json=?, checklist_json=?,
+          repo_status=?, synced_by=?, synced_at=?, updated_at=?
+        WHERE id=?
+      `);
 
-    const nowIso = now();
-    for (const raw of items) {
-      const id = String(raw?.id || '').trim().toLowerCase();
-      const title = String(raw?.title || '').trim();
-      if (!id || !title) continue;
-      const module = String(raw.module || 'general').trim().slice(0, 64) || 'general';
-      const moduleLabel = String(raw.moduleLabel || module).trim().slice(0, 64) || module;
-      const repoStatus = VALID_STATUSES.has(raw.status) ? raw.status : 'pending_app';
-      const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : 'medium';
-      const summary = String(raw.summary || '').trim().slice(0, 4000);
-      const webVersionNote = String(raw.webVersionNote || '').trim().slice(0, 240);
-      const targetAppVersion = String(raw.targetAppVersion || '').trim().slice(0, 40);
-      const repoSyncedVersion = String(raw.syncedAppVersion || '').trim().slice(0, 40);
-      const apiContract = String(raw.apiContract || '').trim().slice(0, 12000);
-      const webFilesJson = JSON.stringify(Array.isArray(raw.webFiles) ? raw.webFiles.map(v => String(v || '').trim()).filter(Boolean) : []);
-      const checklistJson = JSON.stringify(Array.isArray(raw.appSyncChecklist) ? raw.appSyncChecklist.map(v => String(v || '').trim()).filter(Boolean) : []);
-      const addedBy = String(raw.addedBy || 'repo').trim().slice(0, 80);
-      const createdAt = raw.createdAt && Number.isFinite(Date.parse(raw.createdAt)) ? new Date(Date.parse(raw.createdAt)).toISOString() : nowIso;
-      const updatedAt = raw.updatedAt && Number.isFinite(Date.parse(raw.updatedAt)) ? new Date(Date.parse(raw.updatedAt)).toISOString() : nowIso;
+      const nowIso = now();
+      for (const raw of items) {
+        const id = String(raw?.id || '').trim().toLowerCase();
+        const title = String(raw?.title || '').trim();
+        if (!id || !title) continue;
+        const module = String(raw.module || 'general').trim().slice(0, 64) || 'general';
+        const moduleLabel = String(raw.moduleLabel || module).trim().slice(0, 64) || module;
+        const repoStatus = VALID_STATUSES.has(raw.status) ? raw.status : 'pending_app';
+        const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : 'medium';
+        const summary = String(raw.summary || '').trim().slice(0, 4000);
+        const webVersionNote = String(raw.webVersionNote || '').trim().slice(0, 240);
+        const targetAppVersion = String(raw.targetAppVersion || '').trim().slice(0, 40);
+        const repoSyncedVersion = String(raw.syncedAppVersion || '').trim().slice(0, 40);
+        const apiContract = String(raw.apiContract || '').trim().slice(0, 12000);
+        const webFilesJson = JSON.stringify(Array.isArray(raw.webFiles) ? raw.webFiles.map(v => String(v || '').trim()).filter(Boolean) : []);
+        const checklistJson = JSON.stringify(Array.isArray(raw.appSyncChecklist) ? raw.appSyncChecklist.map(v => String(v || '').trim()).filter(Boolean) : []);
+        const addedBy = String(raw.addedBy || 'repo').trim().slice(0, 80);
+        const createdAt = raw.createdAt && Number.isFinite(Date.parse(raw.createdAt)) ? new Date(Date.parse(raw.createdAt)).toISOString() : nowIso;
+        const updatedAt = raw.updatedAt && Number.isFinite(Date.parse(raw.updatedAt)) ? new Date(Date.parse(raw.updatedAt)).toISOString() : nowIso;
 
-      const existing = selectStmt.get(id);
-      if (!existing) {
-        insertStmt.run(
-          id, module, moduleLabel, title, repoStatus, priority, summary,
-          webVersionNote, targetAppVersion, repoStatus === 'synced' ? (repoSyncedVersion || targetAppVersion) : repoSyncedVersion,
-          apiContract, webFilesJson, checklistJson,
-          'repo', repoStatus,
-          repoStatus === 'synced' ? addedBy : '',
-          repoStatus === 'synced' ? updatedAt : null,
-          addedBy, createdAt, updatedAt,
-        );
-      } else {
-        // Preserve online runtime status (in_progress / synced / reopened) unless repo JSON itself transitioned status.
-        const repoTransitioned = existing.repo_status !== repoStatus;
-        const nextStatus = repoTransitioned ? repoStatus : existing.status;
-        const nextSyncedVersion = nextStatus === 'synced'
-          ? (existing.synced_app_version || repoSyncedVersion || targetAppVersion)
-          : existing.synced_app_version;
-        const nextSyncedBy = nextStatus === 'synced'
-          ? (existing.synced_by || addedBy || 'repo')
-          : existing.synced_by;
-        const nextSyncedAt = nextStatus === 'synced'
-          ? (existing.synced_at || nowIso)
-          : existing.synced_at;
-        const metadataChanged = (
-          existing.module !== module
-          || existing.module_label !== moduleLabel
-          || existing.title !== title
-          || existing.priority !== priority
-          || existing.summary !== summary
-          || existing.web_version_note !== webVersionNote
-          || existing.target_app_version !== targetAppVersion
-          || existing.api_contract !== apiContract
-          || existing.web_files_json !== webFilesJson
-          || existing.checklist_json !== checklistJson
-          || repoTransitioned
-        );
-        if (metadataChanged) {
-          updateStmt.run(
-            module, moduleLabel, title, nextStatus, priority, summary,
-            webVersionNote, targetAppVersion, nextSyncedVersion,
+        const existing = selectStmt.get(id);
+        if (!existing) {
+          insertStmt.run(
+            id, module, moduleLabel, title, repoStatus, priority, summary,
+            webVersionNote, targetAppVersion, repoStatus === 'synced' ? (repoSyncedVersion || targetAppVersion) : repoSyncedVersion,
             apiContract, webFilesJson, checklistJson,
-            repoStatus, nextSyncedBy, nextSyncedAt,
-            repoTransitioned ? nowIso : existing.updated_at,
-            id,
+            'repo', repoStatus,
+            repoStatus === 'synced' ? addedBy : '',
+            repoStatus === 'synced' ? updatedAt : null,
+            addedBy, createdAt, updatedAt,
           );
+        } else {
+          // Preserve online runtime status (in_progress / synced / reopened) unless repo JSON itself transitioned status.
+          const repoTransitioned = existing.repo_status !== repoStatus;
+          const nextStatus = repoTransitioned ? repoStatus : existing.status;
+          const nextSyncedVersion = nextStatus === 'synced'
+            ? (existing.synced_app_version || repoSyncedVersion || targetAppVersion)
+            : existing.synced_app_version;
+          const nextSyncedBy = nextStatus === 'synced'
+            ? (existing.synced_by || addedBy || 'repo')
+            : existing.synced_by;
+          const nextSyncedAt = nextStatus === 'synced'
+            ? (existing.synced_at || nowIso)
+            : existing.synced_at;
+          const metadataChanged = (
+            existing.module !== module
+            || existing.module_label !== moduleLabel
+            || existing.title !== title
+            || existing.priority !== priority
+            || existing.summary !== summary
+            || existing.web_version_note !== webVersionNote
+            || existing.target_app_version !== targetAppVersion
+            || existing.api_contract !== apiContract
+            || existing.web_files_json !== webFilesJson
+            || existing.checklist_json !== checklistJson
+            || repoTransitioned
+          );
+          if (metadataChanged) {
+            updateStmt.run(
+              module, moduleLabel, title, nextStatus, priority, summary,
+              webVersionNote, targetAppVersion, nextSyncedVersion,
+              apiContract, webFilesJson, checklistJson,
+              repoStatus, nextSyncedBy, nextSyncedAt,
+              repoTransitioned ? nowIso : existing.updated_at,
+              id,
+            );
+          }
         }
       }
-    }
-    db.exec('COMMIT');
+    });
     lastBacklogPath = filePath;
     lastBacklogMtimeMs = info.mtimeMs;
   } catch (err) {
-    if (db.isTransaction) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
     console.error('Failed to sync app-sync-backlog.json into SQLite:', err.message);
   }
 }
@@ -530,8 +511,7 @@ export function claimAppSyncFeature(id, { claimedBy, note = '', force = false } 
   const claimant = cleanText(claimedBy, 80, '认领开发者/Agent', true);
   const cleanNote = cleanText(note, 1000, '认领备注');
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     const existing = db.prepare('SELECT * FROM app_feature_sync WHERE id=?').get(cleanId);
     if (!existing) fail(404, `找不到标识为「${cleanId}」的 App 同步项。`);
     if (existing.status === 'synced' && !force) {
@@ -551,13 +531,7 @@ export function claimAppSyncFeature(id, { claimedBy, note = '', force = false } 
       SET status='in_progress', claimed_by=?, claimed_at=?, sync_note=CASE WHEN ?<>'' THEN ? ELSE sync_note END, updated_at=?
       WHERE id=?
     `).run(claimant, at, cleanNote, cleanNote, at, cleanId);
-    db.exec('COMMIT');
-  } catch (err) {
-    if (db.isTransaction) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
-    throw err;
-  }
+  });
   return getAppSyncFeature(cleanId);
 }
 
@@ -608,18 +582,6 @@ function normalizeScopes(rawScopes, fallbackDefault = true) {
     if (!SCOPE_SET.has(scope)) fail(400, `未知的研发同步 MCP 权限范围：${scope}`);
   }
   return APP_SYNC_MCP_SCOPES.map(s => s.id).filter(id => unique.includes(id));
-}
-
-function normalizeExpiry({ expiresAt, expiresInDays } = {}) {
-  if (expiresInDays !== undefined && expiresInDays !== null && expiresInDays !== '') {
-    const days = Number(expiresInDays);
-    if (!Number.isFinite(days) || days < 1 || days > 3650) fail(400, '有效期天数须在 1 至 3650 之间。');
-    return new Date(Date.now() + Math.trunc(days) * 24 * 60 * 60 * 1000).toISOString();
-  }
-  if (expiresAt === undefined || expiresAt === null || expiresAt === '') return null;
-  const parsed = Date.parse(String(expiresAt));
-  if (!Number.isFinite(parsed) || parsed <= Date.now()) fail(400, '过期时间必须晚于当前时间。');
-  return new Date(parsed).toISOString();
 }
 
 function formatTokenRow(row) {
@@ -709,17 +671,15 @@ export function createAppSyncMcpToken({ userId, name, scopes, expiresAt, expires
   const user = resolveBindableDeveloper(userId);
   const cleanName = cleanText(name, 100, '令牌名称', true);
   const normalizedScopes = normalizeScopes(scopes, true);
-  const normalizedExpiry = normalizeExpiry({ expiresAt, expiresInDays });
-  const id = randomBytes(12).toString('hex');
-  const plaintextToken = `${APP_SYNC_MCP_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
-  const tokenPrefix = `${plaintextToken.slice(0, 14)}…`;
+  const normalizedExpiry = normalizeMcpExpiry({ expiresAt, expiresInDays });
+  const { id, plaintextToken, tokenHash, tokenPrefix } = issueMcpTokenMaterial(APP_SYNC_MCP_TOKEN_PREFIX);
   const at = now();
   db.prepare(`
     INSERT INTO app_sync_mcp_tokens(
       id, hash, token_prefix, name, user_id, scopes, enabled, expires_at, created_by, created_at, updated_at
     ) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
   `).run(
-    id, hash(plaintextToken), tokenPrefix, cleanName, user.id,
+    id, tokenHash, tokenPrefix, cleanName, user.id,
     JSON.stringify(normalizedScopes), normalizedExpiry, createdBy ?? null, at, at,
   );
   return {
@@ -741,7 +701,7 @@ export function updateAppSyncMcpToken(id, patch = {}) {
   }
   let nextExpiry = existing.expiresAt;
   if (patch.expiresAt !== undefined || patch.expiresInDays !== undefined) {
-    nextExpiry = normalizeExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
+    nextExpiry = normalizeMcpExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
   }
   db.prepare(`
     UPDATE app_sync_mcp_tokens
@@ -773,117 +733,22 @@ export function listAppSyncMcpAudit(limit = 40) {
   `).all(safeLimit);
 }
 
-function pruneWindow(map, key, windowMs, at = Date.now()) {
-  const cutoff = at - windowMs;
-  const values = (map.get(key) || []).filter(ts => ts > cutoff);
-  if (values.length) map.set(key, values);
-  else map.delete(key);
-  return values;
-}
-
-function checkIpAuthLimit(ip) {
-  const values = pruneWindow(authFailuresByIp, ip, AUTH_FAIL_WINDOW_MS);
-  if (values.length >= AUTH_FAIL_LIMIT) {
-    return { allowed: false, retryAfter: Math.max(1, Math.ceil((values[0] + AUTH_FAIL_WINDOW_MS - Date.now()) / 1000)) };
-  }
-  return { allowed: true };
-}
-
-function recordIpAuthFailure(ip) {
-  const at = Date.now();
-  const values = pruneWindow(authFailuresByIp, ip, AUTH_FAIL_WINDOW_MS, at);
-  values.push(at);
-  authFailuresByIp.set(ip, values);
-}
-
-function checkTokenRateLimit(tokenId) {
-  const at = Date.now();
-  const values = pruneWindow(callsByToken, tokenId, TOKEN_RATE_WINDOW_MS, at);
-  if (values.length >= TOKEN_RATE_LIMIT) {
-    return { allowed: false, retryAfter: Math.max(1, Math.ceil((values[0] + TOKEN_RATE_WINDOW_MS - at) / 1000)) };
-  }
-  values.push(at);
-  callsByToken.set(tokenId, values);
-  return { allowed: true };
-}
-
-function recordAudit(tokenId, userId, method, toolName, status, detail, ip) {
-  try {
-    const cutoff = new Date(Date.now() - AUDIT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
-    db.prepare('DELETE FROM app_sync_mcp_audit WHERE created_at < ?').run(cutoff);
-    db.prepare(`
-      INSERT INTO app_sync_mcp_audit(token_id, user_id, method, tool_name, status, detail, ip, created_at)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      tokenId, userId, String(method || '').slice(0, 64), String(toolName || '').slice(0, 80),
-      status, String(detail || '').slice(0, 240), String(ip || '').slice(0, 120), now(),
-    );
-  } catch (err) {
-    console.error('app-sync-mcp audit failed:', err.message);
-  }
-}
-
-function authenticateAppSyncMcp(req, res, ip) {
-  const failLimit = checkIpAuthLimit(ip);
-  if (!failLimit.allowed) {
-    res.setHeader('Retry-After', String(failLimit.retryAfter));
-    fail(429, '无效 MCP 令牌尝试过于频繁，请稍后再试。');
-  }
-  const authHeader = String(req.headers.authorization || '').trim();
-  if (!authHeader.startsWith(`Bearer ${APP_SYNC_MCP_TOKEN_PREFIX}`)) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-dev-sync-mcp"');
-    fail(401, '缺少有效的研发同步 MCP Bearer 令牌（仅接受 gpd_mcp_ 专用令牌）。');
-  }
-  const rawToken = authHeader.slice('Bearer '.length).trim();
-  const record = db.prepare('SELECT * FROM app_sync_mcp_tokens WHERE hash=?').get(hash(rawToken));
-  if (!record || !record.enabled) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-dev-sync-mcp"');
-    fail(401, '研发同步 MCP 令牌无效或已停用。');
-  }
-  if (record.expires_at) {
-    const expiresMs = Date.parse(record.expires_at);
-    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
-      recordIpAuthFailure(ip);
-      res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-dev-sync-mcp"');
-      fail(401, '研发同步 MCP 令牌已过期。');
-    }
-  }
+function resolveMcpDeveloper(record) {
   if (getAgencyAccount(record.user_id) || getBitLearnerAccount(record.user_id)) {
-    recordIpAuthFailure(ip);
     fail(401, '绑定账号无权访问研发同步 MCP。');
   }
   const acc = getAccountAccess(record.user_id);
   if (!acc?.user || acc.user.personalOnly || (authProvider === 'feishu' && !acc.feishuTeam)) {
-    recordIpAuthFailure(ip);
-    res.setHeader('WWW-Authenticate', 'Bearer realm="gitpolar-dev-sync-mcp"');
-    fail(401, '研发同步 MCP 令牌绑定的账号已失去团队访问资格。');
+    return null;
   }
-  const rate = checkTokenRateLimit(record.id);
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfter));
-    fail(429, '研发同步 MCP 请求过于频繁，请稍后重试。');
-  }
-  const at = now();
-  db.prepare('UPDATE app_sync_mcp_tokens SET last_used_at=?, last_used_ip=? WHERE id=?').run(at, String(ip).slice(0, 120), record.id);
   return {
-    tokenId: record.id,
-    tokenName: record.name,
-    scopes: new Set(parseJsonArray(record.scopes)),
-    developer: {
-      id: acc.user.id,
-      username: acc.user.username,
-      name: acc.user.name || acc.user.username,
-    },
+    id: acc.user.id,
+    username: acc.user.username,
+    name: acc.user.name || acc.user.username,
   };
 }
 
-function assertObjectArgs(raw) {
-  if (raw === undefined || raw === null) return {};
-  if (typeof raw !== 'object' || Array.isArray(raw)) fail(400, '工具参数必须为 JSON 对象。');
-  return raw;
-}
+const assertObjectArgs = raw => assertMcpObjectArgs(raw, '工具参数必须为 JSON 对象。');
 
 const TOOLS = [
   {
@@ -1044,104 +909,45 @@ const TOOLS = [
   },
 ];
 
-const TOOL_BY_NAME = new Map(TOOLS.map(tool => [tool.name, tool]));
-
-function sendRpc(res, id, result) {
-  json(res, { jsonrpc: '2.0', id: id ?? null, result }, 200);
-}
-
-function sendRpcError(res, id, code, message, status = 200) {
-  json(res, { jsonrpc: '2.0', id: id ?? null, error: { code, message } }, status);
-}
-
-export async function handleAppSyncMcp(req, res) {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Vary', 'Authorization');
-
-  const reqOrigin = req.headers.origin;
-  if (reqOrigin && reqOrigin !== requestOrigin().origin) {
-    fail(403, '禁止跨站来源访问研发同步 MCP 接口。');
-  }
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    fail(405, '研发同步 MCP 端点仅支持 POST JSON-RPC 2.0 请求。');
-  }
-
-  const ip = req.socket?.remoteAddress || 'unknown';
-  const ctx = authenticateAppSyncMcp(req, res, ip);
-
-  let payload;
-  try {
-    payload = await body(req, MAX_BODY_BYTES);
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 413) throw error;
-    return sendRpcError(res, null, -32700, 'JSON-RPC 请求体解析失败。', 400);
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.jsonrpc !== '2.0' || typeof payload.method !== 'string') {
-    return sendRpcError(res, payload?.id ?? null, -32600, '无效的 JSON-RPC 2.0 请求。', 400);
-  }
-
-  const hasId = Object.hasOwn(payload, 'id') && payload.id !== undefined;
-  const id = payload.id;
-  const method = payload.method;
-
-  if (!hasId || method.startsWith('notifications/')) {
-    res.writeHead(202).end();
-    return;
-  }
-
-  if (method === 'initialize') {
-    const requested = typeof payload.params?.protocolVersion === 'string' ? payload.params.protocolVersion : '';
-    const protocolVersion = SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0];
-    recordAudit(ctx.tokenId, ctx.developer.id, method, '', 'ok', `protocol=${protocolVersion}`, ip);
-    return sendRpc(res, id, {
-      protocolVersion,
-      capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'gitpolar-dev-sync-mcp', version: '1.0.0' },
-      instructions: 'Gitpolar 跨开发者 AI 协同服务（Web 已上线未同步 App 功能追踪）。开发 App 前请先调用 dev_sync_list_features 检查未同步项，开写前调用 dev_sync_claim_feature 认领防撞车，完成后调用 dev_sync_complete_feature；只升级 Web 暂不同步 App 时请调用 dev_sync_register_feature 登记。',
-    });
-  }
-
-  if (method === 'ping') {
-    return sendRpc(res, id, {});
-  }
-
-  if (method === 'tools/list') {
-    const tools = TOOLS
-      .filter(tool => ctx.scopes.has(tool.scope))
-      .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-    recordAudit(ctx.tokenId, ctx.developer.id, method, '', 'ok', `count=${tools.length}`, ip);
-    return sendRpc(res, id, { tools });
-  }
-
-  if (method === 'tools/call') {
-    const toolName = typeof payload.params?.name === 'string' ? payload.params.name : '';
-    const tool = TOOL_BY_NAME.get(toolName);
-    if (!tool) {
-      recordAudit(ctx.tokenId, ctx.developer.id, method, toolName, 'denied', '未知工具', ip);
-      return sendRpcError(res, id, -32602, `未知研发同步 MCP 工具：${toolName}`);
-    }
-    if (!ctx.scopes.has(tool.scope)) {
-      const msg = `权限不足：当前 MCP 令牌未授予 ${tool.scope} 权限。`;
-      recordAudit(ctx.tokenId, ctx.developer.id, method, toolName, 'denied', msg, ip);
-      return sendRpc(res, id, { content: [{ type: 'text', text: msg }], isError: true });
-    }
-    try {
-      const result = await tool.execute(ctx, payload.params?.arguments);
-      recordAudit(ctx.tokenId, ctx.developer.id, method, toolName, 'ok', 'success', ip);
-      return sendRpc(res, id, {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        structuredContent: result,
-      });
-    } catch (error) {
-      const status = error instanceof HttpError ? (error.status === 403 ? 'denied' : 'error') : 'error';
-      const message = error instanceof HttpError ? error.message : '研发同步 MCP 工具执行失败。';
-      if (!(error instanceof HttpError)) console.error('app-sync-mcp tool failed:', toolName, error.message);
-      recordAudit(ctx.tokenId, ctx.developer.id, method, toolName, status, message, ip);
-      return sendRpc(res, id, { content: [{ type: 'text', text: message }], isError: true });
-    }
-  }
-
-  return sendRpcError(res, id, -32601, `不支持的 MCP 方法：${method}`);
-}
+export const handleAppSyncMcp = createMcpTransportHandler({
+  label: 'app-sync-mcp',
+  serverInfo: { name: 'gitpolar-dev-sync-mcp', version: '1.0.0' },
+  instructions: 'Gitpolar 跨开发者 AI 协同服务（Web 已上线未同步 App 功能追踪）。开发 App 前请先调用 dev_sync_list_features 检查未同步项，开写前调用 dev_sync_claim_feature 认领防撞车，完成后调用 dev_sync_complete_feature；只升级 Web 暂不同步 App 时请调用 dev_sync_register_feature 登记。',
+  supportedProtocols: ['2025-03-26', '2024-11-05'],
+  capabilities: { tools: { listChanged: false } },
+  allowDelete: false,
+  allowBatch: false,
+  maxBodyBytes: 1024 * 1024,
+  originErrorMessage: '禁止跨站来源访问研发同步 MCP 接口。',
+  methodNotAllowedMessage: '研发同步 MCP 端点仅支持 POST JSON-RPC 2.0 请求。',
+  tokenPrefix: APP_SYNC_MCP_TOKEN_PREFIX,
+  tokenTable: 'app_sync_mcp_tokens',
+  auditTable: 'app_sync_mcp_audit',
+  realm: 'gitpolar-dev-sync-mcp',
+  authFailLimit: 30,
+  authFailWindowMs: 15 * 60 * 1000,
+  tokenRateLimit: 120,
+  tokenRateWindowMs: 60 * 1000,
+  auditRetentionDays: 90,
+  resolveContext: (record) => {
+    const developer = resolveMcpDeveloper(record);
+    if (!developer) return null;
+    return {
+      developer,
+      userId: developer.id,
+      scopes: new Set(parseMcpJsonArray(record.scopes)),
+    };
+  },
+  tools: TOOLS,
+  formatScopeDenied: (tool) => `权限不足：当前 MCP 令牌未授予 ${tool.scope} 权限。`,
+  unknownToolMessage: (toolName) => `未知研发同步 MCP 工具：${toolName}`,
+  fallbackErrorMessage: '研发同步 MCP 工具执行失败。',
+  authMessages: {
+    authRateLimited: '无效 MCP 令牌尝试过于频繁，请稍后再试。',
+    missingToken: '缺少有效的研发同步 MCP Bearer 令牌（仅接受 gpd_mcp_ 专用令牌）。',
+    invalidToken: '研发同步 MCP 令牌无效或已停用。',
+    expiredToken: '研发同步 MCP 令牌已过期。',
+    inactiveAccount: '研发同步 MCP 令牌绑定的账号已失去团队访问资格。',
+    tokenRateLimited: '研发同步 MCP 请求过于频繁，请稍后重试。',
+  },
+});

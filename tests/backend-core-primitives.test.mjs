@@ -294,6 +294,9 @@ test('migrations.mjs & schema-org.mjs: identifier whitelist, atomic migrations, 
   });
 
   await t.test('ensureOrgCoreTables creates all 7 org tables and recovers if a table is dropped', () => {
+    assert.equal(hasTable('pc_chiefs'), true);
+    assert.equal(hasTable('pc_cainiao_managers'), true);
+    ensureOrgCoreTables();
     const requiredOrgTables = [
       'pc_teams',
       'pc_assignments',

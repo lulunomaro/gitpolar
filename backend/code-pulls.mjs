@@ -108,8 +108,9 @@ export async function createPull(repo, user, v) {
         headOid: createdPr.head_oid,
         body: autoNote,
       });
-    } catch {
+    } catch (err) {
       // 自动评审失败时不阻断合并请求创建。
+      console.warn(`[auto-approval] code pull #${number} auto-approve skipped:`, err?.message || err);
     }
   }
   return byNumber(repo, number);
@@ -419,7 +420,8 @@ registerAutoApprovalHandler('code_pull_review', {
           body: autoNote,
         });
         approvedCount++;
-      } catch {
+      } catch (err) {
+        console.warn(`[auto-approval] code pull #${row.number} batch approve skipped:`, err?.message || err);
         skippedCount++;
       }
     }

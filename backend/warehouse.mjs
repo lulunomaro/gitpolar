@@ -26,13 +26,7 @@ const photoLimit = 16 * 1024 * 1024;
 const convertPhoto = promisify(execFile);
 const photoScript = process.env.GITPOLAR_WAREHOUSE_PHOTO_SCRIPT || fileURLToPath(new URL('../scripts/warehouse-photo.py', import.meta.url));
 
-// 凭证照片顺序存放在机械盘目录，数据库只保存小体积索引与流水状态。
-db.exec(`CREATE TABLE IF NOT EXISTS warehouse_photos (
-  receipt_id TEXT PRIMARY KEY REFERENCES pc_stock_receipts(id), jpeg BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS warehouse_photo_files (
-  receipt_id TEXT PRIMARY KEY REFERENCES pc_stock_receipts(id)
-)`);
+// 凭证照片顺序存放在机械盘目录，数据库只保存小体积索引与流水状态（表定义已由 ./procurement.mjs 权威声明）。
 
 function migrateLegacyReceiptPhotos() {
   if (!db.prepare('SELECT 1 FROM warehouse_photos LIMIT 1').get()) return;

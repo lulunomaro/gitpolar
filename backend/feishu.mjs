@@ -5,6 +5,7 @@ import { origin, originAliases, feishuLoginOrigins, personalWorkspacesEnabled } 
 import { requestOrigin, sharesHttpHostname } from './request-origin.mjs';
 import { claimDirectorySubject, markDirectoryLogin } from './feishu-directory.mjs';
 import { authenticate, random, cookie, cookies, setCookie, newSession, fail } from './auth.mjs';
+import { runTx } from './core/tx.mjs';
 
 const appId = process.env.FEISHU_APP_ID?.trim();
 const appSecret = process.env.FEISHU_APP_SECRET?.trim();
@@ -34,9 +35,11 @@ export const feishuCallbackUrl = new URL('/auth/feishu/callback', feishuCallback
 const stateName = 'gitpolar_feishu_oauth', attempts = new Map(), appAuthTickets = new Map();
 const appChallengePattern = /^[A-Za-z0-9_-]{43,128}$/;
 if (hasSuperAdminPolicy()) {
-  db.exec(`UPDATE users SET role='admin' WHERE role<>'admin' AND id IN (SELECT user_id FROM site_administrators);
-    UPDATE users SET role=CASE WHEN id IN (SELECT user_id FROM feishu_identities) THEN 'writer' ELSE 'reader' END
-    WHERE role='admin' AND id NOT IN (SELECT user_id FROM site_administrators)`);
+  runTx(() => {
+    db.exec(`UPDATE users SET role='admin' WHERE role<>'admin' AND id IN (SELECT user_id FROM site_administrators);
+      UPDATE users SET role=CASE WHEN id IN (SELECT user_id FROM feishu_identities) THEN 'writer' ELSE 'reader' END
+      WHERE role='admin' AND id NOT IN (SELECT user_id FROM site_administrators)`);
+  });
 }
 // A verified union_id can carry an account between applications in the same tenant.
 function accountSubject(profile) {
@@ -166,8 +169,7 @@ function refreshFeishuName(userId, name) {
 export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
   if(typeof profile?.open_id!=='string'||!profile.open_id||typeof profile.tenant_key!=='string'||!profile.tenant_key) fail(400,'已验证的飞书身份信息无效。');
   const policy = feishuPolicy(), tenant = profile.tenant_key;
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return runTx(() => {
     const openId = accountSubject(profile);
     const workspace=db.prepare('SELECT user_id FROM personal_workspaces WHERE open_id=? AND tenant_key=?').get(openId,tenant);
     const identity=db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(openId,tenant);
@@ -206,10 +208,8 @@ export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
     if(personalWorkspacesEnabled && !workspace) db.prepare('INSERT INTO personal_workspaces(user_id,open_id,tenant_key,created_at) VALUES(?,?,?,?)').run(userId,openId,profile.tenant_key,now());
     markDirectoryLogin(userId);
     if(bootstrap)db.prepare('INSERT OR IGNORE INTO feishu_trusted_tenants(tenant_key,created_by,created_at) VALUES(?,?,?)').run(profile.tenant_key,userId,now());
-    const user = getUser(userId);
-    db.exec('COMMIT');
-    return user;
-  } catch(error) {db.exec('ROLLBACK');throw error;}
+    return getUser(userId);
+  });
 }
 
 export async function finishFeishu(req,res,params) {
@@ -245,20 +245,19 @@ export async function finishFeishu(req,res,params) {
     if (attempt.linkUserId) {
       const current = authenticate(req)?.user;
       if (current?.id !== attempt.linkUserId) return redirect('failed');
-      db.exec('BEGIN IMMEDIATE');
       try {
-        const openId = accountSubject(profile);
-        const identity = db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(openId,profile.tenant_key);
-        const existing = db.prepare('SELECT open_id,tenant_key FROM feishu_identities WHERE user_id=?').get(current.id);
-        const otherWorkspace = db.prepare(`SELECT 1 FROM personal_workspaces WHERE
-          (user_id=? AND (open_id<>? OR tenant_key<>?)) OR (open_id=? AND tenant_key=? AND user_id<>?)`).get(current.id,openId,profile.tenant_key,openId,profile.tenant_key,current.id);
-        if (otherWorkspace || (identity && identity.user_id !== current.id) || (existing && (existing.open_id !== openId || existing.tenant_key !== profile.tenant_key))) fail(409,'此飞书身份已绑定。');
-        if (!identity) db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(openId,profile.tenant_key,current.id,now());
-        markDirectoryLogin(current.id);
-        refreshFeishuName(current.id, feishuDisplayName(profile));
-        db.exec('COMMIT');
+        runTx(() => {
+          const openId = accountSubject(profile);
+          const identity = db.prepare('SELECT user_id FROM feishu_identities WHERE open_id=? AND tenant_key=?').get(openId,profile.tenant_key);
+          const existing = db.prepare('SELECT open_id,tenant_key FROM feishu_identities WHERE user_id=?').get(current.id);
+          const otherWorkspace = db.prepare(`SELECT 1 FROM personal_workspaces WHERE
+            (user_id=? AND (open_id<>? OR tenant_key<>?)) OR (open_id=? AND tenant_key=? AND user_id<>?)`).get(current.id,openId,profile.tenant_key,openId,profile.tenant_key,current.id);
+          if (otherWorkspace || (identity && identity.user_id !== current.id) || (existing && (existing.open_id !== openId || existing.tenant_key !== profile.tenant_key))) fail(409,'此飞书身份已绑定。');
+          if (!identity) db.prepare('INSERT INTO feishu_identities(open_id,tenant_key,user_id,created_at) VALUES(?,?,?,?)').run(openId,profile.tenant_key,current.id,now());
+          markDirectoryLogin(current.id);
+          refreshFeishuName(current.id, feishuDisplayName(profile));
+        });
       } catch(error) {
-        db.exec('ROLLBACK');
         if(error.status===409) return redirect('identity-conflict');
         throw error;
       }

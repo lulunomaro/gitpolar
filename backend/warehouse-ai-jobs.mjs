@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { procurementRoot } from './config.mjs';
 import { db } from './store.mjs';
 import { fail } from './auth.mjs';
+import { ensureColumn } from './core/migrations.mjs';
 import { runWarehouseAiRecognition, warehouseAiInfo } from './warehouse-ai.mjs';
 
 const photoDirectory = join(procurementRoot, 'ai-queue-photos');
@@ -38,6 +39,9 @@ db.exec(`
     error TEXT NOT NULL DEFAULT '',
     result_json TEXT,
     submitted_count INTEGER NOT NULL DEFAULT 0,
+    auto_receive INTEGER NOT NULL DEFAULT 1,
+    auto_received_count INTEGER NOT NULL DEFAULT 0,
+    auto_note TEXT NOT NULL DEFAULT '',
     location TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -45,10 +49,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS warehouse_ai_jobs_user ON warehouse_ai_jobs(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS warehouse_ai_jobs_queue ON warehouse_ai_jobs(state, retry_at, created_at);
 `);
-const jobColumns = new Set(db.prepare('PRAGMA table_info(warehouse_ai_jobs)').all().map(column => column.name));
-if (!jobColumns.has('auto_receive')) db.exec('ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_receive INTEGER NOT NULL DEFAULT 1');
-if (!jobColumns.has('auto_received_count')) db.exec('ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_received_count INTEGER NOT NULL DEFAULT 0');
-if (!jobColumns.has('auto_note')) db.exec("ALTER TABLE warehouse_ai_jobs ADD COLUMN auto_note TEXT NOT NULL DEFAULT ''");
+ensureColumn('warehouse_ai_jobs', 'auto_receive', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('warehouse_ai_jobs', 'auto_received_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('warehouse_ai_jobs', 'auto_note', "TEXT NOT NULL DEFAULT ''");
 
 const publicJob = row => ({
   id:row.id, userId:row.user_id, teamId:row.team_id, mode:row.mode, filename:row.filename,
@@ -261,7 +264,14 @@ export async function autoReceiveReadyJobs(userId) {
     const result = parseResult(row.result_json);
     if (!result?.matches?.some(item => item?.autoSelect)) continue;
     let jpeg;
-    try { jpeg = await readFile(join(photoDirectory,row.id+'.jpg')); } catch { continue; }
+    try {
+      jpeg = await readFile(join(photoDirectory, row.id + '.jpg'));
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        console.error(`[warehouse-ai-jobs] readFile failed for job ${row.id}:`, err?.message || err);
+      }
+      continue;
+    }
     const before = row.auto_received_count || 0;
     await tryAutoReceive(row, result, jpeg);
     const after = db.prepare('SELECT state,auto_received_count FROM warehouse_ai_jobs WHERE id=?').get(row.id);

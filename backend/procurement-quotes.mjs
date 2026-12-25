@@ -3,6 +3,7 @@ import { db, ensureColumn, now } from './store.mjs';
 import { fail } from './auth.mjs';
 import { itemCategory } from './procurement-categories.mjs';
 import { quoteVerdict } from './procurement-quote-result.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
 
 db.exec(`CREATE TABLE IF NOT EXISTS pc_quotes (
   id TEXT PRIMARY KEY, created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
@@ -56,7 +57,7 @@ export function quoteWorkflow({canQuote,requestHeader,logEvent,text}) {
     buyer(user);
     const info=db.prepare('SELECT id,created_at AS createdAt FROM pc_quotes WHERE id=?').get(id);
     if (!info) fail(404,'找不到报价批次。');
-    const isAdmin = Number(Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly) || db.prepare('SELECT 1 FROM org_project_managers WHERE user_id=? LIMIT 1').get(user.id)));
+    const isAdmin = Number(Boolean(isFullSiteAdmin(user) || db.prepare('SELECT 1 FROM org_project_managers WHERE user_id=? LIMIT 1').get(user.id)));
     const canReadDraftSql = `pr.state<>'draft' OR pr.applicant_id=? OR ?=1 OR EXISTS(SELECT 1 FROM pc_effective_team_leads a WHERE a.user_id=? AND a.team_id=pr.team_id)`;
     const lines=db.prepare(`SELECT l.item_id AS id,l.state,l.reason,l.revision_id AS revisionId,r.state AS revisionState,
       i.request_id AS requestId,pr.trashed_at AS requestTrashedAt,

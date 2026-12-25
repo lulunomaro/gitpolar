@@ -17,6 +17,10 @@ import {
   registerAutoApprovalHandler,
   resolveTaskReviewAutoApprover,
 } from './auto-approval.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
+import { runMigrationOnce } from './core/migrations.mjs';
+import { ensureOrgCoreTables } from './core/schema-org.mjs';
+import { runTx } from './core/tx.mjs';
 
 const CANONICAL_GROUP_ORDER = ['机械组', '硬件组', '电控组', '算法组', '宣运组'];
 
@@ -35,17 +39,8 @@ export const TASK_STATUS_LABELS = {
   rejected: '已驳回',
 };
 
+ensureOrgCoreTables();
 db.exec(`
-  CREATE TABLE IF NOT EXISTS pc_teams (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE
-  );
-  CREATE TABLE IF NOT EXISTS pc_assignments (
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    team_id TEXT NOT NULL REFERENCES pc_teams(id),
-    role TEXT NOT NULL CHECK(role IN ('member','lead','buyer','storekeeper')),
-    PRIMARY KEY(user_id, team_id)
-  );
   CREATE TABLE IF NOT EXISTS task_team_members (
     team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -149,26 +144,11 @@ function nextTaskNumber() {
   return db.prepare('SELECT last_number AS n FROM task_sequence WHERE id = 1').get().n;
 }
 
-function runTx(work) {
-  if (db.isTransaction) return work();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
-}
-
 function hasTable(name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 }
 
-export function isTaskAdmin(user) {
-  return Boolean(user && (user.superAdmin || (user.role === 'admin' && !user.personalOnly)));
-}
+export const isTaskAdmin = isFullSiteAdmin;
 
 function sortTeamRows(rows) {
   const rank = name => {
@@ -257,27 +237,27 @@ function backfillMissingStartDates() {
   const missing = db.prepare("SELECT id, title, due_date AS dueDate, created_at AS createdAt FROM tasks WHERE start_date = ''").all();
   if (!missing.length) return;
   const update = db.prepare('UPDATE tasks SET start_date = ? WHERE id = ?');
-  runTx(() => {
-    for (const row of missing) {
-      let inferred = '';
-      const rangeMatch = /(\d{4}-\d{2}-\d{2})\s*(?:至|~|～|到)\s*(\d{4}-\d{2}-\d{2})/.exec(row.title || '');
-      if (rangeMatch && isValidCalendarDate(rangeMatch[1]) && rangeMatch[1] <= row.dueDate) {
-        inferred = rangeMatch[1];
-      } else {
-        const createdMs = Date.parse(row.createdAt || '');
-        if (Number.isFinite(createdMs)) {
-          const createdDay = shanghaiTodayParts(new Date(createdMs)).today;
-          if (isValidCalendarDate(createdDay)) {
-            inferred = createdDay <= row.dueDate ? createdDay : row.dueDate;
-          }
+  for (const row of missing) {
+    let inferred = '';
+    const rangeMatch = /(\d{4}-\d{2}-\d{2})\s*(?:至|~|～|到)\s*(\d{4}-\d{2}-\d{2})/.exec(row.title || '');
+    if (rangeMatch && isValidCalendarDate(rangeMatch[1]) && rangeMatch[1] <= row.dueDate) {
+      inferred = rangeMatch[1];
+    } else {
+      const createdMs = Date.parse(row.createdAt || '');
+      if (Number.isFinite(createdMs)) {
+        const createdDay = shanghaiTodayParts(new Date(createdMs)).today;
+        if (isValidCalendarDate(createdDay)) {
+          inferred = createdDay <= row.dueDate ? createdDay : row.dueDate;
         }
       }
-      if (!inferred || inferred > row.dueDate) inferred = row.dueDate;
-      update.run(inferred, row.id);
     }
-  });
+    if (!inferred || inferred > row.dueDate) inferred = row.dueDate;
+    update.run(inferred, row.id);
+  }
 }
-backfillMissingStartDates();
+runMigrationOnce('tasks_backfill_start_date_v1', () => {
+  backfillMissingStartDates();
+});
 
 function parseDueSchedule(input, fallbackDate = null, fallbackTime = '23:59') {
   let rawDate = input?.dueDate ?? input?.ddlDate ?? '';

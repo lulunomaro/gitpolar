@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { db, getAccountAccess, listAccountAccess, now } from './store.mjs';
 import { fail } from './auth.mjs';
+import { runTx } from './core/tx.mjs';
+import { ensureOrgCoreTables } from './core/schema-org.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
 import { canManageDuties, requireRoleMember, roleMemberList } from './team-permissions.mjs';
 import { rosterEnabled } from './procurement-roster.mjs';
 import { createNotification, getUserDisplayName } from './notifications.mjs';
+
+export { isFullSiteAdmin };
 
 export const CANONICAL_TEAM_ORDER = ['机械组', '硬件组', '电控组', '算法组', '宣运组'];
 
@@ -29,63 +34,15 @@ export function sortTeamRows(rows) {
   return [...rows].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
 }
 
-function runTx(work) {
-  if (db.isTransaction) return work();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
-}
-
 export function ensureOrgDutiesInitialized() {
+  ensureOrgCoreTables();
   db.exec(`
-    CREATE TABLE IF NOT EXISTS pc_teams (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL UNIQUE
-    );
-    INSERT OR IGNORE INTO pc_teams(id, name)
-      SELECT 'mechanical', '机械组'
-      WHERE NOT EXISTS (SELECT 1 FROM pc_teams WHERE id='mechanical' OR name='机械组');
-    INSERT OR IGNORE INTO pc_teams(id, name) VALUES('', '');
-
-    CREATE TABLE IF NOT EXISTS pc_assignments (
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      team_id TEXT NOT NULL REFERENCES pc_teams(id),
-      role TEXT NOT NULL CHECK(role IN ('member','lead','buyer','storekeeper')),
-      PRIMARY KEY(user_id, team_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS pc_routing (
-      id INTEGER PRIMARY KEY CHECK(id=1),
-      chief_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
-    );
-    INSERT OR IGNORE INTO pc_routing(id, chief_user_id) VALUES(1, NULL);
-
     CREATE TABLE IF NOT EXISTS org_duties_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS org_team_leaders (
-      team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY(team_id, user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS org_team_members (
-      team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY(team_id, user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS org_team_exclusions (
       team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL DEFAULT '',
@@ -327,8 +284,7 @@ export function ensureOrgDutiesInitialized() {
       db.prepare("INSERT OR REPLACE INTO org_duties_meta(key, value) VALUES('schema_v2', ?)").run(at);
     };
 
-    if (db.isTransaction) applySchemaAndSeed();
-    else runTx(applySchemaAndSeed);
+    runTx(applySchemaAndSeed);
   }
 
   if (!hasRelation('pc_effective_cnc_managers')) {
@@ -353,8 +309,7 @@ export function ensureOrgDutiesInitialized() {
             );
       `);
     };
-    if (db.isTransaction) createCncView();
-    else runTx(createCncView);
+    runTx(createCncView);
   }
 }
 
@@ -382,10 +337,6 @@ export function syncOrgTeamsFromDirectory() {
   const known = new Set(db.prepare("SELECT name FROM pc_teams WHERE name<>''").all().map(r => r.name));
   const missing = [...names].filter(n => !known.has(n));
   if (!missing.length) return;
-  if (db.isTransaction) {
-    for (const name of missing) ensureTeamByName(name);
-    return;
-  }
   runTx(() => {
     for (const name of missing) ensureTeamByName(name);
   });
@@ -395,11 +346,6 @@ function isDirectoryRemoved(userId) {
   if (!hasTable('feishu_directory_members')) return false;
   const row = db.prepare('SELECT listed FROM feishu_directory_members WHERE user_id=?').get(userId);
   return Boolean(row && row.listed === 0);
-}
-
-export function isFullSiteAdmin(user) {
-  if (!user || user.bitLearner) return false;
-  return Boolean(user.superAdmin || (user.role === 'admin' && !user.personalOnly));
 }
 
 export function canManageAllDuties(user) {

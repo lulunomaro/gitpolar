@@ -1,5 +1,6 @@
 import { db } from './store.mjs';
 import { fail } from './auth.mjs';
+import { runMigrationOnce } from './core/migrations.mjs';
 
 const CANONICAL_ORDER = ['机械组', '硬件组', '电控组', '算法组', '宣运组'];
 
@@ -188,17 +189,7 @@ const BACKFILL_MIGRATION_KEY = 'repos_group_backfill_v1';
 // One-time migration: assign legacy ungrouped repositories to their creator's single group
 // without overwriting explicit admin adjustments on future restarts.
 export function backfillRepositoryGroups() {
-  db.exec(`CREATE TABLE IF NOT EXISTS site_migrations (
-    key TEXT PRIMARY KEY,
-    applied_at TEXT NOT NULL
-  )`);
-  if (db.prepare('SELECT 1 FROM site_migrations WHERE key=?').get(BACKFILL_MIGRATION_KEY)) return 0;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if (db.prepare('SELECT 1 FROM site_migrations WHERE key=?').get(BACKFILL_MIGRATION_KEY)) {
-      db.exec('COMMIT');
-      return 0;
-    }
+  const { applied, result } = runMigrationOnce(BACKFILL_MIGRATION_KEY, () => {
     let updated = 0;
     const rows = db.prepare("SELECT id, creator_id FROM repos WHERE group_name=''").all();
     const update = db.prepare("UPDATE repos SET group_name=? WHERE id=? AND group_name=''");
@@ -209,13 +200,9 @@ export function backfillRepositoryGroups() {
         updated++;
       }
     }
-    db.prepare('INSERT INTO site_migrations(key, applied_at) VALUES(?, ?)').run(BACKFILL_MIGRATION_KEY, new Date().toISOString());
-    db.exec('COMMIT');
     return updated;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
+  return applied ? result : 0;
 }
 
 backfillRepositoryGroups();

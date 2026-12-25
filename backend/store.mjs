@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dataRoot, dbPath } from './config.mjs';
 import { prepareFeishuAccounts } from './feishu-access.mjs';
 import { ensureColumn } from './core/migrations.mjs';
-import { ensureOrgCoreTables } from './core/schema-org.mjs';
+import { ensureAdminRoleTables } from './core/schema-org.mjs';
 
 export { ensureColumn };
 mkdirSync(dataRoot, { recursive: true });
@@ -79,7 +79,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS site_permission_setup (
 );
   CREATE VIEW IF NOT EXISTS site_administrators AS
     SELECT user_id FROM site_permission_setup UNION SELECT user_id FROM site_super_admins`);
-ensureOrgCoreTables();
+ensureAdminRoleTables();
 export const hasSuperAdminPolicy = () => Boolean(db.prepare('SELECT 1 FROM site_administrators LIMIT 1').get());
 export const siteMaintainerId = () => db.prepare('SELECT user_id FROM site_permission_setup WHERE id=1').get()?.user_id;
 const accounts = prepareFeishuAccounts(db, ensureColumn);

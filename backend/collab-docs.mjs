@@ -9,12 +9,13 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { db, now } from './store.mjs';
 import { authenticate, body, fail, json, requireOrigin } from './auth.mjs';
+import { runTx } from './core/tx.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
 import { collabDocFilesRoot } from './config.mjs';
 import {
   CANONICAL_TEAM_ORDER,
   ensureOrgDutiesInitialized,
   getOrgUserGroupNames,
-  isFullSiteAdmin,
   leadsOrgTeam,
   syncOrgTeamsFromDirectory,
 } from './org-duties.mjs';
@@ -387,21 +388,6 @@ function requireDocUser(req, mutate = false) {
   return auth.user;
 }
 
-function runTx(work) {
-  if (db.isTransaction) return work();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const res = work();
-    db.exec('COMMIT');
-    return res;
-  } catch (err) {
-    if (db.isTransaction) {
-      try { db.exec('ROLLBACK'); } catch {}
-    }
-    throw err;
-  }
-}
-
 function listAvailableSpaces() {
   syncOrgTeamsFromDirectory();
   const seen = new Set();
@@ -431,10 +417,6 @@ function resolveUserSpaceNames(user) {
   return [...set];
 }
 
-function isSiteAdmin(user) {
-  return Boolean(user && (user.superAdmin || isFullSiteAdmin(user) || (user.role === 'admin' && !user.personalOnly)));
-}
-
 function leadsSpace(user, spaceName) {
   if (!user || user.personalOnly || !spaceName || spaceName === PUBLIC_SPACE_NAME) return false;
   const team = db.prepare("SELECT id FROM pc_teams WHERE name = ? AND id <> ''").get(spaceName);
@@ -443,7 +425,7 @@ function leadsSpace(user, spaceName) {
 
 function canManageDoc(user, row) {
   if (!user || !row) return false;
-  if (isSiteAdmin(user)) return true;
+  if (isFullSiteAdmin(user)) return true;
   if (Number(row.author_id ?? row.authorId) === Number(user.id)) return true;
   return leadsSpace(user, row.space_name ?? row.spaceName);
 }
@@ -801,7 +783,7 @@ function listDocsWorkspace(user, params) {
       id: user.id,
       username: user.username,
       name: user.name || user.username,
-      isAdmin: isSiteAdmin(user),
+      isAdmin: isFullSiteAdmin(user),
       personalOnly: Boolean(user.personalOnly),
     },
     spaces,
@@ -874,7 +856,7 @@ function createCollabDoc(user, input) {
   const tableData = input.tableData !== undefined
     ? normalizeTableData(input.tableData)
     : normalizeTableData(tpl?.tableData || { columns: [], rows: [] });
-  const wantPin = Boolean(input.pinned) && (isSiteAdmin(user) || leadsSpace(user, spaceName));
+  const wantPin = Boolean(input.pinned) && (isFullSiteAdmin(user) || leadsSpace(user, spaceName));
 
   const createdId = runTx(() => {
     const parentId = validateParentId(input.parentId, spaceName, null);
@@ -969,7 +951,7 @@ function updateCollabDoc(user, docId, input) {
     const nextEditScope = input.editScope !== undefined && canManage && ['team_all', 'group_only', 'author_only'].includes(input.editScope)
       ? input.editScope
       : existing.edit_scope;
-    const nextPinned = input.pinned !== undefined && (isSiteAdmin(user) || leadsSpace(user, nextSpace))
+    const nextPinned = input.pinned !== undefined && (isFullSiteAdmin(user) || leadsSpace(user, nextSpace))
       ? (input.pinned ? 1 : 0)
       : existing.pinned;
     const nextContent = input.contentMd !== undefined

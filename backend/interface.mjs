@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import { avatarRoot } from './config.mjs';
 import { db, getUser } from './store.mjs';
+import { runTx } from './core/tx.mjs';
 import { authenticate, requireOrigin, body, json, fail } from './auth.mjs';
 import { repoPath } from './git.mjs';
 import {
@@ -51,11 +52,9 @@ function migrateAvatarBlobs() {
     if (!batch.length) break;
     for (const row of batch) {
       writeAtomicSync(avatarFile(row.user_id, row.version), row.bytes);
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      runTx(() => {
         db.prepare("UPDATE profile_avatars SET bytes=X'' WHERE user_id=? AND version=?").run(row.user_id, row.version);
-        db.exec('COMMIT');
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      });
     }
   }
 }

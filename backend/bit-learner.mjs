@@ -1,6 +1,8 @@
 import { randomBytes, scrypt as derive, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { db, now } from './store.mjs';
+import { runTx } from './core/tx.mjs';
+import { ensureOrgCoreTables } from './core/schema-org.mjs';
 
 const CANONICAL_TEAM_ORDER = ['机械组', '硬件组', '电控组', '算法组', '宣运组'];
 function sortTeamRows(rows) {
@@ -9,27 +11,6 @@ function sortTeamRows(rows) {
     return idx === -1 ? CANONICAL_TEAM_ORDER.length : idx;
   };
   return [...rows].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
-}
-function ensureTeamTables() {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS pc_teams (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-    INSERT OR IGNORE INTO pc_teams(id, name)
-      SELECT 'mechanical', '机械组'
-      WHERE NOT EXISTS (SELECT 1 FROM pc_teams WHERE id='mechanical' OR name='机械组');
-    INSERT OR IGNORE INTO pc_teams(id, name) VALUES('', '');
-    CREATE TABLE IF NOT EXISTS org_team_members (
-      team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY(team_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS org_team_exclusions (
-      team_id TEXT NOT NULL REFERENCES pc_teams(id) ON DELETE CASCADE CHECK(team_id <> ''),
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY(team_id, user_id)
-    );
-  `);
 }
 
 const scrypt = promisify(derive);
@@ -91,27 +72,14 @@ function prune(map, key, at = Date.now()) {
   return values;
 }
 
-function transaction(work) {
-  const own = !db.isTransaction;
-  if (own) db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    if (own) db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    if (own && db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
-}
-
 export function listAssignableBitTeams() {
-  ensureTeamTables();
+  ensureOrgCoreTables();
   const rows = db.prepare("SELECT id, name FROM pc_teams WHERE id<>'' AND name<>''").all();
   return sortTeamRows(rows);
 }
 
 function resolveTeamIds(rawTeams) {
-  ensureTeamTables();
+  ensureOrgCoreTables();
   if (rawTeams === undefined || rawTeams === null) return [];
   const items = Array.isArray(rawTeams)
     ? rawTeams
@@ -147,7 +115,7 @@ function resolveTeamIds(rawTeams) {
 }
 
 function teamsForUser(userId) {
-  ensureTeamTables();
+  ensureOrgCoreTables();
   const rows = db.prepare(`
     SELECT t.id, t.name
     FROM org_team_members m
@@ -158,7 +126,7 @@ function teamsForUser(userId) {
 }
 
 function replaceUserTeamsTx(userId, teamIds, at) {
-  ensureTeamTables();
+  ensureOrgCoreTables();
   db.prepare('DELETE FROM org_team_members WHERE user_id=?').run(userId);
   const insert = db.prepare('INSERT OR IGNORE INTO org_team_members(team_id, user_id, created_at) VALUES(?, ?, ?)');
   const clearExcl = db.prepare('DELETE FROM org_team_exclusions WHERE team_id=? AND user_id=?');
@@ -261,7 +229,9 @@ async function disconnectLearnerStreams(userId) {
   try {
     const notifications = await import('./notifications.mjs');
     notifications.disconnectUserNotificationStreams(userId);
-  } catch {}
+  } catch (err) {
+    console.warn('[auth] disconnect streams failed:', err?.message || err);
+  }
 }
 
 export async function createBitLearnerAccount({
@@ -283,7 +253,7 @@ export async function createBitLearnerAccount({
   const cleanTeams = resolveTeamIds(teamIds);
   const encoded = await bitLearnerPasswordHash(password);
 
-  const userId = transaction(() => {
+  const userId = runTx(() => {
     if (db.prepare('SELECT 1 FROM users WHERE username=?').get(login)) {
       fail(409, '账号名已被使用。');
     }
@@ -349,7 +319,7 @@ export async function updateBitLearnerAccount(userId, { name, studentNo, note, t
   const cleanTeams = teamIds !== undefined ? resolveTeamIds(teamIds) : undefined;
   const disabled = enabled === false;
 
-  transaction(() => {
+  runTx(() => {
     const at = now();
     db.prepare(`
       UPDATE users
@@ -388,7 +358,7 @@ export async function resetBitLearnerPassword(userId, password) {
     fail(404, '找不到北理学习队员账号。');
   }
   const encoded = await bitLearnerPasswordHash(password);
-  transaction(() => {
+  runTx(() => {
     db.prepare("UPDATE users SET password_hash=?, role='writer', feishu_read_only=0, club_office='' WHERE id=?").run(encoded, id);
     db.prepare('UPDATE bit_learner_accounts SET updated_at=? WHERE user_id=?').run(now(), id);
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);

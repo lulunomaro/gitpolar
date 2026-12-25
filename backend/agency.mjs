@@ -1,6 +1,7 @@
 import { randomBytes, scrypt as derive, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { db, getUser, now } from './store.mjs';
+import { runTx as transaction } from './core/tx.mjs';
 
 const scrypt = promisify(derive);
 const USERNAME_PATTERN = /^[a-z0-9][a-z0-9_-]{2,47}$/;
@@ -122,24 +123,13 @@ export async function checkAgencyPassword(password, encoded) {
   return algorithm === 'scrypt' && actual.length === saved.length && timingSafeEqual(actual, saved);
 }
 
-function transaction(work) {
-  const own = !db.isTransaction;
-  if (own) db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    if (own) db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    if (own && db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
-}
-
 async function disconnectAgencyStreams(userId) {
   try {
     const notifications = await import('./notifications.mjs');
     notifications.disconnectUserNotificationStreams(userId);
-  } catch {}
+  } catch (err) {
+    console.warn('[auth] disconnect streams failed:', err?.message || err);
+  }
 }
 
 async function revokeAgencyCredentials(userId) {

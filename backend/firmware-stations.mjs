@@ -3,6 +3,7 @@ import {db,now} from './store.mjs';
 import {body,fail,hash,json,random,requireAuth} from './auth.mjs';
 import {nasGitPath} from './firmware-git.mjs';
 import {filePath,smartHttp} from './git.mjs';
+import {runTx} from './core/tx.mjs';
 
 db.exec(`
  CREATE TABLE IF NOT EXISTS fw_stations(
@@ -48,8 +49,7 @@ function freshIdentity(row) {
 function exchange(stationId, data) {
   if (!uuid.test(data.session) || !Number.isSafeInteger(data.batch) || data.batch<1 ||
       !Array.isArray(data.samples) || data.samples.length>256 || !data.status || typeof data.status!=='object') fail(400,'工位心跳数据无效。');
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return runTx(() => {
     // 读取请求体期间可能已有另一份心跳完成，批次判断和采样入库须使用同一事务。
     const station = db.prepare('SELECT id,session,seen,last_batch FROM fw_stations WHERE id=?').get(stationId);
     const sameSession = station.session === data.session;
@@ -87,9 +87,8 @@ function exchange(stationId, data) {
       job = db.prepare("SELECT * FROM fw_jobs WHERE station=? AND state='queued' ORDER BY rowid LIMIT 1").get(station.id);
       if (job) db.prepare("UPDATE fw_jobs SET state='running',updated=? WHERE id=?").run(now(),job.id);
     }
-    db.exec('COMMIT');
     return {batch:data.batch,job:job && !data.active ? {id:job.id,kind:job.kind,...JSON.parse(job.payload)} : null};
-  } catch(error) { db.exec('ROLLBACK'); throw error; }
+  });
 }
 async function enqueue(station,user,input,services) {
   if (!uuid.test(input.id)) fail(400,'需要提供唯一的操作 UUID。');

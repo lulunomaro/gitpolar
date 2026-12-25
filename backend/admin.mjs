@@ -1,6 +1,7 @@
 import { readFile, readdir, lstat, realpath, stat, statfs } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { db, getUser, listAccountAccess, hasSuperAdminPolicy } from './store.mjs';
+import { afterCommit, runReadTx, runTx } from './core/tx.mjs';
 import { roleMemberList, setSuperAdmin, superAdminList } from './team-permissions.mjs';
 import { canAccessDutiesAdmin, getAdminDutiesPayload, mutateAdminDuties } from './org-duties.mjs';
 import { dataRoot, bulkRoot, repoRoot, lfsRoot, procurementRoot, albumPreviewRoot, officePreviewRoot, firmwareCacheRoot, avatarRoot, workspaceFilesRoot, dbPath, root, namespace, origin, githubConfigured, callbackUrl, maxLfsBytes, maxPreviewBytes, authProvider } from './config.mjs';
@@ -300,11 +301,9 @@ async function storageSnapshot(refresh) {
 const count = (sql, ...values) => db.prepare(sql).get(...values).n;
 function userList() {
   // A separate directory-import process can claim a reservation while this list is read.
-  const ownTx = !db.isTransaction;
-  if (ownTx) db.exec('BEGIN');
-  try {
+  return runReadTx(() => {
     const accounts = new Map(listAccountAccess().map(account => [account.user.id,account]));
-    const rows = db.prepare(`SELECT u.id,u.username,u.display_name AS name,u.role,u.created_at AS createdAt,
+    return db.prepare(`SELECT u.id,u.username,u.display_name AS name,u.role,u.created_at AS createdAt,
       u.club_office AS clubOffice,
       (SELECT GROUP_CONCAT(t.name || '组长','、') FROM org_team_leaders l JOIN pc_teams t ON t.id=l.team_id
         WHERE l.user_id=u.id) AS teamLeadership,
@@ -320,12 +319,7 @@ function userList() {
       return {...row, ...user, access, directoryPending, directoryRemoved, explicitReadOnly, feishuVerified,
         githubConnected:Boolean(row.githubConnected), localLogin:Boolean(row.localLogin), feishuConnected:feishuBound};
     });
-    if (ownTx && db.isTransaction) db.exec('COMMIT');
-    return rows;
-  } catch (error) {
-    if (ownTx && db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
-    throw error;
-  }
+  });
 }
 function userRecord(id) {
   const user = getUser(id);
@@ -339,14 +333,12 @@ async function values(req, allowed) {
   return value;
 }
 function revokeCredentials(id) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
     db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
-    db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
-  disconnectUserNotificationStreams(id);
+    afterCommit(() => disconnectUserNotificationStreams(id));
+  });
 }
 function userCounts() {
   const accounts = listAccountAccess();
@@ -653,11 +645,9 @@ export async function adminApi(req,res,pathname,params,changed) {
     if (req.method === 'GET') return json(res,{superAdmins:superAdminList(),members:roleMemberList()});
     if (['PUT','DELETE'].includes(req.method)) {
       const {userId} = await values(req,['userId']);
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      runTx(() => {
         setSuperAdmin(requireAuth(req,res,true,true),userId,req.method === 'PUT');
-        db.exec('COMMIT');
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      });
       return json(res,{ok:true});
     }
   }
@@ -684,8 +674,7 @@ export async function adminApi(req,res,pathname,params,changed) {
       if (value.role !== undefined && !['admin','writer','reader'].includes(value.role)) fail(400, '无效的角色。');
       if (value.directoryContribution !== undefined && (value.role !== 'reader' || typeof value.directoryContribution !== 'boolean')) fail(400,'通讯录贡献设置仅适用于 reader 基础角色。');
       if (value.clubOffice !== undefined && !['','项管','社长','副社长'].includes(value.clubOffice)) fail(400,'无效的社团职务。');
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      runTx(() => {
         requireAuth(req,res,true,true);
         const current = userRecord(id);
         if (hasSuperAdminPolicy() && value.role && value.role !== current.role && [current.role,value.role].includes('admin'))
@@ -718,8 +707,7 @@ export async function adminApi(req,res,pathname,params,changed) {
             actor,
           });
         }
-        db.exec('COMMIT');
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      });
       return json(res,{user:getUser(id)});
     }
     if (userMatch[2] === 'password' && req.method === 'POST') {
@@ -728,15 +716,13 @@ export async function adminApi(req,res,pathname,params,changed) {
       const encoded = await passwordHash(value.password);
       // The authorizing account may have changed while scrypt was running.
       requireAuth(req,res,true,true);
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      runTx(() => {
         db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(encoded,id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
-        db.exec('COMMIT');
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
-      disconnectUserNotificationStreams(id);
+        afterCommit(() => disconnectUserNotificationStreams(id));
+      });
       return json(res,{ok:true,credentialsRevoked:true});
     }
     if (userMatch[2] === 'credentials' && req.method === 'DELETE') {

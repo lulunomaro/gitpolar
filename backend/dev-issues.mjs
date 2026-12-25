@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { db, now } from './store.mjs';
 import { authenticate, body, fail, json, requireOrigin } from './auth.mjs';
+import { runTx } from './core/tx.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
 import { devIssueFilesRoot } from './config.mjs';
 import {
   CANONICAL_TEAM_ORDER,
   ensureOrgDutiesInitialized,
   getOrgUserGroupNames,
-  isFullSiteAdmin,
   leadsOrgTeam,
   syncOrgTeamsFromDirectory,
 } from './org-duties.mjs';
@@ -164,19 +165,6 @@ db.exec(`
     ON dev_issue_files(uploader_id, created_at)
     WHERE issue_id IS NULL AND comment_id IS NULL;
 `);
-
-function runTx(work) {
-  if (db.isTransaction) return work();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
 
 function nextDevIssueNumber() {
   db.prepare(`

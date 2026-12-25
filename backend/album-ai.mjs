@@ -6,6 +6,7 @@ import { albumPointerMatches, git } from './git.mjs';
 import { fail, json, body } from './auth.mjs';
 import { canManage, requireManager } from './collab-store.mjs';
 import { aiEnabled, modelKey, recognizePhoto, encodeQuery, similarity } from './immich.mjs';
+import { runTx } from './core/tx.mjs';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS album_ai_assets (
@@ -48,10 +49,9 @@ function enqueue(repo, snap, retry = false) {
 
 // Features live outside Git; assigning a face and finishing its asset is one transaction.
 function storeResult(repo, oid, result) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  runTx(() => {
     const existing = db.prepare('SELECT state FROM album_ai_assets WHERE repo=? AND model=? AND oid=?').get(repo, modelKey, oid);
-    if (existing?.state === 'ready') { db.exec('COMMIT'); return; }
+    if (existing?.state === 'ready') return;
     const representatives = result.faces.length ? db.prepare('SELECT id,representative FROM album_ai_people WHERE repo=? AND model=?').all(repo, modelKey)
       .map(p => ({id:p.id, vector:unpack(p.representative)})) : [];
     const used = new Set();
@@ -68,8 +68,7 @@ function storeResult(repo, oid, result) {
     });
     db.prepare(`UPDATE album_ai_assets SET state='ready', error='', retry_at=0, visual=?, ocr=?, faces=? WHERE repo=? AND model=? AND oid=?`)
       .run(pack(result.visual), result.text, JSON.stringify(faces), repo, modelKey, oid);
-    db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  });
 }
 
 let stopped = true, busy = false, nextTimer;

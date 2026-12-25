@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { db } from './store.mjs';
 import { feishuRequest } from './feishu.mjs';
+import { runTx } from './core/tx.mjs';
 
 const base = process.env.FEISHU_PROCUREMENT_ROSTER_BASE_TOKEN?.trim();
 const table = process.env.FEISHU_PROCUREMENT_ROSTER_TABLE_ID?.trim();
@@ -61,11 +62,9 @@ async function readRoster() {
   } while (cursor);
   const roster = parseRoster(records,fields);
   const teamIds = new Map();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const name of roster.teams) teamIds.set(name,saveTeam(name));
-    db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  runTx(() => {
+    for (const name of roster.teams) teamIds.set(name, saveTeam(name));
+  });
   return {...roster,teamIds,departments:new Map(),memberships:new Map()};
 }
 

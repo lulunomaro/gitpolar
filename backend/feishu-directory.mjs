@@ -5,6 +5,10 @@ import { transferNotificationsOnClaim } from './notifications.mjs';
 import { transferDevIssuesOnClaim } from './dev-issues.mjs';
 import { transferSiteIssuesOnClaim } from './site-issues.mjs';
 import { transferCollabDocsOnClaim } from './collab-docs.mjs';
+import { ensureOrgCoreTables } from './core/schema-org.mjs';
+import { runTx } from './core/tx.mjs';
+
+ensureOrgCoreTables();
 
 const directoryRow = (tenant, union) => db.prepare(`SELECT d.user_id,d.pending,w.open_id
   FROM feishu_directory_members d JOIN personal_workspaces w ON w.user_id=d.user_id AND w.tenant_key=d.tenant_key
@@ -17,6 +21,7 @@ function owner(tenant, openId) {
 
 // 仅处理从未登录的预建账号。飞书首次同时证明旧 open_id 和通讯录 union_id 时，沿用已有账号和文件。
 export function claimDirectorySubject(tenant, union, openId) {
+  ensureOrgCoreTables();
   const entry = directoryRow(tenant,union);
   if (!entry) return openId;
   const existing = owner(tenant,openId);
@@ -229,8 +234,8 @@ export function provisionDirectory({tenant_key:tenant,members,complete=false}) {
     UNION ALL SELECT 1 FROM feishu_trusted_tenants WHERE tenant_key=?`).get(tenant,tenant)) throw new Error('通讯录租户与本站团队不匹配。');
   const opens = new Set(), unions = new Set();
   let created = 0;
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  ensureOrgCoreTables();
+  return runTx(() => {
     // 完整 CLI 快照须撤回已离开可见通讯录者的分组。部分预建名单只更新列出的人。
     if (complete === true) db.prepare("UPDATE feishu_directory_members SET listed=0,departments='' WHERE tenant_key=?").run(tenant);
     for (const member of members) {
@@ -265,7 +270,6 @@ export function provisionDirectory({tenant_key:tenant,members,complete=false}) {
       SELECT user_id,open_id,tenant_key,? FROM feishu_identities WHERE tenant_key=?
       ON CONFLICT(user_id) DO NOTHING`).run(now(),tenant);
     const workspaces=db.prepare('SELECT user_id FROM personal_workspaces WHERE tenant_key=? ORDER BY user_id').all(tenant).map(row=>row.user_id);
-    db.exec('COMMIT');
     return {members:members.length,created,workspaces};
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+  });
 }
