@@ -85,10 +85,45 @@ function requireIssueUser(req, mutate = false) {
   return auth.user;
 }
 
+function assertIssueServiceUser(user) {
+  if (!user?.id) fail(401, '请先登录后再访问或提交 Issue。');
+  if (user.agency) fail(403, '代理身份无权访问 Issue 中心。');
+}
+
 function findIssueRepo(name) {
   const repo = repository(name);
   if (!repo || repo.kind !== 'files') return null;
   return repo;
+}
+
+function resolveIssueRepo(repoName) {
+  const normalized = typeof repoName === 'string' ? repoName.trim() : '';
+  if (!normalized || !namePattern.test(normalized)) fail(404, '找不到该仓库。');
+  const repo = findIssueRepo(normalized);
+  if (!repo) fail(404, '找不到该仓库。');
+  return repo;
+}
+
+function parseIssueNumber(value, notFoundMessage) {
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 1) return value;
+    fail(404, notFoundMessage);
+  }
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 1) return parsed;
+  }
+  fail(404, notFoundMessage);
+}
+
+function readQueryParam(source, key) {
+  if (!source) return null;
+  if (typeof source.get === 'function') {
+    const val = source.get(key);
+    return val === undefined || val === null ? null : String(val);
+  }
+  const val = source[key];
+  return val === undefined || val === null ? null : String(val);
 }
 
 function authorDisplaySql(alias = 'u') {
@@ -260,22 +295,24 @@ function queryHubCounts(userId) {
   };
 }
 
-function listIssueHub(user, params) {
-  const scope = params.get('scope') || 'all';
+function listIssueHub(user, params = {}) {
+  const rawScope = readQueryParam(params, 'scope') ?? readQueryParam(params, 'target');
+  const scope = (rawScope || '').trim() || 'all';
   if (!['all', 'site', 'repo'].includes(scope)) fail(400, '无效的筛选范围。');
-  const repoFilter = (params.get('repo') || '').trim();
-  const stateFilter = params.get('state') || 'open';
+  const repoFilter = (readQueryParam(params, 'repo') || '').trim();
+  const stateFilter = readQueryParam(params, 'state') || 'open';
   if (!['open', 'closed', 'all'].includes(stateFilter)) fail(400, '无效的状态筛选。');
-  const completionFilter = (params.get('completion') || '').trim();
+  const completionFilter = (readQueryParam(params, 'completion') || '').trim();
   if (completionFilter && !validCompletionIds.has(completionFilter)) fail(400, '无效的完成情况筛选。');
-  const categoryFilter = (params.get('category') || '').trim();
+  const categoryFilter = (readQueryParam(params, 'category') || '').trim();
   if (categoryFilter && !validCategoryIds.has(categoryFilter)) fail(400, '无效的网站 Issue 分类。');
-  const mineOnly = params.get('mine') === '1';
-  const query = (params.get('q') || '').trim().slice(0, 200).toLowerCase();
-  const sort = params.get('sort') || 'updated';
+  const rawMine = params && typeof params.get !== 'function' ? params.mine : readQueryParam(params, 'mine');
+  const mineOnly = rawMine === '1' || rawMine === 1 || rawMine === true;
+  const query = (readQueryParam(params, 'q') || '').trim().slice(0, 200).toLowerCase();
+  const sort = readQueryParam(params, 'sort') || 'updated';
   if (!['updated', 'newest', 'oldest'].includes(sort)) fail(400, '无效的排序方式。');
-  const rawLimit = params.get('limit');
-  const rawOffset = params.get('offset');
+  const rawLimit = readQueryParam(params, 'limit');
+  const rawOffset = readQueryParam(params, 'offset');
   const limit = rawLimit !== null ? Math.min(500, Math.max(1, Number.parseInt(rawLimit, 10) || 200)) : 200;
   const offset = rawOffset !== null ? Math.max(0, Number.parseInt(rawOffset, 10) || 0) : 0;
 
@@ -524,7 +561,7 @@ function createIssueInHub(user, input, changed) {
     });
     return num;
   });
-  changed(repo.name);
+  if (typeof changed === 'function') changed(repo.name);
   return { issue: repoIssueDetail(user, repo, createdNumber) };
 }
 
@@ -756,9 +793,54 @@ function actOnRepoIssue(user, repo, number, input, changed) {
     fail(400, '不支持的 Issue 操作。');
   }
   editIssue(repo, user, number, input);
-  changed(repo.name);
+  if (typeof changed === 'function') changed(repo.name);
   return { issue: repoIssueDetail(user, repo, number) };
 }
+
+function getSiteIssue(user, number) {
+  const num = parseIssueNumber(number, '找不到该网站 Issue。');
+  return { issue: siteIssueDetail(user, num) };
+}
+
+function getRepoIssue(user, repoName, number) {
+  const repo = resolveIssueRepo(repoName);
+  const num = parseIssueNumber(number, '找不到该仓库 Issue。');
+  return { issue: repoIssueDetail(user, repo, num) };
+}
+
+function actOnRepoIssueByName(user, repoName, number, input, changed) {
+  const repo = resolveIssueRepo(repoName);
+  const num = parseIssueNumber(number, '找不到该仓库 Issue。');
+  return actOnRepoIssue(user, repo, num, input, changed);
+}
+
+export const issueHubService = {
+  async list(user, query = {}) {
+    assertIssueServiceUser(user);
+    return listIssueHub(user, query);
+  },
+  async create(user, input, changed) {
+    assertIssueServiceUser(user);
+    return createIssueInHub(user, input, changed);
+  },
+  async getSite(user, number) {
+    assertIssueServiceUser(user);
+    return getSiteIssue(user, number);
+  },
+  async actSite(user, number, input) {
+    assertIssueServiceUser(user);
+    const num = parseIssueNumber(number, '找不到该网站 Issue。');
+    return actOnSiteIssue(user, num, input);
+  },
+  async getRepo(user, repoName, number) {
+    assertIssueServiceUser(user);
+    return getRepoIssue(user, repoName, number);
+  },
+  async actRepo(user, repoName, number, input, changed) {
+    assertIssueServiceUser(user);
+    return actOnRepoIssueByName(user, repoName, number, input, changed);
+  },
+};
 
 export async function issueHubApi(req, res, pathname, params, changed) {
   const mutate = !['GET', 'HEAD'].includes(req.method);
@@ -774,18 +856,16 @@ export async function issueHubApi(req, res, pathname, params, changed) {
   const siteMatch = /^\/site\/([1-9]\d*)$/.exec(sub);
   if (siteMatch) {
     const number = Number(siteMatch[1]);
-    if (req.method === 'GET') return json(res, { issue: siteIssueDetail(user, number) });
+    if (req.method === 'GET') return json(res, getSiteIssue(user, number));
     if (req.method === 'POST') return json(res, actOnSiteIssue(user, number, await body(req)));
     fail(405, '不支持此请求方法。');
   }
 
   const repoMatch = /^\/repo\/([^/]+)\/([1-9]\d*)$/.exec(sub);
   if (repoMatch && namePattern.test(repoMatch[1])) {
-    const repo = findIssueRepo(repoMatch[1]);
-    if (!repo) fail(404, '找不到该仓库。');
     const number = Number(repoMatch[2]);
-    if (req.method === 'GET') return json(res, { issue: repoIssueDetail(user, repo, number) });
-    if (req.method === 'POST') return json(res, actOnRepoIssue(user, repo, number, await body(req), changed));
+    if (req.method === 'GET') return json(res, getRepoIssue(user, repoMatch[1], number));
+    if (req.method === 'POST') return json(res, actOnRepoIssueByName(user, repoMatch[1], number, await body(req), changed));
     fail(405, '不支持此请求方法。');
   }
 

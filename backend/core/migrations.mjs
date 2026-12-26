@@ -1,10 +1,10 @@
 /**
  * @file       migrations.mjs
  * @brief      数据库版本化迁移登记表（site_migrations）与安全标识符列升级原语。
- * @note       仅依赖 ../store.mjs 与 ./tx.mjs；全部导出采用函数声明，免疫循环加载 TDZ。
+ * @note       仅单向依赖 ./db.mjs 与 ./tx.mjs，严格无环。
  */
 
-import { db, now } from '../store.mjs';
+import { db, now } from './db.mjs';
 import { runTx } from './tx.mjs';
 
 function isValidSqlIdentifier(name) {

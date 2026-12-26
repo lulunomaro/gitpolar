@@ -4,7 +4,6 @@
  */
 
 import { body, fail, json } from '../auth.mjs';
-import { DIRECT_PASS_THROUGH, registerDirectService } from '../core/internal-call.mjs';
 import { createRouter } from '../core/router.mjs';
 import { requireTaskContext, resolveTaskActorContext, updateRoster } from './access.mjs';
 import { actOnTask, createTask, getTaskDetail, listTasksPayload } from './workflow.mjs';
@@ -36,9 +35,6 @@ tasksRouter.post('/', async (_req, _res, _rp, ctx) =>
 );
 
 tasksRouter.post('/roster', async (req, _res, _rp, ctx) => {
-  if (ctx.direct) {
-    fail(403, '安全拦截：个人 MCP 已物理隔离站点管理、账号职务分配与未列入白名单的内部接口。');
-  }
   const payload = await ctx.readJson();
   const freshCtx = await requireTaskContext(req, true);
   return ctx.sendJson(updateRoster(freshCtx.user, freshCtx.org, payload));
@@ -79,7 +75,6 @@ export async function tasksApi(req, res, pathname, params) {
     org,
     dynamicTeamIds,
     params: buildSearchParams(params),
-    direct: false,
     readJson: (maxBytes) => body(req, maxBytes),
     sendJson: (payload, status = 200) => json(res, payload, status),
   };
@@ -89,96 +84,43 @@ export async function tasksApi(req, res, pathname, params) {
   }
 }
 
-const DIRECT_ALLOWED_PATH_RE = /^\/api\/tasks(?:\/\d+)?$/;
-
-function assertDirectTasksPathAllowed(pathname) {
-  if (!DIRECT_ALLOWED_PATH_RE.test(String(pathname || ''))) {
-    fail(403, '安全拦截：个人 MCP 已物理隔离站点管理、账号职务分配与未列入白名单的内部接口。');
+function assertTaskServiceActor(user) {
+  if (!user?.id) {
+    fail(401, '请先登录后再访问任务中心。');
   }
-}
-
-async function invokeTasksDirect({
-  user,
-  method = 'GET',
-  pathname = '/api/tasks',
-  query,
-  params,
-  body: inputBody,
-  jsonBody,
-  headers = {},
-} = {}) {
-  assertDirectTasksPathAllowed(pathname);
-  const { org, dynamicTeamIds } = await resolveTaskActorContext(user);
-  const hasExplicitPayload = jsonBody !== undefined || inputBody !== undefined;
-  const payloadValue = jsonBody !== undefined ? jsonBody : inputBody;
-  const pseudoReq = {
-    method: String(method || 'GET').toUpperCase(),
-    url: pathname,
-    headers,
-  };
-  let responded = false;
-  const ctx = {
-    user,
-    org,
-    dynamicTeamIds,
-    params: params instanceof URLSearchParams ? params : buildSearchParams(query),
-    direct: true,
-    result: undefined,
-    statusCode: 200,
-    readJson: async () => (hasExplicitPayload ? payloadValue : {}),
-    sendJson: (payload, status = 200) => {
-      responded = true;
-      ctx.statusCode = status;
-      ctx.result = payload;
-    },
-  };
-  const handled = await tasksRouter.dispatch(pseudoReq, null, pathname, ctx);
-  if (!handled) {
-    fail(404, '找不到该任务接口。');
+  if (user.agency) {
+    fail(403, '公司代理账号仅可访问采购工作区工具。');
   }
-  return responded ? ctx.result : { ok: true };
+  return user;
 }
-
-async function invokeTasksMcpDirect(call) {
-  const { runtime, pathname } = call || {};
-  // 纵深防御：与 internal-call.mjs 白名单保持双重物理拦截，严禁直调 /roster 与 /feishu-projects*
-  assertDirectTasksPathAllowed(pathname);
-  if (
-    runtime &&
-    typeof runtime.api === 'function' &&
-    !('changed' in runtime) &&
-    !('events' in runtime)
-  ) {
-    return DIRECT_PASS_THROUGH;
-  }
-  return invokeTasksDirect(call);
-}
-
-registerDirectService(/^\/api\/tasks(?:\/|$)/, invokeTasksMcpDirect);
 
 export const tasksService = Object.freeze({
-  invoke: invokeTasksDirect,
-  request(user, method, pathname, { query, jsonBody, headers } = {}) {
-    return invokeTasksDirect({ user, method, pathname, query, jsonBody, headers });
+  async resolveContext(user) {
+    assertTaskServiceActor(user);
+    return resolveTaskActorContext(user);
   },
-  resolveContext: resolveTaskActorContext,
   async list(user, query = {}) {
+    assertTaskServiceActor(user);
     const { org } = await resolveTaskActorContext(user);
     return listTasksPayload(user, org, buildSearchParams(query), getFeishuSyncSummary(org));
   },
   async detail(user, number) {
+    assertTaskServiceActor(user);
     const { org } = await resolveTaskActorContext(user);
     return { task: getTaskDetail(user, org, Number(number)) };
   },
   async create(user, input) {
+    assertTaskServiceActor(user);
     const { dynamicTeamIds } = await resolveTaskActorContext(user);
     return createTask(user, dynamicTeamIds, input);
   },
   async act(user, number, input) {
+    assertTaskServiceActor(user);
     const { dynamicTeamIds } = await resolveTaskActorContext(user);
     return actOnTask(user, dynamicTeamIds, Number(number), input);
   },
   async remove(user, number) {
+    assertTaskServiceActor(user);
     const { dynamicTeamIds } = await resolveTaskActorContext(user);
     return actOnTask(user, dynamicTeamIds, Number(number), { action: 'delete' });
   },

@@ -255,7 +255,7 @@ async function resolveDynamicTeamIds(user) {
 }
 
 export async function resolveTaskActorContext(user) {
-  if (!user || typeof user !== 'object') fail(401, '请先登录后再访问任务中心。');
+  if (!user || typeof user !== 'object' || !user.id) fail(401, '请先登录后再访问任务中心。');
   if (user.agency) fail(403, '公司代理账号仅可访问采购工作区工具。');
   const dynamicTeamIds = await resolveDynamicTeamIds(user);
   syncDirectoryTeams();

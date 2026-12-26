@@ -2,14 +2,15 @@ import { randomBytes, scrypt as derive, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { db, getUser, now } from './store.mjs';
 import { runTx as transaction } from './core/tx.mjs';
+import { BoundedSlidingWindowLimiter } from './core/rate-limit.mjs';
 
 const scrypt = promisify(derive);
 const USERNAME_PATTERN = /^[a-z0-9][a-z0-9_-]{2,47}$/;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const PAIR_LIMIT = 10;
 const IP_LIMIT = 30;
-const failuresByPair = new Map();
-const failuresByIp = new Map();
+const pairLimiter = new BoundedSlidingWindowLimiter({ windowMs: LOGIN_WINDOW_MS, maxHits: PAIR_LIMIT, maxKeys: 8192 });
+const ipLimiter = new BoundedSlidingWindowLimiter({ windowMs: LOGIN_WINDOW_MS, maxHits: IP_LIMIT, maxKeys: 4096 });
 const dummyHash = 'scrypt:gitpolar-agency-dummy-salt:' + '00'.repeat(128);
 
 function fail(status, message) {
@@ -38,14 +39,6 @@ function cleanPassword(password) {
     fail(400, '密码长度必须为 10 至 1024 个字符。');
   }
   return password;
-}
-
-function prune(map, key, at = Date.now()) {
-  const cutoff = at - LOGIN_WINDOW_MS;
-  const values = (map.get(key) || []).filter(value => value > cutoff);
-  if (values.length) map.set(key, values);
-  else map.delete(key);
-  return values;
 }
 
 function agencyAccountRow(row) {
@@ -201,24 +194,19 @@ export function recordAgencyLogin(userId) {
 
 export function checkAgencyLoginLimit(ip, username) {
   const address = cleanIp(ip), login = cleanUsername(username), at = Date.now();
-  const pair = prune(failuresByPair, `${address}\0${login}`, at);
-  const byIp = prune(failuresByIp, address, at);
-  const values = pair.length >= PAIR_LIMIT ? pair : byIp.length >= IP_LIMIT ? byIp : [];
-  if (!values.length) return {allowed: true, retryAfter: 0};
-  return {allowed: false, retryAfter: Math.max(1, Math.ceil((values[0] + LOGIN_WINDOW_MS - at) / 1000))};
+  const pair = pairLimiter.check(`${address}\0${login}`, at);
+  if (!pair.allowed) return pair;
+  return ipLimiter.check(address, at);
 }
 
 export function recordAgencyLoginFailure(ip, username) {
   const address = cleanIp(ip), login = cleanUsername(username), at = Date.now();
-  const pairKey = `${address}\0${login}`;
-  const pair = prune(failuresByPair, pairKey, at);
-  const byIp = prune(failuresByIp, address, at);
-  pair.push(at); byIp.push(at);
-  failuresByPair.set(pairKey, pair); failuresByIp.set(address, byIp);
+  pairLimiter.record(`${address}\0${login}`, at);
+  ipLimiter.record(address, at);
 }
 
 export function clearAgencyLoginFailures(ip, username) {
-  failuresByPair.delete(`${cleanIp(ip)}\0${cleanUsername(username)}`);
+  pairLimiter.delete(`${cleanIp(ip)}\0${cleanUsername(username)}`);
 }
 
 export function toAgencyUser(user, account) {

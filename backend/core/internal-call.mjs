@@ -1,15 +1,12 @@
 /**
  * @file       internal-call.mjs
- * @brief      MCP 内部能力调用网关：显式「路径 + HTTP 方法 + 载荷谓词」白名单隔离与直调 Service 分发器。
+ * @brief      MCP 内部能力调用网关：显式「路径 + HTTP 方法 + 载荷谓词」白名单隔离与纯零流直调 Service 分发器。
  * @note       1. 彻底取代旧版基于正则黑名单（FORBIDDEN_INTERNAL_PATTERNS）的脆弱拦截，默认拒绝一切未显式登记的路径与方法；
- *             2. 无论走直调 Service（registerDirectService）还是过渡期进程内轻量 HTTP 适配层，均先经过同一白名单与账号隔离校验；
- *             3. 过渡期适配层使用最小异步可迭代请求对象取代 Readable.from 伪造流，并在已注册直调 Service 的模块上实现零流、零双序列化。
+ *             2. 过渡期假 HTTP 流响应收集器与伪请求适配层已彻底退役，全程零假流、零 JSON 双重序列化；
+ *             3. 所有调用先经显式白名单与账号隔离校验，再分发至已注册的直调 Service 并校验 maxResponseBytes，未注册直调服务的能力确定性返回 501。
  */
 
-import { once } from 'node:events';
-import { Writable } from 'node:stream';
-import { requestOrigin } from '../request-origin.mjs';
-import { HttpError, MCP_INTERNAL_AUTH, fail } from '../auth.mjs';
+import { HttpError, fail } from '../auth.mjs';
 
 export const DIRECT_PASS_THROUGH = Symbol('gitpolar.directServicePassThrough');
 
@@ -280,6 +277,7 @@ function validatePathnameShape(pathname) {
     || pathname.includes('?')
     || pathname.includes('#')
     || /\/\/+/.test(pathname)
+    || /%2f|%5c|%00/i.test(pathname)
   ) {
     fail(403, '非法的内部 API 路径。');
   }
@@ -289,99 +287,17 @@ function validatePathnameShape(pathname) {
   } catch {
     fail(403, '非法的内部 API 路径编码。');
   }
-  if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0')) {
+  if (
+    decoded.includes('..')
+    || decoded.includes('\\')
+    || decoded.includes('\0')
+    || decoded.includes('?')
+    || decoded.includes('#')
+    || /\/\/+/.test(decoded)
+    || /%2f|%5c|%00/i.test(decoded)
+  ) {
     fail(403, '非法的内部 API 路径。');
   }
-}
-
-class MemoryApiResponse extends Writable {
-  constructor(maxBytes) {
-    super();
-    this.maxBytes = maxBytes;
-    this.statusCode = 200;
-    this.headers = new Map();
-    this.headersSent = false;
-    this.chunks = [];
-    this.totalBytes = 0;
-    this.writeError = null;
-    this.on('error', (err) => {
-      if (!this.writeError) this.writeError = err;
-    });
-  }
-
-  setHeader(name, value) {
-    this.headers.set(String(name).toLowerCase(), value);
-  }
-
-  getHeader(name) {
-    return this.headers.get(String(name).toLowerCase());
-  }
-
-  hasHeader(name) {
-    return this.headers.has(String(name).toLowerCase());
-  }
-
-  removeHeader(name) {
-    this.headers.delete(String(name).toLowerCase());
-  }
-
-  writeHead(statusCode, headers) {
-    this.statusCode = Number(statusCode) || 200;
-    if (headers && typeof headers === 'object') {
-      for (const [k, v] of Object.entries(headers)) {
-        this.setHeader(k, v);
-      }
-    }
-    this.headersSent = true;
-    return this;
-  }
-
-  _write(chunk, encoding, callback) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
-    this.totalBytes += buf.length;
-    if (this.totalBytes > this.maxBytes) {
-      const mib = Math.round((this.maxBytes / (1024 * 1024)) * 10) / 10;
-      const err = new HttpError(413, `目标资源体积超过 MCP 单次读取上限（${mib} MiB），请在网页端直接下载。`);
-      this.writeError = err;
-      callback(err);
-      return;
-    }
-    this.headersSent = true;
-    this.chunks.push(buf);
-    callback();
-  }
-
-  end(chunk, encoding, cb) {
-    if (typeof chunk === 'function') {
-      return super.end(chunk);
-    }
-    return super.end(chunk, encoding, cb);
-  }
-}
-
-function createLightweightInternalRequest({ method, url, headers, remoteAddress, user, bodyBuf }) {
-  return {
-    method,
-    url,
-    headers,
-    complete: true,
-    socket: {
-      remoteAddress: remoteAddress || '127.0.0.1',
-      setTimeout() {},
-    },
-    [MCP_INTERNAL_AUTH]: { user },
-    resume() { return this; },
-    destroy() { return this; },
-    on() { return this; },
-    once() { return this; },
-    off() { return this; },
-    removeListener() { return this; },
-    async *[Symbol.asyncIterator]() {
-      if (bodyBuf && bodyBuf.byteLength > 0) {
-        yield bodyBuf;
-      }
-    },
-  };
 }
 
 function buildSearchParams(query) {
@@ -393,6 +309,33 @@ function buildSearchParams(query) {
     }
   }
   return params;
+}
+
+function measureDirectResponseBytes(payload) {
+  if (payload === undefined) return 0;
+  if (Buffer.isBuffer(payload) || payload instanceof Uint8Array) {
+    return payload.byteLength;
+  }
+  if (typeof payload === 'string') {
+    return Buffer.byteLength(payload, 'utf8');
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(payload);
+  } catch {
+    fail(500, '内部能力返回结果无法序列化。');
+  }
+  return serialized === undefined ? 0 : Buffer.byteLength(serialized, 'utf8');
+}
+
+function assertDirectResponseWithinLimit(payload, maxResponseBytes) {
+  if (!Number.isFinite(maxResponseBytes) || maxResponseBytes <= 0) return;
+  const actualBytes = measureDirectResponseBytes(payload);
+  if (actualBytes > maxResponseBytes) {
+    const mib = Math.round((maxResponseBytes / (1024 * 1024)) * 10) / 10;
+    const limitText = mib > 0 ? `${mib} MiB` : `${maxResponseBytes} B`;
+    throw new HttpError(413, `目标资源体积超过 MCP 单次读取上限（${limitText}），请在网页端直接下载。`);
+  }
 }
 
 /**
@@ -494,94 +437,17 @@ export function createInternalApiCaller({
         body: jsonBody !== undefined ? jsonBody : rawBody,
         jsonBody,
         rawBody,
+        contentType,
         headers: extraHeaders || {},
         match: direct.execResult,
       });
       if (out !== DIRECT_PASS_THROUGH) {
+        assertDirectResponseWithinLimit(out, maxResponseBytes);
         return out;
       }
     }
 
-    if (typeof runtime?.api !== 'function') {
-      fail(500, '内部 API 分发器未就绪。');
-    }
-
-    let bodyBuf = null;
-    let finalContentType = contentType || '';
-    if (rawBody !== undefined && rawBody !== null) {
-      bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), 'utf8');
-      if (!finalContentType) finalContentType = 'application/octet-stream';
-    } else if (jsonBody !== undefined) {
-      bodyBuf = Buffer.from(JSON.stringify(jsonBody), 'utf8');
-      finalContentType = 'application/json; charset=utf-8';
-    }
-
-    const originObj = requestOrigin();
-    const search = params.toString();
-    const normalizedExtraHeaders = {};
-    if (extraHeaders && typeof extraHeaders === 'object') {
-      for (const [k, v] of Object.entries(extraHeaders)) {
-        if (v !== undefined && v !== null) {
-          normalizedExtraHeaders[String(k).toLowerCase()] = String(v);
-        }
-      }
-    }
-
-    const reqObj = createLightweightInternalRequest({
-      method: upperMethod,
-      url: pathname + (search ? `?${search}` : ''),
-      headers: {
-        host: originObj.host,
-        origin: originObj.origin,
-        'user-agent': 'GitpolarUserMCP/1.0',
-        ...(finalContentType ? { 'content-type': finalContentType } : {}),
-        ...(bodyBuf ? { 'content-length': String(bodyBuf.byteLength) } : {}),
-        ...normalizedExtraHeaders,
-      },
-      remoteAddress: ctx.ip || '127.0.0.1',
-      user: ctx.user,
-      bodyBuf,
-    });
-
-    const resCollector = new MemoryApiResponse(maxResponseBytes);
-    await runtime.api(reqObj, resCollector, pathname, params, runtime.changed, runtime.events);
-    if (!resCollector.writableEnded && !resCollector.destroyed && !resCollector.writeError) {
-      await Promise.race([
-        once(resCollector, 'finish'),
-        once(resCollector, 'close'),
-      ]);
-    }
-    if (resCollector.writeError) {
-      throw resCollector.writeError;
-    }
-
-    const outBuf = Buffer.concat(resCollector.chunks);
-    const respType = String(resCollector.getHeader('content-type') || '').toLowerCase();
-    if (resCollector.statusCode >= 400) {
-      let errMsg = `请求失败 (${resCollector.statusCode})`;
-      if (outBuf.length) {
-        try {
-          const parsed = JSON.parse(outBuf.toString('utf8'));
-          if (parsed?.error) errMsg = parsed.error;
-        } catch {
-          errMsg = outBuf.toString('utf8').slice(0, 300) || errMsg;
-        }
-      }
-      throw new HttpError(resCollector.statusCode, errMsg);
-    }
-
-    if (resCollector.statusCode === 204 || outBuf.length === 0) {
-      return { ok: true };
-    }
-    if (respType.includes('application/json')) {
-      return JSON.parse(outBuf.toString('utf8'));
-    }
-    const asUtf8 = outBuf.toString('utf8');
-    const isText = respType.startsWith('text/') || (!outBuf.includes(0) && Buffer.from(asUtf8, 'utf8').equals(outBuf));
-    if (isText) {
-      return { contentType: respType || 'text/plain', sizeBytes: outBuf.length, text: asUtf8 };
-    }
-    return { contentType: respType || 'application/octet-stream', sizeBytes: outBuf.length, base64: outBuf.toString('base64') };
+    fail(501, '目标内部能力未注册直调服务（假 HTTP 流兼容层已退役）。');
   }
 
   invokeInternalApi.invoke = invokeInternalApi;

@@ -1,11 +1,11 @@
 /**
  * @file       docs.mjs
- * @brief      个人工作区 MCP 领域工具 8：协作文档与结构化数据表（/collab-docs/）。
+ * @brief      个人工作区 MCP 领域工具 8：协作文档与结构化数据表（/collab-docs/）—— 零流直调 collabDocsService。
  */
 
 import { fail } from '../../auth.mjs';
+import { collabDocsService } from '../../collab-docs.mjs';
 import { assertMcpObjectArgs } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
 
 export const docTools = [
   {
@@ -27,25 +27,21 @@ export const docTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'list') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/collab-docs',
-          query: {
-            space: args.space || '',
-            category: args.category || '',
-            vehicleTag: args.vehicleTag || '',
-            docType: args.docType || '',
-            starred: args.starred ? '1' : '',
-            q: args.q || '',
-          },
+        return collabDocsService.list(ctx.user, {
+          space: args.space || '',
+          category: args.category || '',
+          vehicleTag: args.vehicleTag || '',
+          docType: args.docType || '',
+          starred: args.starred ? '1' : '',
+          q: args.q || '',
         });
       }
       const docId = Math.trunc(Number(args.docId));
       if (!Number.isSafeInteger(docId) || docId < 1) fail(400, '请提供有效的 docId。');
-      return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/collab-docs/${docId}` });
+      return collabDocsService.detail(ctx.user, docId);
     },
   },
   {
@@ -65,7 +61,7 @@ export const docTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (data.space !== undefined && data.spaceName === undefined) data.spaceName = data.space;
@@ -73,17 +69,17 @@ export const docTools = [
       if (data.sheetData !== undefined && data.tableData === undefined) data.tableData = data.sheetData;
       if (data.editPolicy !== undefined && data.editScope === undefined) data.editScope = data.editPolicy;
       if (args.action === 'create') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/collab-docs', jsonBody: data });
+        return collabDocsService.create(ctx.user, data);
       }
       const docId = Math.trunc(Number(args.docId));
       if (!Number.isSafeInteger(docId) || docId < 1) fail(400, '请提供有效的 docId。');
       if (args.action === 'update') {
-        return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `/api/collab-docs/${docId}`, jsonBody: data });
+        return collabDocsService.update(ctx.user, docId, data);
       }
       if (args.action === 'delete') {
-        return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `/api/collab-docs/${docId}` });
+        return collabDocsService.remove(ctx.user, docId);
       }
-      return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `/api/collab-docs/${docId}/actions`, jsonBody: data });
+      return collabDocsService.act(ctx.user, docId, data);
     },
   },
 ];

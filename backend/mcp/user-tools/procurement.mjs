@@ -6,7 +6,7 @@
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
 import { procurementService } from '../../procurement.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { warehouseService } from '../../warehouse.mjs';
 import { resolveTeamIdInput } from '../user-lookups.mjs';
 
 export const procurementTools = [
@@ -269,23 +269,18 @@ export const procurementTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'list') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/warehouse' });
+        return warehouseService.list(ctx.user);
       }
       if (!ctx.scopes.has('procurement:write')) {
         fail(403, '批量入库需要令牌授予 procurement:write 权限。');
       }
       if (!Array.isArray(args.itemIds) || !args.itemIds.length) fail(400, '请提供 itemIds 数组。');
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: '/api/warehouse/pending/batch-receive',
-        query: {
-          itemIds: args.itemIds.join(','),
-          location: args.location || '',
-        },
-        jsonBody: {},
+      return warehouseService.batchReceive(ctx.user, {
+        itemIds: args.itemIds,
+        location: args.location || '',
       });
     },
   },

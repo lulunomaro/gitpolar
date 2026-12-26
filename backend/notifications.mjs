@@ -1,6 +1,6 @@
 /**
  * @file       notifications.mjs
- * @brief      通知与消息中心模块门面：初始化表结构并原样转发全部 21 个公开导出。
+ * @brief      通知与消息中心模块门面：初始化表结构并原样转发全部公开导出与零流直调 notificationsService。
  */
 
 import {
@@ -39,4 +39,8 @@ export {
   recordRepoParticipant,
 } from './notifications/inbox.mjs';
 export { transferNotificationsOnClaim } from './notifications/chat.mjs';
-export { notificationsApi } from './notifications/routes.mjs';
+export {
+  assertNotifyActor,
+  notificationsApi,
+  notificationsService,
+} from './notifications/routes.mjs';

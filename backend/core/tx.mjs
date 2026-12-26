@@ -1,22 +1,15 @@
 /**
  * @file       tx.mjs
  * @brief      SQLite 同步事务统一引擎（BEGIN IMMEDIATE / DEFERRED / SAVEPOINT / afterCommit）。
- * @note       仅依赖 ../store.mjs；内部状态采用惰性初始化避免循环导入下的 TDZ 问题。
+ * @note       仅单向依赖 ./db.mjs（Layer 0 零环架构），并拦截 deferred 只读事务内误嵌套写事务锁升级。
  */
 
-import { db } from '../store.mjs';
+import { db } from './db.mjs';
 
-var txState;
-
-function getTxState() {
-  if (!txState) {
-    txState = {
-      frameStack: [],
-      spSeq: 0,
-    };
-  }
-  return txState;
-}
+const txState = {
+  frameStack: [],
+  spSeq: 0,
+};
 
 function isThenable(value) {
   return (
@@ -81,14 +74,30 @@ function runCommittedHooks(hooks) {
  * @param      work       同步事务逻辑回调（严禁返回 Promise/thenable）
  * @param      options    { mode: 'immediate'|'deferred'|'exclusive', savepoint: boolean }
  */
-export function runTx(work, { mode = 'immediate', savepoint = false } = {}) {
+export function runTx(work, options = {}) {
   if (typeof work !== 'function') {
     throw new TypeError('[tx] transaction callback must be a function');
   }
+  const opts = options ?? {};
+  const hasExplicitMode = opts.mode !== undefined;
+  const mode = opts.mode ?? 'immediate';
+  const savepoint = Boolean(opts.savepoint);
   const beginSql = resolveBeginSql(mode);
-  const state = getTxState();
+  const state = txState;
 
   if (db.isTransaction) {
+    const rootFrame = state.frameStack[0];
+    if (
+      rootFrame?.kind === 'root' &&
+      rootFrame.mode === 'deferred' &&
+      (!savepoint || hasExplicitMode) &&
+      (mode === 'immediate' || mode === 'exclusive')
+    ) {
+      throw new Error(
+        `[tx] cannot nest ${mode} write transaction inside an active deferred read transaction (runReadTx)`,
+      );
+    }
+
     if (!savepoint) {
       const result = work();
       if (isThenable(result)) {
@@ -148,6 +157,7 @@ export function runTx(work, { mode = 'immediate', savepoint = false } = {}) {
 
   const rootFrame = {
     kind: 'root',
+    mode,
     spName: null,
     hooks: [],
     hookKeys: new Set(),
@@ -186,6 +196,9 @@ export function runReadTx(work) {
 
 /**
  * @brief      在当前事务内开启嵌套 SAVEPOINT 局部可回滚子事务；若当前无事务则自动升级为根写事务。
+ * @note       若当前处于 runReadTx（BEGIN DEFERRED）只读事务内，withSavepoint 会继承只读保存点
+ *             （不触发锁升级）；而嵌套 runTx() 或显式指定 { mode: 'immediate'|'exclusive' }
+ *             会立即抛错以防止隐式锁升级误用。
  */
 export function withSavepoint(work) {
   return runTx(work, { savepoint: true });
@@ -198,8 +211,7 @@ export function afterCommit(fn) {
   if (typeof fn !== 'function') {
     throw new TypeError('[tx] afterCommit hook must be a function');
   }
-  const state = getTxState();
-  const current = state.frameStack[state.frameStack.length - 1];
+  const current = txState.frameStack[txState.frameStack.length - 1];
   if (!current) {
     try {
       fn();
@@ -221,8 +233,7 @@ export function afterCommitOnce(key, fn) {
   if (typeof fn !== 'function') {
     throw new TypeError('[tx] afterCommit hook must be a function');
   }
-  const state = getTxState();
-  const current = state.frameStack[state.frameStack.length - 1];
+  const current = txState.frameStack[txState.frameStack.length - 1];
   if (!current) {
     try {
       fn();

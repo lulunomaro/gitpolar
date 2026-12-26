@@ -2,6 +2,8 @@ import { readFile, readdir, lstat, realpath, stat, statfs } from 'node:fs/promis
 import { dirname, join, relative, sep } from 'node:path';
 import { db, getUser, listAccountAccess, hasSuperAdminPolicy } from './store.mjs';
 import { afterCommit, runReadTx, runTx } from './core/tx.mjs';
+import { isFullSiteAdmin } from './core/authz.mjs';
+import { createRouter } from './core/router.mjs';
 import { roleMemberList, setSuperAdmin, superAdminList } from './team-permissions.mjs';
 import { canAccessDutiesAdmin, getAdminDutiesPayload, mutateAdminDuties } from './org-duties.mjs';
 import { dataRoot, bulkRoot, repoRoot, lfsRoot, procurementRoot, albumPreviewRoot, officePreviewRoot, firmwareCacheRoot, avatarRoot, workspaceFilesRoot, dbPath, root, namespace, origin, githubConfigured, callbackUrl, maxLfsBytes, maxPreviewBytes, authProvider } from './config.mjs';
@@ -414,347 +416,453 @@ async function repositories(refresh) {
   return {repositories:result, scannedAt:snapshot.storage.scannedAt};
 }
 
-export async function adminApi(req,res,pathname,params,changed) {
-  if (pathname === '/api/admin/duties') {
-    const auth = authenticate(req);
-    if (!auth?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
-    if (auth.user.bitLearner) fail(403, '北理学习队员账号无权访问管理后台。');
-    if (!['GET','HEAD'].includes(req.method) && !auth.token) requireOrigin(req);
-    if (!canAccessDutiesAdmin(auth.user)) fail(403, '需要管理员或组长权限。');
-    if (req.method === 'GET') return json(res, getAdminDutiesPayload(auth.user));
-    if (req.method === 'POST') {
-      const payload = await body(req);
-      const fresh = authenticate(req);
-      if (!fresh?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
-      if (fresh.user.bitLearner) fail(403, '北理学习队员账号无权访问管理后台。');
-      if (!canAccessDutiesAdmin(fresh.user)) fail(403, '需要管理员或组长权限。');
-      mutateAdminDuties(fresh.user, payload);
-      return json(res, getAdminDutiesPayload(fresh.user));
-    }
+const ALL_HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+const POSITIVE_ID_PARAM = ':id([1-9][0-9]*)';
+const TOKEN_ID_PARAM = ':id([a-f0-9]{12,64})';
+const FEATURE_ID_PARAM = ':id([A-Za-z0-9][A-Za-z0-9._-]{1,79})';
+const LOCK_ID_PARAM = ':id([a-f0-9-]+)';
+
+function requireDutiesActor(req, checkOrigin = true) {
+  const auth = authenticate(req);
+  if (!auth?.user) fail(401, '请登录或使用 gitpolar 访问令牌。');
+  if (auth.user.bitLearner) fail(403, '北理学习队员账号无权访问管理后台。');
+  if (checkOrigin && !['GET', 'HEAD'].includes(req.method) && !auth.token) requireOrigin(req);
+  if (!canAccessDutiesAdmin(auth.user)) fail(403, '需要管理员或组长权限。');
+  return auth.user;
+}
+
+function requireSuperAdmin(actor, message) {
+  if (!actor?.superAdmin) fail(403, message);
+}
+
+function rejectOtherMethods(router, pattern, allowedMethods, onDisallowed) {
+  const allowed = new Set(allowedMethods.map(m => m.toUpperCase()));
+  const disallowed = ALL_HTTP_METHODS.filter(m => !allowed.has(m));
+  if (!disallowed.length) return;
+  router.on(disallowed, pattern, (_req, _res, routeParams, ctx) => {
+    if (onDisallowed) onDisallowed(routeParams, ctx);
     fail(405, '不支持此请求方法。');
+  });
+}
+
+function guardOtherMethodsBefore404(router, pattern, allowedMethods, guard) {
+  const allowed = new Set(allowedMethods.map(m => m.toUpperCase()));
+  const disallowed = ALL_HTTP_METHODS.filter(m => !allowed.has(m));
+  if (!disallowed.length) return;
+  router.on(disallowed, pattern, (_req, _res, routeParams, ctx) => {
+    guard(routeParams, ctx);
+    fail(404, '不支持此管理接口或请求方法。');
+  });
+}
+
+const adminRouter = createRouter({ prefix: '/api/admin' });
+
+// 1. 职务与组长管理（唯一允许组长级 canAccessDutiesAdmin 访问的管理路由）
+adminRouter.get('/duties', (_req, res, _rp, ctx) => json(res, getAdminDutiesPayload(ctx.actor)));
+adminRouter.post('/duties', async (req, res) => {
+  const payload = await body(req);
+  const fresh = requireDutiesActor(req, false);
+  mutateAdminDuties(fresh, payload);
+  return json(res, getAdminDutiesPayload(fresh));
+});
+rejectOtherMethods(adminRouter, '/duties', ['GET', 'POST']);
+
+// 2. 北理学习队员账号管理
+const assertBitLearnerSuperAdmin = (_rp, ctx) =>
+  requireSuperAdmin(ctx.actor, '只有完整超级管理员可以管理北理学习队员账号。');
+
+adminRouter.get('/bit-learners', (_req, res, _rp, ctx) => {
+  assertBitLearnerSuperAdmin(_rp, ctx);
+  return json(res, { accounts: listBitLearnerAccounts(), teams: listAssignableBitTeams() });
+});
+adminRouter.post('/bit-learners', async (req, res, _rp, ctx) => {
+  assertBitLearnerSuperAdmin(_rp, ctx);
+  const value = await values(req, ['username', 'name', 'studentNo', 'note', 'teamIds', 'password']);
+  return json(res, { account: await createBitLearnerAccount({ ...value, createdBy: ctx.actor.id }) }, 201);
+});
+rejectOtherMethods(adminRouter, '/bit-learners', ['GET', 'POST'], assertBitLearnerSuperAdmin);
+
+adminRouter.post('/bit-learners/batch', async (req, res, _rp, ctx) => {
+  assertBitLearnerSuperAdmin(_rp, ctx);
+  const value = await values(req, ['entries']);
+  return json(res, await createBitLearnerAccountsBatch(value.entries, { createdBy: ctx.actor.id }), 201);
+});
+rejectOtherMethods(adminRouter, '/bit-learners/batch', ['POST'], assertBitLearnerSuperAdmin);
+
+adminRouter.patch(`/bit-learners/${POSITIVE_ID_PARAM}`, async (req, res, rp, ctx) => {
+  assertBitLearnerSuperAdmin(rp, ctx);
+  const value = await values(req, ['name', 'studentNo', 'note', 'teamIds', 'enabled']);
+  return json(res, { account: await updateBitLearnerAccount(Number(rp.id), value) });
+});
+rejectOtherMethods(adminRouter, `/bit-learners/${POSITIVE_ID_PARAM}`, ['PATCH'], assertBitLearnerSuperAdmin);
+
+adminRouter.post(`/bit-learners/${POSITIVE_ID_PARAM}/password`, async (req, res, rp, ctx) => {
+  assertBitLearnerSuperAdmin(rp, ctx);
+  const value = await values(req, ['password']);
+  return json(res, await resetBitLearnerPassword(Number(rp.id), value.password));
+});
+rejectOtherMethods(adminRouter, `/bit-learners/${POSITIVE_ID_PARAM}/password`, ['POST'], assertBitLearnerSuperAdmin);
+
+// 3. 公司代理账号管理
+const assertAgencySuperAdmin = (_rp, ctx) =>
+  requireSuperAdmin(ctx.actor, '只有完整超级管理员可以管理公司代理账号。');
+
+adminRouter.get('/agency-accounts', (_req, res, _rp, ctx) => {
+  assertAgencySuperAdmin(_rp, ctx);
+  return json(res, { accounts: listAgencyAccounts() });
+});
+adminRouter.post('/agency-accounts', async (req, res, _rp, ctx) => {
+  assertAgencySuperAdmin(_rp, ctx);
+  const value = await values(req, ['username', 'name', 'company', 'password']);
+  return json(res, { account: await createAgencyAccount({ ...value, createdBy: ctx.actor.id }) }, 201);
+});
+guardOtherMethodsBefore404(adminRouter, '/agency-accounts', ['GET', 'POST'], assertAgencySuperAdmin);
+
+adminRouter.patch(`/agency-accounts/${POSITIVE_ID_PARAM}`, async (req, res, rp, ctx) => {
+  assertAgencySuperAdmin(rp, ctx);
+  const value = await values(req, ['name', 'company', 'enabled']);
+  return json(res, { account: await updateAgencyAccount(Number(rp.id), value) });
+});
+guardOtherMethodsBefore404(adminRouter, `/agency-accounts/${POSITIVE_ID_PARAM}`, ['PATCH'], assertAgencySuperAdmin);
+
+adminRouter.post(`/agency-accounts/${POSITIVE_ID_PARAM}/password`, async (req, res, rp, ctx) => {
+  assertAgencySuperAdmin(rp, ctx);
+  const value = await values(req, ['password']);
+  return json(res, await resetAgencyPassword(Number(rp.id), value.password));
+});
+guardOtherMethodsBefore404(adminRouter, `/agency-accounts/${POSITIVE_ID_PARAM}/password`, ['POST'], assertAgencySuperAdmin);
+
+// 4. 全站 / 个人 / 采购 MCP 令牌管理
+adminRouter.get('/mcp-tokens', (_req, res, _rp, ctx) => {
+  requireSuperAdmin(ctx.actor, '只有完整超级管理员可以管理全站 MCP 令牌。');
+  const baseOrigin = requestOrigin();
+  return json(res, {
+    workspaceMcp: {
+      endpointPath: USER_MCP_ENDPOINT_PATH,
+      endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, baseOrigin).href,
+      scopes: USER_MCP_SCOPES,
+      users: listEligibleUserMcpAccountsAdmin(),
+      tokens: listAllUserMcpTokensAdmin(),
+      recentAudit: listAllUserMcpAuditAdmin(50),
+    },
+    procurementMcp: {
+      endpointPath: MCP_ENDPOINT_PATH,
+      endpointUrl: new URL(MCP_ENDPOINT_PATH, baseOrigin).href,
+      scopes: MCP_SCOPES,
+      teams: procurementService.teams(),
+      users: listEligibleMcpUsers(),
+      tokens: listProcurementMcpTokens(),
+      recentAudit: listProcurementMcpAudit(30),
+    },
+  });
+});
+
+const assertUserMcpSuperAdmin = (_rp, ctx) =>
+  requireSuperAdmin(ctx.actor, '只有完整超级管理员可以管理全站全功能 MCP 令牌。');
+
+adminRouter.get('/user-mcp-tokens', (_req, res, _rp, ctx) => {
+  assertUserMcpSuperAdmin(_rp, ctx);
+  return json(res, {
+    endpointPath: USER_MCP_ENDPOINT_PATH,
+    endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href,
+    scopes: USER_MCP_SCOPES,
+    users: listEligibleUserMcpAccountsAdmin(),
+    tokens: listAllUserMcpTokensAdmin(),
+    recentAudit: listAllUserMcpAuditAdmin(50),
+  });
+});
+adminRouter.post('/user-mcp-tokens', async (req, res, _rp, ctx) => {
+  assertUserMcpSuperAdmin(_rp, ctx);
+  const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
+  const created = adminCreateUserMcpToken(value);
+  const mcpUrl = new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href;
+  return json(res, { ...created, mcpUrl }, 201);
+});
+rejectOtherMethods(adminRouter, '/user-mcp-tokens', ['GET', 'POST'], assertUserMcpSuperAdmin);
+
+adminRouter.patch(`/user-mcp-tokens/${TOKEN_ID_PARAM}`, async (req, res, rp, ctx) => {
+  assertUserMcpSuperAdmin(rp, ctx);
+  const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
+  return json(res, { tokenRecord: adminUpdateUserMcpToken(rp.id, value) });
+});
+adminRouter.delete(`/user-mcp-tokens/${TOKEN_ID_PARAM}`, (_req, res, rp, ctx) => {
+  assertUserMcpSuperAdmin(rp, ctx);
+  return json(res, adminDeleteUserMcpToken(rp.id));
+});
+rejectOtherMethods(adminRouter, `/user-mcp-tokens/${TOKEN_ID_PARAM}`, ['PATCH', 'DELETE'], assertUserMcpSuperAdmin);
+
+const assertProcurementMcpSuperAdmin = (_rp, ctx) =>
+  requireSuperAdmin(ctx.actor, '只有完整超级管理员可以管理采购 MCP 令牌。');
+
+adminRouter.get('/procurement-mcp-tokens', (_req, res, _rp, ctx) => {
+  assertProcurementMcpSuperAdmin(_rp, ctx);
+  return json(res, {
+    endpointPath: MCP_ENDPOINT_PATH,
+    endpointUrl: new URL(MCP_ENDPOINT_PATH, requestOrigin()).href,
+    scopes: MCP_SCOPES,
+    teams: procurementService.teams(),
+    users: listEligibleMcpUsers(),
+    tokens: listProcurementMcpTokens(),
+    recentAudit: listProcurementMcpAudit(50),
+  });
+});
+adminRouter.post('/procurement-mcp-tokens', async (req, res, _rp, ctx) => {
+  assertProcurementMcpSuperAdmin(_rp, ctx);
+  const value = await values(req, ['userId', 'name', 'scopes', 'teamIds', 'expiresAt', 'expiresInDays']);
+  const created = createProcurementMcpToken({ ...value, createdBy: ctx.actor.id });
+  const mcpUrl = new URL(MCP_ENDPOINT_PATH, requestOrigin()).href;
+  return json(res, { ...created, mcpUrl }, 201);
+});
+rejectOtherMethods(adminRouter, '/procurement-mcp-tokens', ['GET', 'POST'], assertProcurementMcpSuperAdmin);
+
+adminRouter.patch(`/procurement-mcp-tokens/${TOKEN_ID_PARAM}`, async (req, res, rp, ctx) => {
+  assertProcurementMcpSuperAdmin(rp, ctx);
+  const value = await values(req, ['name', 'scopes', 'teamIds', 'enabled', 'expiresAt', 'expiresInDays']);
+  return json(res, { tokenRecord: updateProcurementMcpToken(rp.id, value) });
+});
+adminRouter.delete(`/procurement-mcp-tokens/${TOKEN_ID_PARAM}`, (_req, res, rp, ctx) => {
+  assertProcurementMcpSuperAdmin(rp, ctx);
+  return json(res, deleteProcurementMcpToken(rp.id));
+});
+rejectOtherMethods(adminRouter, `/procurement-mcp-tokens/${TOKEN_ID_PARAM}`, ['PATCH', 'DELETE'], assertProcurementMcpSuperAdmin);
+
+// 5. App 同步清单与令牌管理
+adminRouter.get('/app-sync', (_req, res, _rp, ctx) => {
+  if (ctx.refresh) ensureRepoAppSyncLoaded(true);
+  return json(res, {
+    summary: getAppSyncOverviewCounts(),
+    features: listAppSyncFeatures({ includeSynced: true }),
+    mcp: {
+      endpointPath: APP_SYNC_MCP_ENDPOINT_PATH,
+      endpointUrl: new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href,
+      scopes: APP_SYNC_MCP_SCOPES,
+      users: listEligibleAppSyncMcpUsers(),
+      tokens: listAppSyncMcpTokens(),
+      recentAudit: listAppSyncMcpAudit(40),
+    },
+  });
+});
+rejectOtherMethods(adminRouter, '/app-sync', ['GET']);
+
+adminRouter.post('/app-sync/features', async (req, res, _rp, ctx) => {
+  const value = await values(req, [
+    'id', 'module', 'moduleLabel', 'title', 'status', 'priority',
+    'summary', 'webVersionNote', 'targetAppVersion', 'apiContract',
+    'webFiles', 'appSyncChecklist', 'upsert',
+  ]);
+  return json(res, {
+    feature: registerAppSyncFeature(value, { actorName: getUserDisplayName(ctx.actor), source: 'admin' }),
+  }, 201);
+});
+rejectOtherMethods(adminRouter, '/app-sync/features', ['POST']);
+
+adminRouter.patch(`/app-sync/features/${FEATURE_ID_PARAM}`, async (req, res, rp, ctx) => {
+  const value = await values(req, [
+    'module', 'moduleLabel', 'title', 'status', 'priority',
+    'summary', 'webVersionNote', 'targetAppVersion', 'syncedAppVersion',
+    'apiContract', 'webFiles', 'appSyncChecklist',
+    'claimedBy', 'syncedBy', 'syncNote',
+  ]);
+  return json(res, {
+    feature: updateAppSyncFeature(rp.id, value, { actorName: getUserDisplayName(ctx.actor) }),
+  });
+});
+adminRouter.delete(`/app-sync/features/${FEATURE_ID_PARAM}`, (_req, res, rp) =>
+  json(res, deleteAppSyncFeature(rp.id)),
+);
+rejectOtherMethods(adminRouter, `/app-sync/features/${FEATURE_ID_PARAM}`, ['PATCH', 'DELETE']);
+
+adminRouter.post('/app-sync/tokens', async (req, res, _rp, ctx) => {
+  const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
+  const created = createAppSyncMcpToken({ ...value, createdBy: ctx.actor.id });
+  const mcpUrl = new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href;
+  return json(res, { ...created, mcpUrl }, 201);
+});
+rejectOtherMethods(adminRouter, '/app-sync/tokens', ['POST']);
+
+adminRouter.patch(`/app-sync/tokens/${TOKEN_ID_PARAM}`, async (req, res, rp) => {
+  const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
+  return json(res, { tokenRecord: updateAppSyncMcpToken(rp.id, value) });
+});
+adminRouter.delete(`/app-sync/tokens/${TOKEN_ID_PARAM}`, (_req, res, rp) =>
+  json(res, deleteAppSyncMcpToken(rp.id)),
+);
+rejectOtherMethods(adminRouter, `/app-sync/tokens/${TOKEN_ID_PARAM}`, ['PATCH', 'DELETE']);
+
+// 6. 站点概览、仓库、超级管理员、用户与文件锁管理
+adminRouter.get('/overview', async (_req, res, _rp, ctx) => json(res, await overview(ctx.refresh)));
+adminRouter.get('/repositories', async (_req, res, _rp, ctx) => json(res, await repositories(ctx.refresh)));
+
+const assertSuperAdminRoster = (_rp, ctx) =>
+  requireSuperAdmin(ctx.actor, '只有超级管理员可以维护此名单。');
+
+adminRouter.get('/super-admins', (_req, res, _rp, ctx) => {
+  assertSuperAdminRoster(_rp, ctx);
+  return json(res, { superAdmins: superAdminList(), members: roleMemberList() });
+});
+adminRouter.on(['PUT', 'DELETE'], '/super-admins', async (req, res, _rp, ctx) => {
+  assertSuperAdminRoster(_rp, ctx);
+  const { userId } = await values(req, ['userId']);
+  runTx(() => {
+    setSuperAdmin(requireAuth(req, res, true, true), userId, req.method === 'PUT');
+  });
+  return json(res, { ok: true });
+});
+guardOtherMethodsBefore404(adminRouter, '/super-admins', ['GET', 'PUT', 'DELETE'], assertSuperAdminRoster);
+
+adminRouter.get('/users', (_req, res) =>
+  json(res, { users: userList(), manualSuperAdmins: hasSuperAdminPolicy() }),
+);
+adminRouter.post('/users', async (req, res) => {
+  if (authProvider === 'feishu') fail(403, '成员通过飞书登录加入工作区。');
+  const value = await values(req, ['username', 'password', 'name', 'role']);
+  if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 100)) {
+    fail(400, '显示名称最多可包含 100 个字符。');
   }
-  if (
-    pathname === '/api/admin/bit-learners' ||
-    pathname === '/api/admin/bit-learners/batch' ||
-    /^\/api\/admin\/bit-learners\/[1-9][0-9]*(?:\/password)?$/.test(pathname)
-  ) {
-    const learnerActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
-    if (!learnerActor.superAdmin) fail(403, '只有完整超级管理员可以管理北理学习队员账号。');
-    if (pathname === '/api/admin/bit-learners' && req.method === 'GET') {
-      return json(res, { accounts: listBitLearnerAccounts(), teams: listAssignableBitTeams() });
-    }
-    if (pathname === '/api/admin/bit-learners' && req.method === 'POST') {
-      const value = await values(req, ['username', 'name', 'studentNo', 'note', 'teamIds', 'password']);
-      return json(res, { account: await createBitLearnerAccount({ ...value, createdBy: learnerActor.id }) }, 201);
-    }
-    if (pathname === '/api/admin/bit-learners/batch' && req.method === 'POST') {
-      const value = await values(req, ['entries']);
-      return json(res, await createBitLearnerAccountsBatch(value.entries, { createdBy: learnerActor.id }), 201);
-    }
-    const match = pathname.match(/^\/api\/admin\/bit-learners\/([1-9][0-9]*)(?:\/(password))?$/);
-    const id = Number(match[1]);
-    if (match[2] === 'password' && req.method === 'POST') {
-      const value = await values(req, ['password']);
-      return json(res, await resetBitLearnerPassword(id, value.password));
-    }
-    if (!match[2] && req.method === 'PATCH') {
-      const value = await values(req, ['name', 'studentNo', 'note', 'teamIds', 'enabled']);
-      return json(res, { account: await updateBitLearnerAccount(id, value) });
-    }
-    fail(405, '不支持此请求方法。');
+  return json(res, { user: await createUser(value) }, 201);
+});
+
+function assertManageableSiteUser(id, allowBitLearnerCredentials = false) {
+  userRecord(id);
+  if (!allowBitLearnerCredentials && getBitLearnerAccount(id)) {
+    fail(403, '请在「北理学习队员」页面管理该账号的角色、分组与密码。');
   }
-  if (pathname === '/api/admin/agency-accounts' || /^\/api\/admin\/agency-accounts\/[1-9][0-9]*(?:\/password)?$/.test(pathname)) {
-    const agencyActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
-    if (!agencyActor.superAdmin) fail(403, '只有完整超级管理员可以管理公司代理账号。');
-    if (pathname === '/api/admin/agency-accounts' && req.method === 'GET') {
-      return json(res, {accounts:listAgencyAccounts()});
-    }
-    if (pathname === '/api/admin/agency-accounts' && req.method === 'POST') {
-      const value = await values(req, ['username','name','company','password']);
-      return json(res, {account:await createAgencyAccount({...value, createdBy:agencyActor.id})}, 201);
-    }
-    const match = pathname.match(/^\/api\/admin\/agency-accounts\/([1-9][0-9]*)(?:\/(password))?$/);
-    const id = Number(match[1]);
-    if (match[2] === 'password' && req.method === 'POST') {
-      const value = await values(req, ['password']);
-      return json(res, await resetAgencyPassword(id, value.password));
-    }
-    if (!match[2] && req.method === 'PATCH') {
-      const value = await values(req, ['name','company','enabled']);
-      return json(res, {account:await updateAgencyAccount(id, value)});
-    }
+}
+
+adminRouter.patch(`/users/${POSITIVE_ID_PARAM}`, async (req, res, rp, ctx) => {
+  const id = Number(rp.id);
+  assertManageableSiteUser(id, false);
+  const value = await values(req, ['name', 'role', 'clubOffice', 'directoryContribution']);
+  if (!Object.keys(value).length) fail(400, '请填写显示名称或选择角色。');
+  if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 100)) {
+    fail(400, '显示名称最多可包含 100 个字符。');
   }
-  if (pathname === '/api/admin/mcp-tokens' && req.method === 'GET') {
-    const mcpActor = requireAuth(req, res, false, true);
-    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理全站 MCP 令牌。');
-    const baseOrigin = requestOrigin();
-    return json(res, {
-      workspaceMcp: {
-        endpointPath: USER_MCP_ENDPOINT_PATH,
-        endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, baseOrigin).href,
-        scopes: USER_MCP_SCOPES,
-        users: listEligibleUserMcpAccountsAdmin(),
-        tokens: listAllUserMcpTokensAdmin(),
-        recentAudit: listAllUserMcpAuditAdmin(50),
-      },
-      procurementMcp: {
-        endpointPath: MCP_ENDPOINT_PATH,
-        endpointUrl: new URL(MCP_ENDPOINT_PATH, baseOrigin).href,
-        scopes: MCP_SCOPES,
-        teams: procurementService.teams(),
-        users: listEligibleMcpUsers(),
-        tokens: listProcurementMcpTokens(),
-        recentAudit: listProcurementMcpAudit(30),
-      },
-    });
+  if (value.role !== undefined && !['admin', 'writer', 'reader'].includes(value.role)) {
+    fail(400, '无效的角色。');
   }
-  if (pathname === '/api/admin/user-mcp-tokens' || /^\/api\/admin\/user-mcp-tokens\/[a-f0-9]{12,64}$/.test(pathname)) {
-    const mcpActor = requireAuth(req, res, !['GET', 'HEAD'].includes(req.method), true);
-    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理全站全功能 MCP 令牌。');
-    if (pathname === '/api/admin/user-mcp-tokens' && req.method === 'GET') {
-      return json(res, {
-        endpointPath: USER_MCP_ENDPOINT_PATH,
-        endpointUrl: new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href,
-        scopes: USER_MCP_SCOPES,
-        users: listEligibleUserMcpAccountsAdmin(),
-        tokens: listAllUserMcpTokensAdmin(),
-        recentAudit: listAllUserMcpAuditAdmin(50),
+  if (value.directoryContribution !== undefined && (value.role !== 'reader' || typeof value.directoryContribution !== 'boolean')) {
+    fail(400, '通讯录贡献设置仅适用于 reader 基础角色。');
+  }
+  if (value.clubOffice !== undefined && !['', '项管', '社长', '副社长'].includes(value.clubOffice)) {
+    fail(400, '无效的社团职务。');
+  }
+  runTx(() => {
+    requireAuth(req, res, true, true);
+    const current = userRecord(id);
+    if (hasSuperAdminPolicy() && value.role && value.role !== current.role && [current.role, value.role].includes('admin')) {
+      fail(403, '请在管理后台的「超级管理员」页面管理此权限。');
+    }
+    if (current.role === 'admin' && value.role && value.role !== 'admin') {
+      const admins = listAccountAccess().filter(a => a.user.role === 'admin' && (authProvider !== 'feishu' || a.feishuTeam));
+      if (admins.length === 1 && admins[0].user.id === id) fail(409, '必须至少保留一名管理员。');
+    }
+    const readOnly = value.role === undefined ? null : Number(value.role === 'reader' && !value.directoryContribution);
+    const beforeClubOffice = db.prepare('SELECT club_office FROM users WHERE id=?').get(id)?.club_office || '';
+    db.prepare(`UPDATE users SET display_name=COALESCE(?,display_name),role=COALESCE(?,role),
+      feishu_read_only=COALESCE(?,feishu_read_only),club_office=COALESCE(?,club_office) WHERE id=?`)
+      .run(value.name ?? null, value.role ?? null, readOnly, value.clubOffice ?? null, id);
+    const dutyParts = [];
+    const roleLabels = { admin: '管理员', writer: '读写成员', reader: '只读成员' };
+    if (value.role !== undefined && value.role !== current.role) {
+      dutyParts.push(`站点角色调整为「${roleLabels[value.role] || value.role}」`);
+    }
+    if (value.clubOffice !== undefined && value.clubOffice !== beforeClubOffice) {
+      dutyParts.push(value.clubOffice ? `社团职务指派为「${value.clubOffice}」` : `社团职务「${beforeClubOffice}」已解除`);
+    }
+    if (dutyParts.length) {
+      createNotification({
+        recipients: [id],
+        category: 'duty',
+        eventType: 'duty_account_updated',
+        title: '你的职务或账号权限已更新',
+        body: `${getUserDisplayName(ctx.actor)} 将你的${dutyParts.join('，')}`,
+        linkUrl: '/#/profile',
+        actor: ctx.actor,
       });
     }
-    if (pathname === '/api/admin/user-mcp-tokens' && req.method === 'POST') {
-      const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
-      const created = adminCreateUserMcpToken(value);
-      const mcpUrl = new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href;
-      return json(res, { ...created, mcpUrl }, 201);
-    }
-    const id = pathname.slice('/api/admin/user-mcp-tokens/'.length);
-    if (req.method === 'PATCH') {
-      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
-      return json(res, { tokenRecord: adminUpdateUserMcpToken(id, value) });
-    }
-    if (req.method === 'DELETE') {
-      return json(res, adminDeleteUserMcpToken(id));
-    }
-    fail(405, '不支持此请求方法。');
-  }
-  if (pathname === '/api/admin/procurement-mcp-tokens' || /^\/api\/admin\/procurement-mcp-tokens\/[a-f0-9]{12,64}$/.test(pathname)) {
-    const mcpActor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
-    if (!mcpActor.superAdmin) fail(403, '只有完整超级管理员可以管理采购 MCP 令牌。');
-    if (pathname === '/api/admin/procurement-mcp-tokens' && req.method === 'GET') {
-      return json(res, {
-        endpointPath: MCP_ENDPOINT_PATH,
-        endpointUrl: new URL(MCP_ENDPOINT_PATH, requestOrigin()).href,
-        scopes: MCP_SCOPES,
-        teams: procurementService.teams(),
-        users: listEligibleMcpUsers(),
-        tokens: listProcurementMcpTokens(),
-        recentAudit: listProcurementMcpAudit(50),
-      });
-    }
-    if (pathname === '/api/admin/procurement-mcp-tokens' && req.method === 'POST') {
-      const value = await values(req, ['userId','name','scopes','teamIds','expiresAt','expiresInDays']);
-      const created = createProcurementMcpToken({...value, createdBy: mcpActor.id});
-      const mcpUrl = new URL(MCP_ENDPOINT_PATH, requestOrigin()).href;
-      return json(res, {...created, mcpUrl}, 201);
-    }
-    const id = pathname.slice('/api/admin/procurement-mcp-tokens/'.length);
-    if (req.method === 'PATCH') {
-      const value = await values(req, ['name','scopes','teamIds','enabled','expiresAt','expiresInDays']);
-      return json(res, {tokenRecord: updateProcurementMcpToken(id, value)});
-    }
-    if (req.method === 'DELETE') {
-      return json(res, deleteProcurementMcpToken(id));
-    }
-    fail(405, '不支持此请求方法。');
-  }
-  const actor = requireAuth(req,res,!['GET','HEAD'].includes(req.method),true);
-  const refresh = params.get('refresh') === '1';
-  if (
-    pathname === '/api/admin/app-sync'
-    || pathname === '/api/admin/app-sync/features'
-    || /^\/api\/admin\/app-sync\/features\/[a-z0-9][a-z0-9._-]{1,79}$/i.test(pathname)
-    || pathname === '/api/admin/app-sync/tokens'
-    || /^\/api\/admin\/app-sync\/tokens\/[a-f0-9]{12,64}$/.test(pathname)
-  ) {
-    if (pathname === '/api/admin/app-sync' && req.method === 'GET') {
-      if (refresh) ensureRepoAppSyncLoaded(true);
-      return json(res, {
-        summary: getAppSyncOverviewCounts(),
-        features: listAppSyncFeatures({ includeSynced: true }),
-        mcp: {
-          endpointPath: APP_SYNC_MCP_ENDPOINT_PATH,
-          endpointUrl: new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href,
-          scopes: APP_SYNC_MCP_SCOPES,
-          users: listEligibleAppSyncMcpUsers(),
-          tokens: listAppSyncMcpTokens(),
-          recentAudit: listAppSyncMcpAudit(40),
-        },
-      });
-    }
-    if (pathname === '/api/admin/app-sync/features' && req.method === 'POST') {
-      const value = await values(req, [
-        'id', 'module', 'moduleLabel', 'title', 'status', 'priority',
-        'summary', 'webVersionNote', 'targetAppVersion', 'apiContract',
-        'webFiles', 'appSyncChecklist', 'upsert',
-      ]);
-      return json(res, {
-        feature: registerAppSyncFeature(value, { actorName: getUserDisplayName(actor), source: 'admin' }),
-      }, 201);
-    }
-    const featureMatch = pathname.match(/^\/api\/admin\/app-sync\/features\/([a-z0-9][a-z0-9._-]{1,79})$/i);
-    if (featureMatch) {
-      if (req.method === 'PATCH') {
-        const value = await values(req, [
-          'module', 'moduleLabel', 'title', 'status', 'priority',
-          'summary', 'webVersionNote', 'targetAppVersion', 'syncedAppVersion',
-          'apiContract', 'webFiles', 'appSyncChecklist',
-          'claimedBy', 'syncedBy', 'syncNote',
-        ]);
-        return json(res, {
-          feature: updateAppSyncFeature(featureMatch[1], value, { actorName: getUserDisplayName(actor) }),
-        });
-      }
-      if (req.method === 'DELETE') {
-        return json(res, deleteAppSyncFeature(featureMatch[1]));
-      }
-      fail(405, '不支持此请求方法。');
-    }
-    if (pathname === '/api/admin/app-sync/tokens' && req.method === 'POST') {
-      const value = await values(req, ['userId', 'name', 'scopes', 'expiresAt', 'expiresInDays']);
-      const created = createAppSyncMcpToken({ ...value, createdBy: actor.id });
-      const mcpUrl = new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href;
-      return json(res, { ...created, mcpUrl }, 201);
-    }
-    const tokenMatch = pathname.match(/^\/api\/admin\/app-sync\/tokens\/([a-f0-9]{12,64})$/);
-    if (tokenMatch) {
-      if (req.method === 'PATCH') {
-        const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
-        return json(res, { tokenRecord: updateAppSyncMcpToken(tokenMatch[1], value) });
-      }
-      if (req.method === 'DELETE') {
-        return json(res, deleteAppSyncMcpToken(tokenMatch[1]));
-      }
-      fail(405, '不支持此请求方法。');
-    }
-    fail(405, '不支持此请求方法。');
-  }
-  if (pathname === '/api/admin/overview' && req.method === 'GET') return json(res, await overview(refresh));
-  if (pathname === '/api/admin/repositories' && req.method === 'GET') return json(res, await repositories(refresh));
-  if (pathname === '/api/admin/super-admins') {
-    if (!actor.superAdmin) fail(403,'只有超级管理员可以维护此名单。');
-    if (req.method === 'GET') return json(res,{superAdmins:superAdminList(),members:roleMemberList()});
-    if (['PUT','DELETE'].includes(req.method)) {
-      const {userId} = await values(req,['userId']);
-      runTx(() => {
-        setSuperAdmin(requireAuth(req,res,true,true),userId,req.method === 'PUT');
-      });
-      return json(res,{ok:true});
-    }
-  }
-  if (pathname === '/api/admin/users') {
-    if (req.method === 'GET') return json(res,{users:userList(),manualSuperAdmins:hasSuperAdminPolicy()});
-    if (req.method === 'POST') {
-      if(authProvider === 'feishu') fail(403, '成员通过飞书登录加入工作区。');
-      const value = await values(req, ['username','password','name','role']);
-      if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 100)) fail(400, '显示名称最多可包含 100 个字符。');
-      return json(res,{user:await createUser(value)},201);
-    }
-  }
-  const userMatch = pathname.match(/^\/api\/admin\/users\/([1-9][0-9]*)(?:\/(password|credentials))?$/);
-  if (userMatch) {
-    const id = Number(userMatch[1]);
-    userRecord(id);
-    if (getBitLearnerAccount(id) && userMatch[2] !== 'credentials') {
-      fail(403, '请在「北理学习队员」页面管理该账号的角色、分组与密码。');
-    }
-    if (!userMatch[2] && req.method === 'PATCH') {
-      const value = await values(req,['name','role','clubOffice','directoryContribution']);
-      if (!Object.keys(value).length) fail(400, '请填写显示名称或选择角色。');
-      if (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 100)) fail(400, '显示名称最多可包含 100 个字符。');
-      if (value.role !== undefined && !['admin','writer','reader'].includes(value.role)) fail(400, '无效的角色。');
-      if (value.directoryContribution !== undefined && (value.role !== 'reader' || typeof value.directoryContribution !== 'boolean')) fail(400,'通讯录贡献设置仅适用于 reader 基础角色。');
-      if (value.clubOffice !== undefined && !['','项管','社长','副社长'].includes(value.clubOffice)) fail(400,'无效的社团职务。');
-      runTx(() => {
-        requireAuth(req,res,true,true);
-        const current = userRecord(id);
-        if (hasSuperAdminPolicy() && value.role && value.role !== current.role && [current.role,value.role].includes('admin'))
-          fail(403,'请在管理后台的「超级管理员」页面管理此权限。');
-        if (current.role === 'admin' && value.role && value.role !== 'admin') {
-          const admins = listAccountAccess().filter(a => a.user.role === 'admin' && (authProvider !== 'feishu' || a.feishuTeam));
-          if (admins.length === 1 && admins[0].user.id === id) fail(409, '必须至少保留一名管理员。');
-        }
-        const readOnly = value.role === undefined ? null : Number(value.role === 'reader' && !value.directoryContribution);
-        const beforeClubOffice = db.prepare('SELECT club_office FROM users WHERE id=?').get(id)?.club_office || '';
-        db.prepare(`UPDATE users SET display_name=COALESCE(?,display_name),role=COALESCE(?,role),
-          feishu_read_only=COALESCE(?,feishu_read_only),club_office=COALESCE(?,club_office) WHERE id=?`)
-          .run(value.name ?? null,value.role ?? null,readOnly,value.clubOffice ?? null,id);
-        const dutyParts = [];
-        const roleLabels = { admin: '管理员', writer: '读写成员', reader: '只读成员' };
-        if (value.role !== undefined && value.role !== current.role) {
-          dutyParts.push(`站点角色调整为「${roleLabels[value.role] || value.role}」`);
-        }
-        if (value.clubOffice !== undefined && value.clubOffice !== beforeClubOffice) {
-          dutyParts.push(value.clubOffice ? `社团职务指派为「${value.clubOffice}」` : `社团职务「${beforeClubOffice}」已解除`);
-        }
-        if (dutyParts.length) {
-          createNotification({
-            recipients: [id],
-            category: 'duty',
-            eventType: 'duty_account_updated',
-            title: '你的职务或账号权限已更新',
-            body: `${getUserDisplayName(actor)} 将你的${dutyParts.join('，')}`,
-            linkUrl: '/#/profile',
-            actor,
-          });
-        }
-      });
-      return json(res,{user:getUser(id)});
-    }
-    if (userMatch[2] === 'password' && req.method === 'POST') {
-      if(authProvider === 'feishu') fail(403, '密码登录已关闭，请通过飞书身份管理该账号。');
-      const value = await values(req,['password']);
-      const encoded = await passwordHash(value.password);
-      // The authorizing account may have changed while scrypt was running.
-      requireAuth(req,res,true,true);
-      runTx(() => {
-        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(encoded,id);
-        db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-        db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
-        db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
-        afterCommit(() => disconnectUserNotificationStreams(id));
-      });
-      return json(res,{ok:true,credentialsRevoked:true});
-    }
-    if (userMatch[2] === 'credentials' && req.method === 'DELETE') {
-      revokeCredentials(id);
-      return json(res,{ok:true});
-    }
-  }
-  if (pathname === '/api/admin/locks' && req.method === 'GET') {
-    return json(res,{locks:db.prepare(`SELECT l.id,l.repo_id AS repositoryId,r.name AS repositoryName,l.path,
+  });
+  return json(res, { user: getUser(id) });
+});
+guardOtherMethodsBefore404(adminRouter, `/users/${POSITIVE_ID_PARAM}`, ['PATCH'], (rp) =>
+  assertManageableSiteUser(Number(rp.id), false),
+);
+
+adminRouter.post(`/users/${POSITIVE_ID_PARAM}/password`, async (req, res, rp) => {
+  const id = Number(rp.id);
+  assertManageableSiteUser(id, false);
+  if (authProvider === 'feishu') fail(403, '密码登录已关闭，请通过飞书身份管理该账号。');
+  const value = await values(req, ['password']);
+  const encoded = await passwordHash(value.password);
+  // The authorizing account may have changed while scrypt was running.
+  requireAuth(req, res, true, true);
+  runTx(() => {
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(encoded, id);
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM user_mcp_tokens WHERE user_id=?').run(id);
+    afterCommit(() => disconnectUserNotificationStreams(id));
+  });
+  return json(res, { ok: true, credentialsRevoked: true });
+});
+guardOtherMethodsBefore404(adminRouter, `/users/${POSITIVE_ID_PARAM}/password`, ['POST'], (rp) =>
+  assertManageableSiteUser(Number(rp.id), false),
+);
+
+adminRouter.delete(`/users/${POSITIVE_ID_PARAM}/credentials`, (_req, res, rp) => {
+  const id = Number(rp.id);
+  assertManageableSiteUser(id, true);
+  revokeCredentials(id);
+  return json(res, { ok: true });
+});
+guardOtherMethodsBefore404(adminRouter, `/users/${POSITIVE_ID_PARAM}/credentials`, ['DELETE'], (rp) =>
+  assertManageableSiteUser(Number(rp.id), true),
+);
+
+adminRouter.get('/locks', (_req, res) =>
+  json(res, {
+    locks: db.prepare(`SELECT l.id,l.repo_id AS repositoryId,r.name AS repositoryName,l.path,
       l.owner_id AS ownerId,u.username AS ownerName,l.locked_at AS lockedAt
       FROM locks l JOIN repos r ON r.id=l.repo_id JOIN users u ON u.id=l.owner_id
-      ORDER BY l.locked_at,l.id`).all()});
+      ORDER BY l.locked_at,l.id`).all(),
+  }),
+);
+
+adminRouter.delete(`/locks/${LOCK_ID_PARAM}`, (req, res, rp, ctx) => {
+  const repo = db.prepare('SELECT r.* FROM repos r JOIN locks l ON l.repo_id=r.id WHERE l.id=?').get(rp.id);
+  if (!repo) fail(404, '找不到指定的文件锁。');
+  const user = requireAuth(req, res, true, true);
+  const lock = releaseLock(repo, user, rp.id, true);
+  if (lock?.owner_id && lock.owner_id !== user.id) {
+    createNotification({
+      recipients: [lock.owner_id],
+      category: 'repo',
+      eventType: 'repo_lock_released',
+      title: `你在仓库「${repo.name}」的文件锁已被管理员解除`,
+      body: `${getUserDisplayName(user)} 强制解除了 ${lock.path} 的文件锁`,
+      linkUrl: `/#/repos/${encodeURIComponent(repo.name)}`,
+      actor: user,
+    });
   }
-  const lockMatch = pathname.match(/^\/api\/admin\/locks\/([a-f0-9-]+)$/);
-  if (lockMatch && req.method === 'DELETE') {
-    const repo = db.prepare('SELECT r.* FROM repos r JOIN locks l ON l.repo_id=r.id WHERE l.id=?').get(lockMatch[1]);
-    if (!repo) fail(404,'找不到指定的文件锁。');
-    const user = requireAuth(req,res,true,true);
-    const lock = releaseLock(repo,user,lockMatch[1],true);
-    if (lock?.owner_id && lock.owner_id !== user.id) {
-      createNotification({
-        recipients: [lock.owner_id],
-        category: 'repo',
-        eventType: 'repo_lock_released',
-        title: `你在仓库「${repo.name}」的文件锁已被管理员解除`,
-        body: `${getUserDisplayName(user)} 强制解除了 ${lock.path} 的文件锁`,
-        linkUrl: `/#/repos/${encodeURIComponent(repo.name)}`,
-        actor: user,
-      });
-    }
-    changed(repo.name);
-    return json(res,{ok:true});
+  ctx.changed(repo.name);
+  return json(res, { ok: true });
+});
+
+export async function adminApi(req, res, pathname, params, changed) {
+  const isDutyRoute = pathname === '/api/admin/duties';
+  const actor = isDutyRoute
+    ? requireDutiesActor(req, true)
+    : requireAuth(req, res, !['GET', 'HEAD'].includes(req.method), true);
+  if (!isDutyRoute && !isFullSiteAdmin(actor)) {
+    fail(403, '需要管理员权限。');
   }
-  fail(404,'不支持此管理接口或请求方法。');
+  const ctx = {
+    actor,
+    params,
+    refresh: params.get('refresh') === '1',
+    changed: typeof changed === 'function' ? changed : () => {},
+  };
+  const handled = await adminRouter.dispatch(req, res, pathname, ctx);
+  if (!handled) {
+    fail(404, '不支持此管理接口或请求方法。');
+  }
 }

@@ -222,9 +222,24 @@ export function getExamApprovalRecipientIds(examRow) {
   return [...ids];
 }
 
+export function assertExamActor(user) {
+  const rawId = user && typeof user === 'object' ? user.id : undefined;
+  const uid = (rawId !== null && rawId !== '' && typeof rawId !== 'boolean' && !Array.isArray(rawId))
+    ? Number(rawId)
+    : NaN;
+  if (!user || typeof user !== 'object' || !Number.isSafeInteger(uid) || uid <= 0) {
+    fail(401, '请先登录 gitpolar 后再进入在线考试系统。');
+  }
+  if (user.agency) {
+    fail(403, '公司采购代理账号仅可访问采购业务接口。');
+  }
+  return user;
+}
+
 export function requireExamUser(req, mutate = false) {
   const auth = authenticate(req, { includePersonal: true });
   if (!auth?.user) fail(401, '请先登录 gitpolar 后再进入在线考试系统。');
+  assertExamActor(auth.user);
   if (mutate && !auth.token) requireOrigin(req);
   return auth.user;
 }

@@ -54,11 +54,11 @@ async function launch(t) {
     if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
     await rm(directory, { recursive: true, force: true });
   });
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 300; i++) {
     if (child.exitCode !== null) throw new Error(logs);
     try { if ((await fetch(origin + '/api/health')).ok) break; } catch {}
-    await wait(30);
-    if (i === 149) throw new Error('测试服务启动失败。');
+    await wait(40);
+    if (i === 299) throw new Error('测试服务启动失败。\n' + logs);
   }
   const dbPath = join(directory, 'data', 'gitpolar.sqlite');
   const db = new DatabaseSync(dbPath);

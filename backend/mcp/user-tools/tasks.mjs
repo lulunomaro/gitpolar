@@ -1,14 +1,25 @@
 /**
  * @file       tasks.mjs
- * @brief      个人工作区 MCP 领域工具 2：任务中心（/tasks/）。
+ * @brief      个人工作区 MCP 领域工具 2：任务中心（/tasks/）—— 零流直调 tasksService。
  */
 
 import { fail } from '../../auth.mjs';
 import { isFullSiteAdmin } from '../../core/authz.mjs';
 import { assertMcpObjectArgs } from '../../core/mcp-engine.mjs';
 import { userLedOrgTeamIds } from '../../org-duties.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { tasksService } from '../../tasks.mjs';
 import { resolveTeamIdInput, resolveUserIdInput, resolveUserIdsArray } from '../user-lookups.mjs';
+
+function requireMcpTaskUser(ctx) {
+  const user = ctx?.user;
+  if (!user?.id) {
+    fail(401, '请先登录后再访问任务中心。');
+  }
+  if (user.agency) {
+    fail(403, '公司代理账号仅可访问采购工作区工具。');
+  }
+  return user;
+}
 
 export const taskTools = [
   {
@@ -28,24 +39,21 @@ export const taskTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpTaskUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const resolvedTeamId = args.teamId ? resolveTeamIdInput(args.teamId, false) : '';
-      const data = await mcpInternalCaller(ctx, runtime, {
-        method: 'GET',
-        pathname: '/api/tasks',
-        query: {
-          teamId: resolvedTeamId,
-          status: args.status && args.status !== 'all' ? args.status : '',
-          priority: args.priority || '',
-          q: args.q || '',
-          month: args.month || '',
-        },
+      const data = await tasksService.list(user, {
+        teamId: resolvedTeamId,
+        status: args.status && args.status !== 'all' ? args.status : '',
+        priority: args.priority || '',
+        q: args.q || '',
+        month: args.month || '',
       });
       const limit = Math.max(1, Math.min(200, Math.trunc(Number(args.limit) || 60)));
       let tasks = Array.isArray(data.tasks) ? data.tasks : [];
       if (args.mine) {
-        tasks = tasks.filter(t => t.creatorId === ctx.user.id || (Array.isArray(t.assignees) && t.assignees.some(a => a.userId === ctx.user.id || a.id === ctx.user.id)));
+        tasks = tasks.filter(t => t.creatorId === user.id || (Array.isArray(t.assignees) && t.assignees.some(a => a.userId === user.id || a.id === user.id)));
       }
       if (args.status && args.status !== 'all') {
         tasks = tasks.filter(t => t.status === args.status);
@@ -72,11 +80,12 @@ export const taskTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpTaskUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的任务编号 number。');
-      return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/tasks/${num}` });
+      return tasksService.detail(user, num);
     },
   },
   {
@@ -101,36 +110,33 @@ export const taskTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpTaskUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const teamId = args.teamId ? resolveTeamIdInput(args.teamId, true) : '';
-      const ledSet = new Set(userLedOrgTeamIds(ctx.user.id));
+      const ledSet = new Set(userLedOrgTeamIds(user.id));
       let mode = args.mode;
       if (!mode) {
-        if (isFullSiteAdmin(ctx.user) || (teamId && ledSet.has(teamId)) || (!teamId && ledSet.size === 1)) {
+        if (isFullSiteAdmin(user) || (teamId && ledSet.has(teamId)) || (!teamId && ledSet.size === 1)) {
           mode = 'assign';
         } else {
           mode = 'propose';
         }
       }
       const resolvedAssignees = resolveUserIdsArray(args.assigneeIds, args.assignees, '任务执行人');
-      const finalAssigneeIds = resolvedAssignees.length ? resolvedAssignees : [ctx.user.id];
+      const finalAssigneeIds = resolvedAssignees.length ? resolvedAssignees : [user.id];
       const targetLeaderId = args.targetLeader ? resolveUserIdInput(args.targetLeader, '审核组长') : undefined;
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: '/api/tasks',
-        jsonBody: {
-          mode,
-          ...(teamId ? { teamId } : {}),
-          title: args.title,
-          description: args.description || '',
-          priority: args.priority || 'medium',
-          ...(args.startDate ? { startDate: args.startDate } : {}),
-          dueDate: args.dueDate,
-          dueTime: args.dueTime || '23:59',
-          assigneeIds: finalAssigneeIds,
-          ...(targetLeaderId ? { targetLeaderId } : {}),
-        },
+      return tasksService.create(user, {
+        mode,
+        ...(teamId ? { teamId } : {}),
+        title: args.title,
+        description: args.description || '',
+        priority: args.priority || 'medium',
+        ...(args.startDate ? { startDate: args.startDate } : {}),
+        dueDate: args.dueDate,
+        dueTime: args.dueTime || '23:59',
+        assigneeIds: finalAssigneeIds,
+        ...(targetLeaderId ? { targetLeaderId } : {}),
       });
     },
   },
@@ -158,12 +164,13 @@ export const taskTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = requireMcpTaskUser(ctx);
       const args = assertMcpObjectArgs(rawArgs);
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '无效的任务编号。');
       if (args.action === 'delete') {
-        return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `/api/tasks/${num}` });
+        return tasksService.remove(user, num);
       }
       let payload;
       if (args.action === 'approve' || args.action === 'reject') {
@@ -187,11 +194,7 @@ export const taskTools = [
       if (args.assigneeIds || args.assignees) {
         payload.assigneeIds = resolveUserIdsArray(args.assigneeIds, args.assignees, '任务执行人');
       }
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: `/api/tasks/${num}`,
-        jsonBody: payload,
-      });
+      return tasksService.act(user, num, payload);
     },
   },
 ];

@@ -1,11 +1,11 @@
 /**
  * @file       messages.mjs
- * @brief      个人工作区 MCP 领域工具 3：站内通知、私信、群聊与群接龙（/notifications/）。
+ * @brief      个人工作区 MCP 领域工具 3：站内通知、私信、群聊与群接龙（/notifications/）—— 零流直调 notificationsService。
  */
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { notificationsService } from '../../notifications.mjs';
 import { resolveUserIdInput } from '../user-lookups.mjs';
 
 export const messageTools = [
@@ -23,21 +23,17 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const [summary, list, settings] = await Promise.all([
-        mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/notifications/summary' }),
-        mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/notifications/list',
-          query: {
-            category: args.category && args.category !== 'all' ? args.category : '',
-            unread: args.unreadOnly ? '1' : '',
-            before: args.beforeId || '',
-            limit: args.limit || 30,
-          },
+        notificationsService.summary(ctx.user),
+        notificationsService.list(ctx.user, {
+          category: args.category && args.category !== 'all' ? args.category : '',
+          unread: args.unreadOnly ? '1' : '',
+          before: args.beforeId || '',
+          limit: args.limit || 30,
         }),
-        mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/notifications/settings' }),
+        notificationsService.getSettings(ctx.user),
       ]);
       return { summary, settings, ...list };
     },
@@ -56,23 +52,20 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const out = {};
       if (args.markAllRead || (Array.isArray(args.ids) && args.ids.length)) {
-        out.readResult = await mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: '/api/notifications/read',
-          jsonBody: args.markAllRead
+        out.readResult = await notificationsService.markRead(
+          ctx.user,
+          args.markAllRead
             ? { all: true, ...(args.category ? { category: args.category } : {}) }
             : { ids: args.ids },
-        });
+        );
       }
       if (typeof args.feishuNotifyEnabled === 'boolean') {
-        out.settings = await mcpInternalCaller(ctx, runtime, {
-          method: 'PUT',
-          pathname: '/api/notifications/settings',
-          jsonBody: { feishuNotifyEnabled: args.feishuNotifyEnabled },
+        out.settings = await notificationsService.updateSettings(ctx.user, {
+          feishuNotifyEnabled: args.feishuNotifyEnabled,
         });
       }
       if (!Object.keys(out).length) fail(400, '请指定 markAllRead、ids 或 feishuNotifyEnabled。');
@@ -91,13 +84,9 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
-      const res = await mcpInternalCaller(ctx, runtime, {
-        method: 'GET',
-        pathname: '/api/notifications/users',
-        query: { q: args.q || '' },
-      });
+      const res = await notificationsService.searchUsers(ctx.user, { q: args.q || '' });
       const limit = Math.max(1, Math.min(200, Math.trunc(Number(args.limit) || 60)));
       const users = Array.isArray(res.users) ? res.users : [];
       return { total: users.length, currentUserId: res.currentUserId, users: users.slice(0, limit) };
@@ -114,13 +103,9 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'GET',
-        pathname: '/api/notifications/conversations',
-        query: { q: args.q || '' },
-      });
+      return notificationsService.listConversations(ctx.user, { q: args.q || '' });
     },
   },
   {
@@ -137,13 +122,12 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const convId = cleanMcpText(args.conversationId, 64, '会话 ID', true);
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'GET',
-        pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}`,
-        query: { before: args.beforeId || '', limit: args.limit || 40 },
+      return notificationsService.getConversation(ctx.user, convId, {
+        before: args.beforeId || '',
+        limit: args.limit || 40,
       });
     },
   },
@@ -160,22 +144,17 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const targetUserId = resolveUserIdInput(args.target, '私信接收人');
       const text = cleanMcpText(args.body, 4000, '消息内容', true);
-      const dm = await mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: '/api/notifications/dm',
-        jsonBody: { userId: targetUserId, targetUserId },
+      const dm = await notificationsService.openOrCreateDm(ctx.user, {
+        userId: targetUserId,
+        targetUserId,
       });
       const convId = dm?.conversation?.id || dm?.conversationId || dm?.id;
       if (!convId) fail(500, '未能创建私信会话。');
-      const sent = await mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/messages`,
-        jsonBody: { body: text },
-      });
+      const sent = await notificationsService.sendTextMessage(ctx.user, convId, { body: text });
       return { conversationId: convId, conversation: dm.conversation || null, ...sent };
     },
   },
@@ -193,23 +172,15 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const convId = cleanMcpText(args.conversationId, 64, '会话 ID', true);
       const out = {};
       if (typeof args.body === 'string' && args.body.trim()) {
-        out.sent = await mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/messages`,
-          jsonBody: { body: args.body },
-        });
+        out.sent = await notificationsService.sendTextMessage(ctx.user, convId, { body: args.body });
       }
       if (args.markRead) {
-        out.read = await mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/read`,
-          jsonBody: {},
-        });
+        out.read = await notificationsService.markConversationRead(ctx.user, convId, {});
       }
       if (!Object.keys(out).length) fail(400, '请提供消息正文 body 或设置 markRead: true。');
       return out;
@@ -232,58 +203,36 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'create') {
         const memberIds = Array.isArray(args.members) ? args.members.map(m => resolveUserIdInput(m, '群成员')) : [];
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: '/api/notifications/groups',
-          jsonBody: {
-            title: args.title || '',
-            announcement: args.announcement || '',
-            memberIds,
-          },
+        return notificationsService.createGroup(ctx.user, {
+          title: args.title || '',
+          announcement: args.announcement || '',
+          memberIds,
         });
       }
       const convId = cleanMcpText(args.conversationId, 64, '群聊会话 ID', true);
       if (args.action === 'update') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PATCH',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}`,
-          jsonBody: {
-            ...(args.title !== undefined ? { title: args.title } : {}),
-            ...(args.announcement !== undefined ? { announcement: args.announcement } : {}),
-          },
+        return notificationsService.updateGroupInfo(ctx.user, convId, {
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.announcement !== undefined ? { announcement: args.announcement } : {}),
         });
       }
       if (args.action === 'add_members') {
         const memberIds = Array.isArray(args.members) ? args.members.map(m => resolveUserIdInput(m, '新群成员')) : [];
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/members`,
-          jsonBody: { memberIds, userIds: memberIds },
-        });
+        return notificationsService.addGroupMembers(ctx.user, convId, { memberIds, userIds: memberIds });
       }
       if (args.action === 'remove_member') {
         const uid = resolveUserIdInput(args.targetMember, '待移除成员');
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'DELETE',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/members/${uid}`,
-        });
+        return notificationsService.kickGroupMember(ctx.user, convId, uid);
       }
       if (args.action === 'leave') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/leave`,
-          jsonBody: {},
-        });
+        return notificationsService.leaveGroup(ctx.user, convId);
       }
       if (args.action === 'dissolve') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'DELETE',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}`,
-        });
+        return notificationsService.dissolveGroup(ctx.user, convId);
       }
       fail(400, '不支持的群聊操作。');
     },
@@ -309,52 +258,33 @@ export const messageTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'create') {
         const convId = cleanMcpText(args.conversationId, 64, '群聊会话 ID', true);
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/conversations/${encodeURIComponent(convId)}/solitaires`,
-          jsonBody: {
-            title: args.title,
-            description: args.description || '',
-            example: args.example || '',
-            allowMultiple: args.allowMultiple !== false,
-          },
+        return notificationsService.createSolitaire(ctx.user, convId, {
+          title: args.title,
+          description: args.description || '',
+          example: args.example || '',
+          allowMultiple: args.allowMultiple !== false,
         });
       }
       const solId = cleanMcpText(args.solitaireId, 64, '接龙 ID', true);
       if (args.action === 'add_entry') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/notifications/solitaires/${encodeURIComponent(solId)}/entries`,
-          jsonBody: { content: args.content },
-        });
+        return notificationsService.addSolitaireEntry(ctx.user, solId, { content: args.content });
       }
       if (args.action === 'update_entry') {
         const entryId = Math.trunc(Number(args.entryId));
         if (!Number.isSafeInteger(entryId) || entryId < 1) fail(400, '请提供有效的 entryId。');
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PATCH',
-          pathname: `/api/notifications/solitaires/${encodeURIComponent(solId)}/entries/${entryId}`,
-          jsonBody: { content: args.content },
-        });
+        return notificationsService.updateSolitaireEntry(ctx.user, solId, entryId, { content: args.content });
       }
       if (args.action === 'delete_entry') {
         const entryId = Math.trunc(Number(args.entryId));
         if (!Number.isSafeInteger(entryId) || entryId < 1) fail(400, '请提供有效的 entryId。');
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'DELETE',
-          pathname: `/api/notifications/solitaires/${encodeURIComponent(solId)}/entries/${entryId}`,
-        });
+        return notificationsService.deleteSolitaireEntry(ctx.user, solId, entryId);
       }
       if (args.action === 'set_status') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PATCH',
-          pathname: `/api/notifications/solitaires/${encodeURIComponent(solId)}`,
-          jsonBody: { status: args.status },
-        });
+        return notificationsService.updateSolitaireStatus(ctx.user, solId, { status: args.status });
       }
       fail(400, '不支持的接龙操作。');
     },

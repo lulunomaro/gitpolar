@@ -5,7 +5,8 @@
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { workbenchService } from '../../workbench.mjs';
+import { interfaceService } from '../../interface.mjs';
 import { USER_MCP_MAX_BODY_BYTES } from '../user-tokens.mjs';
 
 export const workbenchTools = [
@@ -26,14 +27,14 @@ export const workbenchTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'list') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/workbench' });
+        return workbenchService.list(ctx.user);
       }
       if (args.action === 'read') {
         const fid = cleanMcpText(args.fileId, 64, 'fileId', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/workbench/files/${encodeURIComponent(fid)}` });
+        return workbenchService.readFile(ctx.user, fid);
       }
       if (!ctx.scopes.has('workbench:write')) {
         fail(403, '写入个人工作台文件需要令牌授予 workbench:write 权限。');
@@ -48,13 +49,10 @@ export const workbenchTools = [
         fail(400, 'action=write 时请提供 text 或 base64 内容。');
       }
       if (rawBuf.byteLength > USER_MCP_MAX_BODY_BYTES) fail(413, '通过 MCP 单次写入个人文件不能超过 2 MiB。');
-      const extraHeaders = args.ifMatchId ? { 'if-match': `"${String(args.ifMatchId).trim()}"` } : {};
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'PUT',
-        pathname: '/api/workbench/files',
-        query: { path: relPath },
-        rawBody: rawBuf,
-        extraHeaders,
+      return workbenchService.writeFile(ctx.user, {
+        path: relPath,
+        content: rawBuf,
+        ifMatch: args.ifMatchId ? `"${String(args.ifMatchId).trim()}"` : '',
       });
     },
   },
@@ -72,27 +70,27 @@ export const workbenchTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (args.action === 'get_profile') {
         const targetUsername = cleanMcpText(args.username || ctx.user.username, 64, 'username', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/profiles/${encodeURIComponent(targetUsername)}` });
+        return interfaceService.getProfile(ctx.user, targetUsername);
       }
       if (args.action === 'get_auto_approvals') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/me/auto-approvals' });
+        return interfaceService.getAutoApprovals(ctx.user);
       }
       if (!ctx.scopes.has('workbench:write')) {
         fail(403, '修改个人资料或自动审批规则需要令牌授予 workbench:write 权限。');
       }
       if (args.action === 'update_profile') {
-        return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: '/api/me/profile', jsonBody: data });
+        return interfaceService.updateProfile(ctx.user, data);
       }
       if (args.action === 'update_auto_approvals') {
-        return mcpInternalCaller(ctx, runtime, { method: 'PUT', pathname: '/api/me/auto-approvals', jsonBody: data });
+        return interfaceService.updateAutoApprovals(ctx.user, data);
       }
       if (args.action === 'apply_pending_auto_approvals') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/me/auto-approvals/apply-pending', jsonBody: data });
+        return interfaceService.applyPendingAutoApprovals(ctx.user, data);
       }
       fail(400, '不支持的个人资料操作。');
     },

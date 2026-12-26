@@ -205,9 +205,27 @@ export function canViewOrSubmitHomework(user, hw) {
   return getOrgUserTeamIds(user.id).includes(boundTeamId);
 }
 
+export function assertHomeworkActor(user) {
+  const id =
+    user &&
+    typeof user === 'object' &&
+    user.id !== null &&
+    user.id !== '' &&
+    typeof user.id !== 'boolean'
+      ? Number(user.id)
+      : NaN;
+  if (!user || typeof user !== 'object' || !Number.isSafeInteger(id) || id <= 0) {
+    fail(401, '请先登录 gitpolar 后再进入作业中心。');
+  }
+  if (user.agency) {
+    fail(403, '代办账号无权访问作业中心。');
+  }
+  return user;
+}
+
 export function requireHomeworkUser(req, mutate = false) {
   const auth = authenticate(req, { includePersonal: true });
-  if (!auth?.user) fail(401, '请先登录 gitpolar 后再进入作业中心。');
+  assertHomeworkActor(auth?.user);
   if (mutate && !auth.token) requireOrigin(req);
   return auth.user;
 }

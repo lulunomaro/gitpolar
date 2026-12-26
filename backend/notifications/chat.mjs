@@ -13,6 +13,11 @@ import { messageFilesRoot } from '../config.mjs';
 import { safeJsonParse } from '../core/json.mjs';
 import { runTx } from '../core/tx.mjs';
 import {
+  detectRasterImageFormat,
+  parseMultipartUploadToFile,
+  sanitizeFileName,
+} from '../core/upload.mjs';
+import {
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
   MEMBER_GROUP_LIMIT,
@@ -30,264 +35,6 @@ import {
   requireNotifyUser,
   requireReachableUserId,
 } from './inbox.mjs';
-
-/* -------------------- Attachment Magic-Byte & Multipart Streaming -------------------- */
-
-const MAX_UPLOAD_REQUEST_BYTES = MAX_FILE_BYTES + 256 * 1024;
-const MAX_CONCURRENT_UPLOADS = 4;
-let activeUploads = 0;
-
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
-const GIF87_MAGIC = Buffer.from('GIF87a', 'ascii');
-const GIF89_MAGIC = Buffer.from('GIF89a', 'ascii');
-const RIFF_MAGIC = Buffer.from('RIFF', 'ascii');
-const WEBP_MAGIC = Buffer.from('WEBP', 'ascii');
-
-function detectRasterImageMime(bytes) {
-  if (!bytes || bytes.length < 12) return '';
-  if (bytes.subarray(0, 8).equals(PNG_MAGIC)) return 'image/png';
-  if (bytes.subarray(0, 3).equals(JPEG_MAGIC)) return 'image/jpeg';
-  if (bytes.subarray(0, 6).equals(GIF87_MAGIC) || bytes.subarray(0, 6).equals(GIF89_MAGIC)) {
-    return 'image/gif';
-  }
-  if (bytes.subarray(0, 4).equals(RIFF_MAGIC) && bytes.subarray(8, 12).equals(WEBP_MAGIC)) {
-    return 'image/webp';
-  }
-  return '';
-}
-
-function sanitizeFileName(name) {
-  const base = String(name || 'file')
-    .replace(/[\r\n\0/\\]+/g, '_')
-    .replace(/^\.+/, '')
-    .trim();
-  const safe = base || 'file';
-  return safe.length > 180 ? safe.slice(0, 180) : safe;
-}
-
-function extractMultipartBoundary(contentType) {
-  if (!/^multipart\/form-data\s*;/i.test(contentType || '')) {
-    fail(415, '请使用文件表单上传图片或文件。');
-  }
-  const m = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
-  const boundary = (m?.[1] || m?.[2] || '').trim();
-  if (!boundary || boundary.length > 70 || /[\r\n]/.test(boundary)) {
-    fail(400, '上传表单缺少有效的分隔边界。');
-  }
-  return boundary;
-}
-
-function parseContentDisposition(headerBlock) {
-  const lines = headerBlock.split(/\r\n/);
-  const cdLine = lines.find((l) => /^content-disposition\s*:/i.test(l));
-  if (!cdLine) return { name: '', filename: null };
-  const nameMatch = /;\s*name="([^"]*)"/i.exec(cdLine) || /;\s*name=([^;\s]+)/i.exec(cdLine);
-  const name = nameMatch ? nameMatch[1] : '';
-  let filename = null;
-  const starMatch = /;\s*filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)/i.exec(cdLine);
-  if (starMatch) {
-    try {
-      filename = decodeURIComponent(starMatch[1].trim());
-    } catch {
-      // RFC 5987 百分号编码损坏时降级保留原始文件名片段
-      filename = starMatch[1].trim();
-    }
-  } else {
-    const fileMatch =
-      /;\s*filename="((?:\\.|[^"\\])*)"/i.exec(cdLine) || /;\s*filename=([^;\s]+)/i.exec(cdLine);
-    if (fileMatch) {
-      filename = fileMatch[1].replace(/\\(.)/g, '$1').replace(/%22/gi, '"');
-    }
-  }
-  return { name, filename };
-}
-
-async function writeAllToHandle(handle, slice) {
-  let offset = 0;
-  while (offset < slice.length) {
-    const { bytesWritten } = await handle.write(slice, offset, slice.length - offset);
-    offset += bytesWritten;
-  }
-}
-
-async function parseMultipartUploadToFile(req, tmpPath) {
-  const boundary = extractMultipartBoundary(req.headers['content-type'] || '');
-  const declared = Number(req.headers['content-length']);
-  if (Number.isFinite(declared) && declared > MAX_UPLOAD_REQUEST_BYTES) {
-    fail(413, '上传文件过大（单文件上限 50 MiB）。');
-  }
-  if (activeUploads >= MAX_CONCURRENT_UPLOADS) {
-    fail(429, '当前上传请求较多，请稍后重试。');
-  }
-
-  activeUploads++;
-  const dashBoundary = Buffer.from('--' + boundary);
-  const crlfDashBoundary = Buffer.from('\r\n--' + boundary);
-  const keepTail = crlfDashBoundary.length - 1;
-  const headerSep = Buffer.from('\r\n\r\n');
-  const ALLOWED_FIELDS = new Set(['kind', 'body', 'mentions', 'mentionAll']);
-  const MAX_HEADER_BYTES = 16 * 1024;
-  const MAX_FIELD_BYTES = 64 * 1024;
-
-  let state = 'preamble';
-  let buf = Buffer.alloc(0);
-  let totalRead = 0;
-  let partCount = 0;
-  let currentFieldName = '';
-  let fieldChunks = [];
-  let fieldBytes = 0;
-  const fields = {};
-
-  let fileHandle = null;
-  let hasFile = false;
-  let fileName = '';
-  let fileSize = 0;
-  const headChunks = [];
-  let headBytesCollected = 0;
-
-  const appendFileSlice = async (slice) => {
-    if (!slice.length) return;
-    fileSize += slice.length;
-    if (fileSize > MAX_FILE_BYTES) {
-      fail(413, '文件大小不能超过 50 MiB。');
-    }
-    if (headBytesCollected < 32) {
-      const need = Math.min(32 - headBytesCollected, slice.length);
-      headChunks.push(Buffer.from(slice.subarray(0, need)));
-      headBytesCollected += need;
-    }
-    await writeAllToHandle(fileHandle, slice);
-  };
-
-  const iterable =
-    typeof req.iterator === 'function' ? req.iterator({ destroyOnReturn: false }) : req;
-
-  try {
-    for await (const rawChunk of iterable) {
-      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-      totalRead += chunk.length;
-      if (totalRead > MAX_UPLOAD_REQUEST_BYTES) {
-        req.resume?.();
-        fail(413, '上传文件过大（单文件上限 50 MiB）。');
-      }
-      if (state === 'done') continue;
-      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-
-      let progress = true;
-      while (progress && state !== 'done') {
-        progress = false;
-        if (state === 'preamble') {
-          const idx = buf.indexOf(dashBoundary);
-          if (idx === -1) {
-            if (buf.length > MAX_HEADER_BYTES) fail(400, '上传表单格式不完整。');
-            break;
-          }
-          buf = buf.subarray(idx + dashBoundary.length);
-          state = 'after-boundary';
-          progress = true;
-        } else if (state === 'after-boundary') {
-          if (buf.length < 2) break;
-          if (buf[0] === 0x2d && buf[1] === 0x2d) {
-            state = 'done';
-            buf = Buffer.alloc(0);
-            break;
-          }
-          if (buf[0] === 0x0d && buf[1] === 0x0a) {
-            buf = buf.subarray(2);
-            state = 'headers';
-            progress = true;
-          } else {
-            fail(400, '上传表单格式不完整。');
-          }
-        } else if (state === 'headers') {
-          const idx = buf.indexOf(headerSep);
-          if (idx === -1) {
-            if (buf.length > MAX_HEADER_BYTES) fail(400, '上传表单头部过长。');
-            break;
-          }
-          if (++partCount > 24) fail(400, '上传表单字段数量超限。');
-          const headerText = buf.subarray(0, idx).toString('utf8');
-          buf = buf.subarray(idx + 4);
-          const { name, filename } = parseContentDisposition(headerText);
-          if (name === 'file' && filename !== null && !hasFile) {
-            hasFile = true;
-            fileName = filename;
-            fileHandle = await open(tmpPath, 'wx', 0o600);
-            state = 'file-body';
-          } else {
-            currentFieldName = name;
-            fieldChunks = [];
-            fieldBytes = 0;
-            state = 'field-body';
-          }
-          progress = true;
-        } else if (state === 'file-body') {
-          const idx = buf.indexOf(crlfDashBoundary);
-          if (idx !== -1) {
-            await appendFileSlice(buf.subarray(0, idx));
-            await fileHandle.close();
-            fileHandle = null;
-            buf = buf.subarray(idx + crlfDashBoundary.length);
-            state = 'after-boundary';
-            progress = true;
-          } else if (buf.length > keepTail) {
-            const safeLen = buf.length - keepTail;
-            await appendFileSlice(buf.subarray(0, safeLen));
-            buf = Buffer.from(buf.subarray(safeLen));
-          }
-        } else if (state === 'field-body') {
-          const idx = buf.indexOf(crlfDashBoundary);
-          if (idx !== -1) {
-            const tail = buf.subarray(0, idx);
-            if (ALLOWED_FIELDS.has(currentFieldName)) {
-              fieldBytes += tail.length;
-              if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
-              if (tail.length) fieldChunks.push(Buffer.from(tail));
-              fields[currentFieldName] = Buffer.concat(fieldChunks, fieldBytes).toString('utf8');
-            }
-            fieldChunks = [];
-            fieldBytes = 0;
-            buf = buf.subarray(idx + crlfDashBoundary.length);
-            state = 'after-boundary';
-            progress = true;
-          } else if (buf.length > keepTail) {
-            const safeLen = buf.length - keepTail;
-            if (ALLOWED_FIELDS.has(currentFieldName)) {
-              fieldBytes += safeLen;
-              if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
-              fieldChunks.push(Buffer.from(buf.subarray(0, safeLen)));
-            }
-            buf = Buffer.from(buf.subarray(safeLen));
-          }
-        }
-      }
-    }
-
-    if (state !== 'done') {
-      fail(400, '上传表单格式不完整。');
-    }
-    return {
-      fields,
-      hasFile,
-      fileName,
-      fileSize,
-      headBytes: Buffer.concat(headChunks, headBytesCollected),
-    };
-  } catch (error) {
-    if (fileHandle) {
-      await fileHandle.close().catch(() => {});
-      fileHandle = null;
-    }
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw error;
-  } finally {
-    if (fileHandle) {
-      await fileHandle.close().catch(() => {});
-    }
-    activeUploads = Math.max(0, activeUploads - 1);
-  }
-}
 
 /* -------------------- Conversation & Message Formatting Helpers -------------------- */
 
@@ -890,13 +637,19 @@ export async function uploadChatAttachment(req, user, conversationId) {
   const finalPath = join(messageFilesRoot, storageName);
   const tmpPath = `${finalPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
 
-  let parsed;
-  try {
-    parsed = await parseMultipartUploadToFile(req, tmpPath);
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw error;
-  }
+  const parsed = await parseMultipartUploadToFile(req, tmpPath, {
+    maxFileBytes: MAX_FILE_BYTES,
+    allowedFields: new Set(['kind', 'body', 'mentions', 'mentionAll']),
+    fileFieldNames: new Set(['file']),
+    maxParts: 24,
+    headBytesLen: 32,
+    openFlags: 'wx',
+    fileMode: 0o600,
+    nonMultipartMessage: '请使用文件表单上传图片或文件。',
+    maxFileBytesMessage: '上传文件过大（单文件上限 50 MiB）。',
+    emptyFileMessage: '不能发送空文件。',
+    missingFileMessage: '请选择要发送的图片或文件。',
+  });
 
   let kind;
   let originalName;
@@ -905,9 +658,6 @@ export async function uploadChatAttachment(req, user, conversationId) {
   let explicitMentions = [];
   let mentionAll = false;
   try {
-    if (!parsed.hasFile) fail(400, '请选择要发送的图片或文件。');
-    if (parsed.fileSize <= 0) fail(400, '不能发送空文件。');
-
     const mode = String(parsed.fields.kind || '').trim();
     caption = cleanText(parsed.fields.body ?? '', 1000);
     mentionAll = parsed.fields.mentionAll === 'true' || parsed.fields.mentionAll === '1';
@@ -917,7 +667,7 @@ export async function uploadChatAttachment(req, user, conversationId) {
       if (Array.isArray(list)) explicitMentions = list;
     }
 
-    const detectedImageMime = detectRasterImageMime(parsed.headBytes);
+    const detectedImageMime = detectRasterImageFormat(parsed.headBytes)?.mime || '';
     kind =
       mode === 'image'
         ? 'image'
@@ -934,10 +684,10 @@ export async function uploadChatAttachment(req, user, conversationId) {
           '仅支持 PNG、JPEG、GIF 或 WebP 格式的图片（如需发送其他格式请使用「发文件」）。',
         );
       }
-      if (parsed.fileSize > MAX_IMAGE_BYTES) {
+      if (parsed.sizeBytes > MAX_IMAGE_BYTES) {
         fail(413, '图片大小不能超过 16 MiB。');
       }
-    } else if (parsed.fileSize > MAX_FILE_BYTES) {
+    } else if (parsed.sizeBytes > MAX_FILE_BYTES) {
       fail(413, '文件大小不能超过 50 MiB。');
     }
 
@@ -967,7 +717,7 @@ export async function uploadChatAttachment(req, user, conversationId) {
         kind,
         originalName,
         mimeType,
-        parsed.fileSize,
+        parsed.sizeBytes,
         storageName,
         at,
       );
@@ -1056,7 +806,7 @@ export async function serveChatAttachment(req, res, user, attachmentId, params) 
 
 /* -------------------- Group Management -------------------- */
 
-export function createGroup(req, input) {
+export function createGroupForUser(user, input, resolveUserInTx = null) {
   if (!input || typeof input !== 'object') fail(400, '请求格式无效。');
   const title = cleanText(input.title, 80);
   if (!title) fail(400, '请输入群聊名称（1–80 字）。');
@@ -1066,7 +816,8 @@ export function createGroup(req, input) {
 
   const usersMap = listReachableUsersMap();
   const { convId, creator, invitedIds } = runTx(() => {
-    const freshUser = requireNotifyUser(req, true);
+    const freshUser = typeof resolveUserInTx === 'function' ? resolveUserInTx() : user;
+    if (!freshUser?.id) fail(401, '请先登录后再访问通知与消息中心。');
     const invited = [];
     const seen = new Set([freshUser.id]);
     for (const rawId of rawMemberIds) {
@@ -1141,6 +892,10 @@ export function createGroup(req, input) {
     conversation: formatConversationSummary(conv, member, creator.id, usersMap),
     quota: getGroupCreationQuota(creator),
   };
+}
+
+export function createGroup(req, input) {
+  return createGroupForUser(null, input, () => requireNotifyUser(req, true));
 }
 
 export function addGroupMembers(user, conversationId, input) {

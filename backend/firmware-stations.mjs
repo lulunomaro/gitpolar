@@ -157,6 +157,57 @@ async function enqueue(station,user,input,services) {
     .run(input.id,station.id,input.kind,request,JSON.stringify(payload),now(),now());
   return publicJob(getJob(input.id));
 }
+const SERIAL_ONLY_JOB_KINDS = new Set(['serial-open', 'serial-write', 'serial-close']);
+const SERIAL_LOCKED_SERVICES = Object.freeze({
+  recordSource() {
+    fail(403, '安全拦截：个人 MCP 已物理禁止远程固件烧录（flash）与未授权工位任务。');
+  },
+});
+function assertStationUser(user, write = false) {
+  if (!user || typeof user !== 'object' || !user.id) fail(401, '请先登录。');
+  if (user.disabled) fail(403, '账号已停用。');
+  if (user.personalOnly || user.agency || user.role === 'agency') fail(403, '当前账号无权访问团队固件工位。');
+  if (write && user.role === 'reader') fail(403, '只读账号不能执行工位操作。');
+}
+function ownedStation(user, stationId) {
+  const id = typeof stationId === 'string' ? stationId : '';
+  const station = id ? db.prepare('SELECT * FROM fw_stations WHERE id=? AND owner=?').get(id, user.id) : null;
+  if (!station) fail(404, '找不到该工位。');
+  return station;
+}
+function readStationSamples(station, rawAfter = 0) {
+  const after = rawAfter === '' || rawAfter === undefined || rawAfter === null ? 0 : Number(rawAfter);
+  if (!Number.isSafeInteger(after) || after < 0) fail(400, '串口记录游标无效。');
+  const records = db.prepare('SELECT seq,sample FROM fw_samples WHERE station=? AND seq>? ORDER BY seq LIMIT 128').all(station.id, after);
+  return { samples: records.map(r => ({ seq: r.seq, data: JSON.parse(r.sample) })), identity: freshIdentity(station) };
+}
+
+export const firmwareStationService = Object.freeze({
+  async listStations(user) {
+    assertStationUser(user, false);
+    return { stations: db.prepare('SELECT * FROM fw_stations WHERE owner=?').all(user.id).map(stationStatus) };
+  },
+  async getStation(user, stationId) {
+    assertStationUser(user, false);
+    return stationStatus(ownedStation(user, stationId));
+  },
+  async getSamples(user, stationId, options = {}) {
+    assertStationUser(user, false);
+    if (!options || typeof options !== 'object' || Array.isArray(options)) fail(400, '请提交 JSON 对象。');
+    const { after = 0 } = options;
+    return readStationSamples(ownedStation(user, stationId), after);
+  },
+  async enqueueSerialJob(user, stationId, input) {
+    assertStationUser(user, true);
+    if (!SERIAL_ONLY_JOB_KINDS.has(input?.kind)) {
+      fail(403, '安全拦截：个人 MCP 已物理禁止远程固件烧录（flash）与未授权工位任务。');
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, '请提交 JSON 对象。');
+    const station = ownedStation(user, stationId);
+    return enqueue(station, user, input, SERIAL_LOCKED_SERVICES);
+  },
+});
+
 export async function stationApi(req,res,action,params,services) {
   if (action.startsWith('station/')) {
     const key = (req.headers.authorization || '').replace(/^Bearer /,'');
@@ -191,10 +242,7 @@ export async function stationApi(req,res,action,params,services) {
   if (!station) fail(404,'找不到该工位。');
   if (!part && req.method==='GET') return json(res,stationStatus(station));
   if (part==='samples' && req.method==='GET') {
-    const after=Number(params.get('after') || 0);
-    if (!Number.isSafeInteger(after) || after<0) fail(400,'串口记录游标无效。');
-    const records=db.prepare('SELECT seq,sample FROM fw_samples WHERE station=? AND seq>? ORDER BY seq LIMIT 128').all(id,after);
-    return json(res,{samples:records.map(r=>({seq:r.seq,data:JSON.parse(r.sample)})),identity:freshIdentity(station)});
+    return json(res,readStationSamples(station,params.get('after')));
   }
   if (part==='compare' && req.method==='GET') return json(res,await services.compareDevice(freshIdentity(station),Object.fromEntries(params)));
   if (part==='jobs') {

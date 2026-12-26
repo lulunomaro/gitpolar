@@ -5,7 +5,8 @@
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { issueHubService } from '../../site-issues.mjs';
+import { devIssuesService } from '../../dev-issues.mjs';
 
 export const issueTools = [
   {
@@ -27,29 +28,25 @@ export const issueTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'list') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/issue-hub',
-          query: {
-            target: args.target && args.target !== 'all' ? args.target : '',
-            repo: args.repo || '',
-            state: args.state && args.state !== 'all' ? args.state : '',
-            completion: args.completion && args.completion !== 'all' ? args.completion : '',
-            category: args.category || '',
-            q: args.q || '',
-          },
+        return issueHubService.list(ctx.user, {
+          target: args.target && args.target !== 'all' ? args.target : '',
+          repo: args.repo || '',
+          state: args.state && args.state !== 'all' ? args.state : '',
+          completion: args.completion && args.completion !== 'all' ? args.completion : '',
+          category: args.category || '',
+          q: args.q || '',
         });
       }
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的 Issue 编号 number。');
       if (args.action === 'get_site') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/issue-hub/site/${num}` });
+        return issueHubService.getSite(ctx.user, num);
       }
       const repo = cleanMcpText(args.repo, 80, '仓库名称', true);
-      return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/issue-hub/repo/${encodeURIComponent(repo)}/${num}` });
+      return issueHubService.getRepo(ctx.user, repo, num);
     },
   },
   {
@@ -78,37 +75,35 @@ export const issueTools = [
       const args = assertMcpObjectArgs(rawArgs);
       const isRepo = args.target === 'repo' || Boolean(args.repo);
       if (args.action === 'create') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: '/api/issue-hub',
-          jsonBody: {
+        return issueHubService.create(
+          ctx.user,
+          {
             target: isRepo ? 'repo' : 'site',
             ...(isRepo ? { repo: cleanMcpText(args.repo, 80, '仓库名称', true) } : {}),
             title: args.title,
             body: args.body || '',
             category: args.category || 'feedback',
           },
-        });
+          runtime?.changed,
+        );
       }
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的 Issue 编号 number。');
-      const path = isRepo
-        ? `/api/issue-hub/repo/${encodeURIComponent(cleanMcpText(args.repo, 80, '仓库名称', true))}/${num}`
-        : `/api/issue-hub/site/${num}`;
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: path,
-        jsonBody: {
-          action: args.action,
-          ...(args.title !== undefined ? { title: args.title } : {}),
-          ...(args.body !== undefined ? { body: args.body } : {}),
-          ...(args.category !== undefined ? { category: args.category } : {}),
-          ...(args.state !== undefined ? { state: args.state } : {}),
-          ...(args.completion !== undefined ? { completion: args.completion } : {}),
-          ...(args.labels !== undefined ? { labels: args.labels } : {}),
-          ...(args.assignees !== undefined ? { assignees: args.assignees } : {}),
-        },
-      });
+      const actionPayload = {
+        action: args.action,
+        ...(args.title !== undefined ? { title: args.title } : {}),
+        ...(args.body !== undefined ? { body: args.body } : {}),
+        ...(args.category !== undefined ? { category: args.category } : {}),
+        ...(args.state !== undefined ? { state: args.state } : {}),
+        ...(args.completion !== undefined ? { completion: args.completion } : {}),
+        ...(args.labels !== undefined ? { labels: args.labels } : {}),
+        ...(args.assignees !== undefined ? { assignees: args.assignees } : {}),
+      };
+      if (isRepo) {
+        const repo = cleanMcpText(args.repo, 80, '仓库名称', true);
+        return issueHubService.actRepo(ctx.user, repo, num, actionPayload, runtime?.changed);
+      }
+      return issueHubService.actSite(ctx.user, num, actionPayload);
     },
   },
   {
@@ -128,23 +123,19 @@ export const issueTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'list') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/dev-issues',
-          query: {
-            group: args.group || '',
-            resolved: args.resolved && args.resolved !== 'all' ? (args.resolved === 'resolved' ? '1' : '0') : '',
-            problemType: args.problemType || '',
-            q: args.q || '',
-          },
+        return devIssuesService.list(ctx.user, {
+          group: args.group || '',
+          resolved: args.resolved && args.resolved !== 'all' ? (args.resolved === 'resolved' ? '1' : '0') : '',
+          problemType: args.problemType || '',
+          q: args.q || '',
         });
       }
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的开发问题编号 number。');
-      return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/dev-issues/${num}` });
+      return devIssuesService.detail(ctx.user, num);
     },
   },
   {
@@ -164,31 +155,27 @@ export const issueTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (data.group && !data.groupName) data.groupName = data.group;
       if (args.action === 'create') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/dev-issues', jsonBody: data });
+        return devIssuesService.create(ctx.user, data);
       }
       const num = Math.trunc(Number(args.number));
       if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的开发问题编号 number。');
       if (args.action === 'update') {
-        return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `/api/dev-issues/${num}`, jsonBody: data });
+        return devIssuesService.update(ctx.user, num, data);
       }
       if (args.action === 'delete') {
-        return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `/api/dev-issues/${num}` });
+        return devIssuesService.remove(ctx.user, num);
       }
       const mappedBody = args.action === 'resolve'
         ? { ...data, action: 'toggle_resolved', resolved: true }
         : args.action === 'reopen'
           ? { ...data, action: 'toggle_resolved', resolved: false }
           : { ...data, action: args.action };
-      return mcpInternalCaller(ctx, runtime, {
-        method: 'POST',
-        pathname: `/api/dev-issues/${num}/actions`,
-        jsonBody: mappedBody,
-      });
+      return devIssuesService.act(ctx.user, num, mappedBody);
     },
   },
 ];

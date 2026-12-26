@@ -4,15 +4,32 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { db, now } from '../store.mjs';
 import { fail } from '../auth.mjs';
+import { examFilesRoot } from '../config.mjs';
 import { runTx } from '../core/tx.mjs';
+import {
+  extractFileExt,
+  isAllowedUploadExt,
+  parseMultipartUploadToFile,
+} from '../core/upload.mjs';
 import { createNotification } from '../notifications.mjs';
 import { formatAutoApprovalNote, resolveExamAutoApprover } from '../auto-approval.mjs';
 import { userLedOrgTeamIds } from '../org-duties.mjs';
-import { judgeCode, normalizeLanguage } from '../exam-runner.mjs';
+import { compileCode, judgeCode, normalizeLanguage, runCode } from '../exam-runner.mjs';
 import { isScaffoldCodeAnswered } from '../exam-scaffold.mjs';
-import { QUESTION_TYPES, REVIEW_STATUS_LABELS, TRACK_PRESETS } from './schema.mjs';
+import {
+  FILE_PRESETS,
+  MAX_ATTEMPT_FILE_COUNT,
+  MAX_ATTEMPT_TOTAL_FILE_BYTES,
+  MAX_EXAM_FILE_BYTES,
+  QUESTION_TYPES,
+  REVIEW_STATUS_LABELS,
+  TRACK_PRESETS,
+  VIOLATION_REASON_LABELS,
+} from './schema.mjs';
 import {
   addMinutesIso,
   canManageAllExams,
@@ -23,6 +40,7 @@ import {
   defaultTeamForTrack,
   displayNameOf,
   getExamApprovalRecipientIds,
+  hasNonCancelledGradingAssignment,
   normalizeExamEntryWindow,
   parseJson,
   roundScore,
@@ -820,4 +838,535 @@ export function createExamWithOptionalQuestions(user, input) {
     }
   });
   return db.prepare('SELECT * FROM exams WHERE id=?').get(examId);
+}
+
+export function loadExamOrFail(examId) {
+  const examRow = db.prepare('SELECT * FROM exams WHERE id=?').get(examId);
+  if (!examRow) fail(404, '找不到该考试。');
+  return examRow;
+}
+
+export function loadManagedExam(user, examId, deniedMessage) {
+  const examRow = loadExamOrFail(examId);
+  if (!canManageExam(user, examRow)) fail(403, deniedMessage);
+  return examRow;
+}
+
+export function assertExamManageableInsideTx(user, examId, deniedMessage) {
+  const latestExam = db.prepare('SELECT * FROM exams WHERE id=?').get(examId);
+  if (!latestExam) fail(404, '找不到该考试。');
+  if (!canManageExam(user, latestExam)) fail(403, deniedMessage);
+  return latestExam;
+}
+
+export function loadAttemptContext(user, attemptId, { requireOwner = false } = {}) {
+  const attemptRow = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attemptId);
+  if (!attemptRow) fail(404, '找不到该场考试记录。');
+  const examRow = db.prepare('SELECT * FROM exams WHERE id=?').get(attemptRow.exam_id);
+  if (!examRow) fail(404, '找不到所属考试。');
+  const isOwner = attemptRow.user_id === user.id;
+  const isManager = canManageExam(user, examRow);
+  if (!isOwner && !isManager) fail(403, '无权访问他人考试记录。');
+  if (requireOwner && !isOwner) fail(403, '只能操作本人正在进行的考卷。');
+  return { attemptRow, examRow, isManager };
+}
+
+export async function startExamAttempt(user, examId, { isAndroid = false } = {}) {
+  const examRow = loadExamOrFail(examId);
+  const isManager = canManageExam(user, examRow);
+  if (!isManager && hasNonCancelledGradingAssignment(user.id, examRow.id)) {
+    fail(403, '你已被指派为本场考试的阅卷人，无法再作为考生参加本场考试。');
+  }
+  if (!canTakeExam(user, examRow)) fail(403, '当前考试未发布或未对你的分组开放。');
+  const hasEntryWindow = Boolean(examRow.entry_start_at && examRow.entry_end_at);
+  if (hasEntryWindow && isAndroid) {
+    fail(403, '本场考试启用了准入时间控制，App 端暂未同步该功能，请使用电脑浏览器访问网页端参加考试。');
+  }
+  const existing = db
+    .prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1')
+    .get(examRow.id, user.id);
+  if (existing) {
+    const fresh = await reconcileAndJudgeAttempt(existing, examRow);
+    return { payload: hydrateAttemptPayload(fresh, examRow, user), created: false };
+  }
+  const preEntryState = computeExamEntryState(examRow);
+  if (preEntryState === 'upcoming') {
+    fail(403, '尚未到达本场考试准入时间，请在准入时间段内点击开始考试。');
+  }
+  if (preEntryState === 'closed') {
+    fail(403, '本场考试准入时间已结束，无法开始考试。');
+  }
+  const qCounts = db
+    .prepare('SELECT section, COUNT(*) AS cnt FROM exam_questions WHERE exam_id=? GROUP BY section')
+    .all(examRow.id);
+  const writtenCount = Number(qCounts.find((r) => r.section === 'written')?.cnt || 0);
+  const practicalCount = Number(qCounts.find((r) => r.section === 'practical')?.cnt || 0);
+  if (writtenCount === 0 && (practicalCount === 0 || !examRow.has_practical)) {
+    fail(409, '该试卷暂无可作答题目，暂时无法开考。');
+  }
+
+  const createdRow = runTx(() => {
+    const latestExam = db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id);
+    if (!latestExam) fail(404, '找不到该考试。');
+    const again = db
+      .prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND is_active=1')
+      .get(latestExam.id, user.id);
+    if (again) return again;
+    const at = now();
+    const txEntryState = computeExamEntryState(latestExam, Date.parse(at));
+    if (txEntryState === 'upcoming') {
+      fail(403, '尚未到达本场考试准入时间，请在准入时间段内点击开始考试。');
+    }
+    if (txEntryState === 'closed') {
+      fail(403, '本场考试准入时间已结束，无法开始考试。');
+    }
+    const maxNum = db
+      .prepare('SELECT COALESCE(MAX(attempt_number), 0) AS n FROM exam_attempts WHERE exam_id=? AND user_id=?')
+      .get(latestExam.id, user.id).n;
+    const id = randomUUID();
+    const startInPractical = writtenCount === 0 && Boolean(latestExam.has_practical);
+    const status = startInPractical ? 'practical' : 'written';
+    const writtenDeadline = startInPractical
+      ? null
+      : capDeadlineIso(addMinutesIso(at, latestExam.written_duration_min), latestExam.entry_end_at);
+    const practicalDeadline = startInPractical
+      ? capDeadlineIso(addMinutesIso(at, latestExam.practical_duration_min), latestExam.entry_end_at)
+      : null;
+    db.prepare(`
+      INSERT INTO exam_attempts(
+        id, exam_id, user_id, attempt_number, is_active, status,
+        started_at, written_deadline_at, written_frozen,
+        practical_started_at, practical_deadline_at, last_heartbeat_at, updated_at
+      ) VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, latestExam.id, user.id, Number(maxNum) + 1, status,
+      at, writtenDeadline, Number(startInPractical),
+      startInPractical ? at : null, practicalDeadline, at, at,
+    );
+    logExamEvent(id, latestExam.id, user.id, status, 'started', startInPractical ? '直接开始实机考试' : '进入全屏并开始笔试');
+    return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(id);
+  });
+  const latestExamAfterTx = db.prepare('SELECT * FROM exams WHERE id=?').get(examRow.id) || examRow;
+  return { payload: hydrateAttemptPayload(createdRow, latestExamAfterTx, user), created: true };
+}
+
+export async function recordAttemptHeartbeat(user, attemptId) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const fresh = await reconcileAndJudgeAttempt(attemptRow, examRow);
+  if (!fresh.is_active) fail(409, '该场考卷已被管理员重置，请刷新页面。');
+  const at = now();
+  db.prepare('UPDATE exam_attempts SET last_heartbeat_at=?, updated_at=? WHERE id=?').run(at, at, fresh.id);
+  return {
+    ok: true,
+    status: fresh.status,
+    writtenFrozen: Boolean(fresh.written_frozen),
+    serverNow: at,
+    writtenDeadlineAt: fresh.written_deadline_at ? capDeadlineIso(fresh.written_deadline_at, examRow.entry_end_at) : null,
+    practicalDeadlineAt: fresh.practical_deadline_at ? capDeadlineIso(fresh.practical_deadline_at, examRow.entry_end_at) : null,
+    hardDeadlineAt: examRow.entry_end_at || null,
+  };
+}
+
+export function saveAttemptAnswer(user, attemptId, questionId, input = {}) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const question = db
+    .prepare('SELECT * FROM exam_questions WHERE id=? AND exam_id=?')
+    .get(questionId, examRow.id);
+  if (!question) fail(404, '找不到该题目。');
+  const rawInput = input && typeof input === 'object' ? input : {};
+  const answerPayload = Object.hasOwn(rawInput, 'answer')
+    ? (rawInput.answer && typeof rawInput.answer === 'object' ? rawInput.answer : {})
+    : rawInput;
+  if (question.type === 'code') {
+    const cfg = parseJson(question.config_json, {}, 'exams.question.config');
+    const allowedLangs = Array.isArray(cfg.allowedLanguages) && cfg.allowedLanguages.length ? cfg.allowedLanguages : ['c', 'python'];
+    const lang = normalizeLanguage(answerPayload.language || allowedLangs[0] || 'c');
+    if (!lang || !allowedLangs.includes(lang)) {
+      fail(400, `本题仅允许使用：${allowedLangs.join(' / ').toUpperCase()}`);
+    }
+    const code = typeof answerPayload.code === 'string' ? answerPayload.code : '';
+    const scaffoldCheck = validateCodeScaffold(cfg, lang, code, { allowEmpty: true });
+    if (!scaffoldCheck.valid) fail(400, scaffoldCheck.error);
+  }
+  const savedAt = runTx(() => {
+    const cur = assertAttemptWritableInsideTx(attemptRow.id, examRow, question.section);
+    const at = now();
+    const written = upsertAnswerInsideTx(cur.id, question, answerPayload, at);
+    if (!written) fail(409, '该题已冻结，无法修改。');
+    db.prepare('UPDATE exam_attempts SET last_heartbeat_at=?, updated_at=? WHERE id=?').run(at, at, cur.id);
+    return at;
+  });
+  return { ok: true, savedAt };
+}
+
+export async function executeAttemptCodeAction(user, attemptId, mode, input = {}) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const payload = input && typeof input === 'object' ? input : {};
+  const questionId = String(payload.questionId || '').trim();
+  const question = db
+    .prepare("SELECT * FROM exam_questions WHERE id=? AND exam_id=? AND type='code'")
+    .get(questionId, examRow.id);
+  if (!question) fail(404, '找不到该编程题。');
+  const cfg = parseJson(question.config_json, {}, 'exams.question.config');
+  const allowedLangs = Array.isArray(cfg.allowedLanguages) && cfg.allowedLanguages.length ? cfg.allowedLanguages : ['c', 'python'];
+  const lang = normalizeLanguage(payload.language);
+  if (!lang || !allowedLangs.includes(lang)) {
+    fail(400, `本题仅允许使用：${allowedLangs.join(' / ').toUpperCase()}`);
+  }
+  const code = typeof payload.code === 'string' ? payload.code : '';
+  const scaffoldCheck = validateCodeScaffold(cfg, lang, code);
+  if (!scaffoldCheck.valid) fail(400, scaffoldCheck.error);
+
+  const phaseSnapshot = runTx(() => {
+    const cur = assertAttemptWritableInsideTx(attemptRow.id, examRow, question.section);
+    const at = now();
+    upsertAnswerInsideTx(cur.id, question, { language: lang, code }, at);
+    db.prepare('UPDATE exam_attempts SET last_heartbeat_at=?, updated_at=? WHERE id=?').run(at, at, cur.id);
+    return cur.status;
+  });
+
+  if (mode === 'compile') {
+    const result = await compileCode({ language: lang, code });
+    logExamEvent(attemptRow.id, examRow.id, user.id, phaseSnapshot, 'code_compile', `${question.title} (${lang}) -> ${result.status}`);
+    return { result };
+  }
+
+  if (mode === 'run') {
+    const result = await runCode({
+      language: lang,
+      code,
+      stdin: typeof payload.stdin === 'string' ? payload.stdin : '',
+      timeLimitMs: cfg.timeLimitMs,
+      memoryLimitMb: cfg.memoryLimitMb,
+    });
+    logExamEvent(attemptRow.id, examRow.id, user.id, phaseSnapshot, 'code_run', `${question.title} (${lang}) -> ${result.status}`);
+    return { result };
+  }
+
+  const testCases = Array.isArray(cfg.testCases) ? cfg.testCases : [];
+  const codeHash = computeCodeSubmissionHash(lang, code, cfg);
+  if (!testCases.length) {
+    const result = await runCode({
+      language: lang,
+      code,
+      stdin: cfg.sampleInput || '',
+      timeLimitMs: cfg.timeLimitMs,
+      memoryLimitMb: cfg.memoryLimitMb,
+    });
+    const stored = { ...result, codeHash, judgedAt: now(), noTestCases: true };
+    runTx(() => {
+      const cur = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attemptRow.id);
+      if (cur?.is_active && !['submitted', 'terminated_violation'].includes(cur.status) && !(question.section === 'written' && cur.written_frozen)) {
+        db.prepare('UPDATE exam_answers SET code_result_json=?, updated_at=? WHERE attempt_id=? AND question_id=? AND frozen=0 AND answer_json=?')
+          .run(JSON.stringify(stored), now(), cur.id, question.id, JSON.stringify({ language: lang, code }));
+      }
+    });
+    return { result: sanitizeCodeResultForCandidate(stored), autoScore: null };
+  }
+
+  const template = typeof cfg.starterCode?.[lang] === 'string' ? cfg.starterCode[lang] : '';
+  const judged = await judgeCode({
+    language: lang,
+    code,
+    testCases,
+    timeLimitMs: cfg.timeLimitMs,
+    memoryLimitMb: cfg.memoryLimitMb,
+  });
+  const isTransient = !judged.ok && ['BUSY', 'UNAVAILABLE'].includes(judged.status);
+  const stored = { ...judged, codeHash: isTransient ? null : codeHash, judgedAt: now() };
+  const autoScore = isScaffoldCodeAnswered(template, code) ? computeCodeScore(question, judged) : 0;
+  runTx(() => {
+    const cur = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attemptRow.id);
+    if (cur?.is_active && !['submitted', 'terminated_violation'].includes(cur.status) && !(question.section === 'written' && cur.written_frozen)) {
+      db.prepare('UPDATE exam_answers SET code_result_json=?, auto_score=?, updated_at=? WHERE attempt_id=? AND question_id=? AND frozen=0 AND answer_json=?')
+        .run(JSON.stringify(stored), autoScore, now(), cur.id, question.id, JSON.stringify({ language: lang, code }));
+    }
+  });
+  logExamEvent(attemptRow.id, examRow.id, user.id, phaseSnapshot, 'code_judge', `${question.title} (${lang}) -> ${judged.status} (${judged.passedCount}/${judged.totalCount})`);
+  return {
+    result: sanitizeCodeResultForCandidate(stored),
+    autoScore: null,
+  };
+}
+
+export async function recordAttemptViolation(user, attemptId, input = {}) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const payload = input && typeof input === 'object' ? input : {};
+  const reasonKey = Object.hasOwn(VIOLATION_REASON_LABELS, payload.reason) ? payload.reason : 'other';
+  const reasonLabel = VIOLATION_REASON_LABELS[reasonKey];
+  const detailText = String(payload.detail || reasonLabel).slice(0, 300);
+
+  const fresh = reconcileAttemptDeadlines(attemptRow, examRow);
+  if (!fresh.is_active) fail(409, '该场考卷已失效或已被重置。');
+  if (fresh.status !== 'written') {
+    return { ok: true, ignored: true, terminated: false, status: fresh.status };
+  }
+
+  const outcome = runTx(() => {
+    const current = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(fresh.id);
+    if (!current || !current.is_active || current.status !== 'written') {
+      return { ignored: true, terminated: false, status: current?.status || fresh.status };
+    }
+    saveDraftMapInsideTx(current, examRow.id, payload.drafts, 'written');
+    const nextCount = Number(current.violation_count || 0) + 1;
+    const at = now();
+    logExamEvent(current.id, examRow.id, user.id, 'written', `violation_${reasonKey}`, detailText);
+
+    if (nextCount >= Math.max(1, Number(examRow.max_violations) || 1)) {
+      db.prepare('UPDATE exam_answers SET frozen=1 WHERE attempt_id=?').run(current.id);
+      db.prepare(`
+        UPDATE exam_attempts
+        SET status='terminated_violation',
+            review_status='pending_approval',
+            written_frozen=1,
+            written_submitted_at=COALESCE(written_submitted_at, ?),
+            submitted_at=?,
+            violation_count=?,
+            terminated_reason=?,
+            last_heartbeat_at=?,
+            updated_at=?
+        WHERE id=?
+      `).run(at, at, nextCount, reasonLabel, at, at, current.id);
+      recalculateAttemptScoresInsideTx(current.id, examRow.id, { markAutoOnlyGraded: true });
+      notifyExamPendingApprovalInsideTx(examRow, current.id, user.id, `切屏强制交卷：${reasonLabel}`, at);
+      return { ignored: false, terminated: true, status: 'terminated_violation', violationCount: nextCount, terminatedReason: reasonLabel };
+    }
+
+    db.prepare('UPDATE exam_attempts SET violation_count=?, last_heartbeat_at=?, updated_at=? WHERE id=?')
+      .run(nextCount, at, at, current.id);
+    return { ignored: false, terminated: false, status: 'written', violationCount: nextCount, terminatedReason: '' };
+  });
+
+  if (outcome.terminated) {
+    await autoJudgeFrozenCodeQuestions(fresh.id, examRow.id, 'written');
+    runTx(() => {
+      recalculateAttemptScoresInsideTx(fresh.id, examRow.id, { markAutoOnlyGraded: true });
+    });
+  }
+
+  const updated = db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(fresh.id);
+  return {
+    ok: true,
+    ...outcome,
+    payload: outcome.terminated ? hydrateAttemptPayload(updated, examRow, user) : undefined,
+  };
+}
+
+export async function finishAttemptWrittenStage(user, attemptId, input = {}) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const payload = input && typeof input === 'object' ? input : {};
+  const fresh = reconcileAttemptDeadlines(attemptRow, examRow);
+  if (!fresh.is_active) fail(409, '该场考卷已被管理员重置，请刷新页面。');
+  if (fresh.status === 'practical') {
+    const judged = await reconcileAndJudgeAttempt(fresh, examRow);
+    return hydrateAttemptPayload(judged, examRow, user);
+  }
+  if (fresh.status !== 'written') {
+    fail(409, '当前考卷不在笔试阶段。');
+  }
+
+  runTx(() => {
+    const cur = assertAttemptWritableInsideTx(fresh.id, examRow, 'written');
+    saveDraftMapInsideTx(cur, examRow.id, payload.drafts, 'written');
+    const at = now();
+    db.prepare("UPDATE exam_answers SET frozen=1 WHERE attempt_id=? AND section='written'").run(cur.id);
+    logExamEvent(cur.id, examRow.id, user.id, 'written', 'written_frozen', '考生提交笔试部分，笔试答案已永久冻结');
+
+    if (examRow.has_practical) {
+      const practicalDeadline = capDeadlineIso(addMinutesIso(at, examRow.practical_duration_min), examRow.entry_end_at);
+      db.prepare(`
+        UPDATE exam_attempts
+        SET status='practical',
+            written_frozen=1,
+            written_submitted_at=?,
+            practical_started_at=?,
+            practical_deadline_at=?,
+            last_heartbeat_at=?,
+            updated_at=?
+        WHERE id=?
+      `).run(at, at, practicalDeadline, at, at, cur.id);
+      logExamEvent(cur.id, examRow.id, user.id, 'practical', 'practical_entered', '进入实机阶段，已解除切屏限制');
+    } else {
+      db.prepare(`
+        UPDATE exam_attempts
+        SET status='submitted',
+            review_status='pending_approval',
+            written_frozen=1,
+            written_submitted_at=?,
+            submitted_at=?,
+            last_heartbeat_at=?,
+            updated_at=?
+        WHERE id=?
+      `).run(at, at, at, at, cur.id);
+      logExamEvent(cur.id, examRow.id, user.id, 'written', 'submitted', '考生完成笔试并交卷');
+      notifyExamPendingApprovalInsideTx(examRow, cur.id, user.id, '已完成笔试并交卷', at);
+    }
+    recalculateAttemptScoresInsideTx(cur.id, examRow.id, { markAutoOnlyGraded: !examRow.has_practical });
+  });
+
+  await autoJudgeFrozenCodeQuestions(fresh.id, examRow.id, 'written');
+  const finalRow = runTx(() => {
+    recalculateAttemptScoresInsideTx(fresh.id, examRow.id, { markAutoOnlyGraded: !examRow.has_practical });
+    return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(fresh.id);
+  });
+  return hydrateAttemptPayload(finalRow, examRow, user);
+}
+
+export async function uploadAttemptSubmissionFile(user, attemptId, req) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const fresh = reconcileAttemptDeadlines(attemptRow, examRow);
+  if (!fresh.is_active) fail(409, '该场考卷已被重置或失效，请刷新页面。');
+  if (fresh.status !== 'practical') {
+    fail(409, fresh.status === 'written'
+      ? '笔试阶段禁止上传实机文件，请先完成笔试并进入实机阶段。'
+      : '考试已交卷，无法继续上传文件。');
+  }
+  await mkdir(join(examFilesRoot, fresh.id), { recursive: true });
+  const fileId = randomUUID();
+  const tmpPath = join(examFilesRoot, fresh.id, `.tmp-${fileId}`);
+  const parsed = await parseMultipartUploadToFile(req, tmpPath, {
+    maxFileBytes: MAX_EXAM_FILE_BYTES,
+    allowedFields: new Set(['questionId']),
+  });
+
+  const questionId = String(parsed.fields.questionId || '').trim();
+  const question = db
+    .prepare("SELECT * FROM exam_questions WHERE id=? AND exam_id=? AND section='practical'")
+    .get(questionId, examRow.id);
+  if (!question) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    fail(404, '找不到对应的实机题目。');
+  }
+  const cfg = parseJson(question.config_json, {}, 'exams.question.config');
+  const allowedExt = question.type === 'file_upload'
+    ? (cfg.allowedExtensions || FILE_PRESETS.all.extensions)
+    : FILE_PRESETS.embedded.extensions;
+  const maxFilesForQ = question.type === 'file_upload' ? (Number(cfg.maxFiles) || 10) : 5;
+  const maxFileBytesForQ = question.type === 'file_upload'
+    ? Math.min(MAX_EXAM_FILE_BYTES, (Number(cfg.maxFileMb) || 100) * 1024 * 1024)
+    : MAX_EXAM_FILE_BYTES;
+
+  if (parsed.sizeBytes > maxFileBytesForQ) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    fail(413, `单文件不能超过 ${Math.round(maxFileBytesForQ / 1024 / 1024)} MiB。`);
+  }
+  if (!isAllowedUploadExt(parsed.fileName, allowedExt)) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    fail(400, `不支持该文件格式（${extractFileExt(parsed.fileName) || '无扩展名'}）。本题允许格式：${allowedExt.join(' ')}`);
+  }
+
+  const storageName = `${fresh.id}/${fileId}.bin`;
+  const finalPath = join(examFilesRoot, storageName);
+  const ext = extractFileExt(parsed.fileName);
+  let committed = false;
+
+  try {
+    await rename(tmpPath, finalPath);
+    const record = runTx(() => {
+      const cur = assertAttemptWritableInsideTx(fresh.id, examRow, 'practical');
+      const totals = db
+        .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM exam_submission_files WHERE attempt_id=?')
+        .get(cur.id);
+      if (Number(totals.cnt) >= MAX_ATTEMPT_FILE_COUNT) {
+        fail(400, `单场考试最多上传 ${MAX_ATTEMPT_FILE_COUNT} 个实机文件。`);
+      }
+      if (Number(totals.bytes) + parsed.sizeBytes > MAX_ATTEMPT_TOTAL_FILE_BYTES) {
+        fail(413, `实机文件总大小不能超过 ${Math.round(MAX_ATTEMPT_TOTAL_FILE_BYTES / 1024 / 1024)} MiB。`);
+      }
+      const qCnt = db
+        .prepare('SELECT COUNT(*) AS cnt FROM exam_submission_files WHERE attempt_id=? AND question_id=?')
+        .get(cur.id, question.id).cnt;
+      if (Number(qCnt) >= maxFilesForQ) {
+        fail(400, `本题最多上传 ${maxFilesForQ} 个文件，请先删除旧文件后再重传。`);
+      }
+      const at = now();
+      db.prepare(`
+        INSERT INTO exam_submission_files(id, attempt_id, question_id, user_id, original_name, ext, mime_type, size_bytes, sha256, storage_name, created_at)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(fileId, cur.id, question.id, user.id, parsed.fileName, ext, parsed.mimeType, parsed.sizeBytes, parsed.sha256, storageName, at);
+      db.prepare('UPDATE exam_attempts SET last_heartbeat_at=?, updated_at=? WHERE id=?').run(at, at, cur.id);
+      logExamEvent(cur.id, examRow.id, user.id, 'practical', 'file_uploaded', `${question.title}: ${parsed.fileName} (${parsed.sizeBytes} B)`);
+      return db.prepare('SELECT * FROM exam_submission_files WHERE id=?').get(fileId);
+    });
+    committed = true;
+
+    return {
+      file: {
+        id: record.id,
+        attemptId: record.attempt_id,
+        questionId: record.question_id,
+        originalName: record.original_name,
+        ext: record.ext,
+        sizeBytes: record.size_bytes,
+        sha256: record.sha256,
+        url: `/api/exams/files/${encodeURIComponent(record.id)}`,
+        createdAt: record.created_at,
+      },
+    };
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    if (!committed) {
+      await rm(finalPath, { force: true }).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+export async function deleteAttemptSubmissionFile(user, attemptId, fileId) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const deletedRow = runTx(() => {
+    const cur = assertAttemptWritableInsideTx(attemptRow.id, examRow, 'practical');
+    const fileRow = db
+      .prepare('SELECT * FROM exam_submission_files WHERE id=? AND attempt_id=?')
+      .get(fileId, cur.id);
+    if (!fileRow) fail(404, '找不到该文件。');
+    db.prepare('DELETE FROM exam_submission_files WHERE id=? AND attempt_id=?').run(fileRow.id, cur.id);
+    logExamEvent(cur.id, examRow.id, user.id, 'practical', 'file_deleted', fileRow.original_name);
+    return fileRow;
+  });
+  await rm(join(examFilesRoot, deletedRow.storage_name), { force: true }).catch(() => {});
+  return { ok: true };
+}
+
+export async function submitExamAttempt(user, attemptId, input = {}) {
+  const { attemptRow, examRow } = loadAttemptContext(user, attemptId, { requireOwner: true });
+  const payload = input && typeof input === 'object' ? input : {};
+  const fresh = reconcileAttemptDeadlines(attemptRow, examRow);
+  if (!fresh.is_active) fail(409, '该场考卷已被管理员重置，请刷新页面。');
+  if (['submitted', 'terminated_violation'].includes(fresh.status)) {
+    const judged = await reconcileAndJudgeAttempt(fresh, examRow);
+    return hydrateAttemptPayload(judged, examRow, user);
+  }
+  if (fresh.status === 'written' && examRow.has_practical) {
+    fail(409, '本场考试包含实机阶段，请先点击「完成笔试，进入实机」。');
+  }
+
+  const activeSection = fresh.status === 'practical' ? 'practical' : 'written';
+  runTx(() => {
+    const cur = assertAttemptWritableInsideTx(fresh.id, examRow, activeSection);
+    saveDraftMapInsideTx(cur, examRow.id, payload.drafts, activeSection);
+    const at = now();
+    db.prepare('UPDATE exam_answers SET frozen=1 WHERE attempt_id=?').run(cur.id);
+    db.prepare(`
+      UPDATE exam_attempts
+      SET status='submitted',
+          review_status='pending_approval',
+          written_frozen=1,
+          written_submitted_at=COALESCE(written_submitted_at, ?),
+          submitted_at=?,
+          last_heartbeat_at=?,
+          updated_at=?
+      WHERE id=?
+    `).run(at, at, at, at, cur.id);
+    logExamEvent(cur.id, examRow.id, user.id, cur.status, 'submitted', '考生确认最终交卷');
+    recalculateAttemptScoresInsideTx(cur.id, examRow.id, { markAutoOnlyGraded: true });
+    notifyExamPendingApprovalInsideTx(examRow, cur.id, user.id, '已完成全部考核并交卷', at);
+  });
+
+  await autoJudgeFrozenCodeQuestions(fresh.id, examRow.id, activeSection);
+  const finalized = runTx(() => {
+    recalculateAttemptScoresInsideTx(fresh.id, examRow.id, { markAutoOnlyGraded: true });
+    return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(fresh.id);
+  });
+  return hydrateAttemptPayload(finalized, examRow, user);
 }

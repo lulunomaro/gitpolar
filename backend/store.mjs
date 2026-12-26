@@ -1,25 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dataRoot, dbPath } from './config.mjs';
+import { db, now } from './core/db.mjs';
 import { prepareFeishuAccounts } from './feishu-access.mjs';
 import { ensureColumn } from './core/migrations.mjs';
 import { ensureAdminRoleTables } from './core/schema-org.mjs';
 
-export { ensureColumn };
-mkdirSync(dataRoot, { recursive: true });
-export const db = new DatabaseSync(dbPath);
-db.exec('PRAGMA busy_timeout=5000');
-// Concurrent starters can hold read locks while both try to enable WAL. Retry the mode switch outside a transaction.
-const deadline = Date.now() + 5000;
-for (;;) {
-  try { db.exec('PRAGMA journal_mode=WAL'); break; }
-  catch (error) {
-    if ((error.errcode & 255) !== 5 || Date.now() >= deadline) throw error;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-}
+export { db, now, ensureColumn };
 db.exec(`
-  PRAGMA foreign_keys=ON;
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT, github_id INTEGER UNIQUE, display_name TEXT NOT NULL DEFAULT '',
@@ -62,7 +47,6 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS preferences (user_id INTEGER NOT NULL REFERENCES users(id), repo_id TEXT NOT NULL REFERENCES repos(id), kind TEXT NOT NULL CHECK(kind IN ('star','watch')), PRIMARY KEY(user_id,repo_id,kind));
   CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 `);
-export const now = () => new Date().toISOString();
 ensureColumn('users', 'club_office', "TEXT NOT NULL DEFAULT '' CHECK(club_office IN ('','项管','社长','副社长'))");
 ensureColumn('sessions', 'provider', "TEXT NOT NULL DEFAULT 'local'");
 ensureColumn('repos', 'kind', "TEXT NOT NULL DEFAULT 'files'");

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -9,14 +9,29 @@ import { DatabaseSync } from 'node:sqlite';
 const scriptPath = resolve(import.meta.dirname, '..', 'deploy', 'ubuntu', 'gitpolar-backup.py');
 const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
 
+function relaxPermissionsForWindowsCleanup(dir) {
+  try {
+    chmodSync(dir, 0o700);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const target = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        relaxPermissionsForWindowsCleanup(target);
+      } else {
+        try { chmodSync(target, 0o600); } catch {}
+      }
+    }
+  } catch {}
+}
+
 test('gitpolar-backup creates online WAL-safe snapshot, verifies SHA256 + integrity, and preserves all legacy backups', () => {
   const workDir = mkdtempSync(join(tmpdir(), 'gitpolar-backup-test-'));
+  let db = null;
   try {
     const dbPath = join(workDir, 'gitpolar.sqlite');
     const backupRoot = join(workDir, 'backups');
     const releasesDir = join(workDir, 'releases');
 
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
     db.exec('PRAGMA journal_mode=WAL;');
     db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);');
     db.prepare('INSERT INTO items (name) VALUES (?), (?)').run('bolt-m3', 'carbon-plate');
@@ -70,9 +85,13 @@ test('gitpolar-backup creates online WAL-safe snapshot, verifies SHA256 + integr
     assert.equal(listOut.structured_snapshots_count, 2);
     assert.equal(listOut.preserved_releases_count, 1);
     assert.ok(existsSync(join(backupRoot, 'legacy-20261201.sqlite')));
-
-    db.close();
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    if (db) {
+      try { db.close(); } catch {}
+    }
+    if (process.platform === 'win32') {
+      relaxPermissionsForWindowsCleanup(workDir);
+    }
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

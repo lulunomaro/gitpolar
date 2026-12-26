@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,8 +9,8 @@ process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = tempDataDir;
 process.env.APP_ORIGIN = 'http://127.0.0.1:4317';
 
-const { db, now } = await import('../backend/store.mjs');
-const { HttpError, MCP_INTERNAL_AUTH, body, json } = await import('../backend/auth.mjs');
+const { db } = await import('../backend/store.mjs');
+const { HttpError } = await import('../backend/auth.mjs');
 const {
   BoundedSlidingWindowLimiter,
   assertMcpObjectArgs,
@@ -287,6 +287,42 @@ test('createMcpTransportHandler covers /mcp batching, DELETE 204, protocol 2025-
     await assert.rejects(() => handler(throttledEx.req, throttledEx.res, {}), err => err instanceof HttpError && err.status === 429);
     assert.ok(Number(throttledEx.res.getHeader('retry-after')) >= 1);
 
+    // 2b. Behind loopback reverse proxy (127.0.0.1), one client hitting 429 MUST NOT block another public client IP!
+    for (let i = 0; i < 3; i += 1) {
+      const badProxied = createMockHttpExchange({
+        method: 'POST',
+        ip: '127.0.0.1',
+        headers: {
+          'x-forwarded-for': '203.0.113.10',
+          authorization: `Bearer gpu_mcp_proxy_wrong_${i}`,
+        },
+        rawBody: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      });
+      await assert.rejects(() => handler(badProxied.req, badProxied.res, {}), err => err instanceof HttpError && err.status === 401);
+    }
+    const blockedProxied = createMockHttpExchange({
+      method: 'POST',
+      ip: '127.0.0.1',
+      headers: {
+        'x-forwarded-for': '203.0.113.10',
+        authorization: `Bearer ${mat.plaintextToken}`,
+      },
+      rawBody: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    await assert.rejects(() => handler(blockedProxied.req, blockedProxied.res, {}), err => err instanceof HttpError && err.status === 429);
+
+    const unaffectedProxied = createMockHttpExchange({
+      method: 'POST',
+      ip: '127.0.0.1',
+      headers: {
+        'x-forwarded-for': '203.0.113.20',
+        authorization: `Bearer ${mat.plaintextToken}`,
+      },
+      rawBody: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    await handler(unaffectedProxied.req, unaffectedProxied.res, {});
+    assert.equal(unaffectedProxied.readResult().status, 200);
+
     // 3. Batch JSON-RPC (initialize 2025-06-18 + resources/list + prompts/list + notification + array-returning tool + scope-denied tool)
     const oldExpiredIso = new Date(Date.now() - 120 * 86400_000).toISOString();
     db.prepare(`
@@ -411,6 +447,8 @@ test('internal-call explicit allowlist deterministically rejects unlisted/admin/
     { method: 'GET', pathname: '/api/brand-new-unlisted-endpoint' },
     { method: 'GET', pathname: '/api/tasks/../admin/overview' },
     { method: 'GET', pathname: '/api/tasks/%2e%2e/admin' },
+    { method: 'GET', pathname: '/api/notifications/conversations/foo%2Fmembers%2F1' },
+    { method: 'GET', pathname: '/api/tasks/%252e%252e%252fadmin' },
     { method: 'GET', pathname: '/api/tasks\\12' },
     { method: 'GET', pathname: '/api/tasks/\0' },
     { method: 'GET', pathname: '/mcp' },
@@ -508,46 +546,80 @@ test('internal-call explicit allowlist deterministically rejects unlisted/admin/
       err => err instanceof HttpError && err.status === 403,
     );
 
-    // 4. Lightweight in-process HTTP adapter handles DIRECT_PASS_THROUGH & JSON body round-trip without Readable.from
-    const mockRuntime = {
-      async api(req, res, pathname, params) {
-        assert.equal(req[MCP_INTERNAL_AUTH]?.user?.username, 'ec-member');
-        if (pathname === '/api/exams/fallback-exam') {
-          return json(res, { viaAdapter: true, manage: params.get('manage') });
-        }
-        if (pathname === '/api/tasks' && req.method === 'POST') {
-          const parsed = await body(req);
-          return json(res, { createdTitle: parsed.title, createdAt: now() }, 201);
-        }
-        res.writeHead(204).end();
-      },
-    };
-
-    const fallbackRes = await caller(memberCtx, mockRuntime, {
-      method: 'GET',
-      pathname: '/api/exams/fallback-exam',
-      query: { manage: '1' },
+    // 4. Chained direct services support seamless DIRECT_PASS_THROUGH handoff without ever touching runtime.api,
+    //    and any allowed route without an active direct service deterministically fails with 501 (fake HTTP stream retired)
+    const unregisterSecondary = caller.registerDirectService('GET', /^\/api\/exams\/([^/]+)$/, async ({ user, query, match }) => {
+      if (match[1] === 'unhandled-exam') return DIRECT_PASS_THROUGH;
+      return {
+        chainedFromPassThrough: true,
+        examId: match[1],
+        viewer: user.username,
+        manage: query.manage,
+      };
     });
-    assert.deepEqual(fallbackRes, { viaAdapter: true, manage: '1' });
 
-    const postRes = await caller(memberCtx, mockRuntime, {
-      method: 'POST',
-      pathname: '/api/tasks',
-      jsonBody: { title: '直调适配层联调任务' },
-    });
-    assert.equal(postRes.createdTitle, '直调适配层联调任务');
+    try {
+      const chainedRes = await caller(memberCtx, unexpectedRuntime, {
+        method: 'GET',
+        pathname: '/api/exams/fallback-exam',
+        query: { manage: '1' },
+      });
+      assert.deepEqual(chainedRes, {
+        chainedFromPassThrough: true,
+        examId: 'fallback-exam',
+        viewer: 'ec-member',
+        manage: '1',
+      });
+      assert.equal(apiCalled, false);
+    } finally {
+      unregisterSecondary();
+    }
 
-    // 5. Oversized internal response (> maxResponseBytes) deterministically throws 413 without unhandled stream error
-    const cappedCaller = createInternalApiCaller({ maxResponseBytes: 128 });
-    const hugeRuntime = {
-      async api(_req, res) {
-        return json(res, { payload: 'x'.repeat(512) });
-      },
-    };
+    // When all matching direct services return DIRECT_PASS_THROUGH, or no direct service is registered,
+    // caller deterministically throws 501 without falling back to any fake HTTP stream
     await assert.rejects(
-      () => cappedCaller(memberCtx, hugeRuntime, { method: 'GET', pathname: '/api/tasks' }),
-      err => err instanceof HttpError && err.status === 413,
+      () => caller(memberCtx, unexpectedRuntime, {
+        method: 'GET',
+        pathname: '/api/exams/fallback-exam',
+        query: { manage: '1' },
+      }),
+      err => err instanceof HttpError && err.status === 501,
     );
+    await assert.rejects(
+      () => caller(memberCtx, unexpectedRuntime, {
+        method: 'POST',
+        pathname: '/api/tasks',
+        jsonBody: { title: '未注册直调服务应返回501' },
+      }),
+      err => err instanceof HttpError && err.status === 501,
+    );
+    assert.equal(apiCalled, false);
+
+    // 5. Direct service returning oversized payload (> maxResponseBytes) deterministically throws HttpError(413)
+    const cappedCaller = createInternalApiCaller({ maxResponseBytes: 128, useGlobalServices: false });
+    cappedCaller.registerDirectService('GET', '/api/tasks', () => ({ payload: 'x'.repeat(512) }));
+    cappedCaller.registerDirectService('GET', '/api/warehouse', () => 's'.repeat(256));
+    cappedCaller.registerDirectService('GET', '/api/inbox', () => Buffer.alloc(256, 0x61));
+    cappedCaller.registerDirectService('GET', '/api/pulls', () => new Uint8Array(256));
+    cappedCaller.registerDirectService('GET', '/api/albums', () => ({ ok: true }));
+
+    for (const oversizedPath of ['/api/tasks', '/api/warehouse', '/api/inbox', '/api/pulls']) {
+      await assert.rejects(
+        () => cappedCaller(memberCtx, unexpectedRuntime, { method: 'GET', pathname: oversizedPath }),
+        err => err instanceof HttpError && err.status === 413,
+        `expected 413 for oversized direct payload on ${oversizedPath}`,
+      );
+    }
+    assert.deepEqual(
+      await cappedCaller(memberCtx, unexpectedRuntime, { method: 'GET', pathname: '/api/albums' }),
+      { ok: true },
+    );
+    assert.equal(apiCalled, false);
+
+    // 6. Source-level guard: confirm legacy fake HTTP stream & pseudo-request helpers are completely absent
+    const internalCallSource = readFileSync(new URL('../backend/core/internal-call.mjs', import.meta.url), 'utf8');
+    assert.equal(internalCallSource.includes('MemoryApiResponse'), false);
+    assert.equal(internalCallSource.includes('createLightweightInternalRequest'), false);
   } finally {
     unregisterGlobal();
     unregisterIllegal();

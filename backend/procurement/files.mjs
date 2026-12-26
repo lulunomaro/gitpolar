@@ -15,6 +15,7 @@ import { origin, originAliases } from '../config.mjs';
 import { body, contentDisposition, fail, requireOrigin } from '../auth.mjs';
 import { db, now } from '../store.mjs';
 import { isFullSiteAdmin } from '../core/authz.mjs';
+import { detectRasterImageFormat, streamRawUploadToFile } from '../core/upload.mjs';
 import { importItemLimit, importLimit, parseProcurementImport } from '../procurement-import.mjs';
 import {
   disciplineIds,
@@ -528,7 +529,9 @@ export async function flushPendingFileDeletes(extraIds = []) {
 }
 
 export function isValidPng(bytes) {
-  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(pngMagic)) return false;
+  if (!Buffer.isBuffer(bytes) || bytes.length < 33 || detectRasterImageFormat(bytes)?.mime !== 'image/png') {
+    return false;
+  }
   let offset = 8;
   let sawIhdr = false;
   let sawIdat = false;
@@ -572,7 +575,9 @@ export function isValidPng(bytes) {
 }
 
 export function isValidJpeg(bytes) {
-  if (bytes.length < 20 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  if (!Buffer.isBuffer(bytes) || bytes.length < 20 || detectRasterImageFormat(bytes)?.mime !== 'image/jpeg') {
+    return false;
+  }
   let offset = 2;
   let sawSof = false;
   let sawSos = false;
@@ -642,8 +647,7 @@ export function isValidJpeg(bytes) {
 }
 
 export function isValidWebp(bytes) {
-  if (bytes.length < 20) return false;
-  if (bytes.subarray(0, 4).toString('ascii') !== 'RIFF' || bytes.subarray(8, 12).toString('ascii') !== 'WEBP') {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 20 || detectRasterImageFormat(bytes)?.mime !== 'image/webp') {
     return false;
   }
   const riffSize = bytes.readUInt32LE(4);
@@ -692,9 +696,9 @@ export function isValidWebp(bytes) {
 }
 
 export function isValidGif(bytes) {
-  if (bytes.length < 20) return false;
-  const head = bytes.subarray(0, 6).toString('ascii');
-  if (head !== 'GIF87a' && head !== 'GIF89a') return false;
+  if (!Buffer.isBuffer(bytes) || bytes.length < 20 || detectRasterImageFormat(bytes)?.mime !== 'image/gif') {
+    return false;
+  }
   const width = bytes.readUInt16LE(6);
   const height = bytes.readUInt16LE(8);
   if (!width || !height || width > maxImageDimension || height > maxImageDimension) return false;
@@ -751,13 +755,19 @@ export function isValidGif(bytes) {
   return sawImage && sawTrailer;
 }
 
+const IMAGE_FORMAT_VALIDATORS = {
+  'image/png': isValidPng,
+  'image/jpeg': isValidJpeg,
+  'image/webp': isValidWebp,
+  'image/gif': isValidGif,
+};
+
 export function detectImageFormat(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length < 20) return null;
-  if (isValidPng(bytes)) return { mime: 'image/png', ext: '.png', exts: ['.png'] };
-  if (isValidJpeg(bytes)) return { mime: 'image/jpeg', ext: '.jpg', exts: ['.jpg', '.jpeg'] };
-  if (isValidWebp(bytes)) return { mime: 'image/webp', ext: '.webp', exts: ['.webp'] };
-  if (isValidGif(bytes)) return { mime: 'image/gif', ext: '.gif', exts: ['.gif'] };
-  return null;
+  const format = detectRasterImageFormat(bytes);
+  if (!format) return null;
+  const validate = IMAGE_FORMAT_VALIDATORS[format.mime];
+  return validate && validate(bytes) ? format : null;
 }
 
 export function detectInvoiceFormat(bytes, ext) {
@@ -849,33 +859,21 @@ export async function upload(req, params, owner) {
       : kind === 'invoice'
         ? '单份发票文件上限为 32 MiB。'
         : '附件大小上限为 64 MiB。';
-  if (Number(req.headers['content-length']) > limit) fail(413, limitMsg);
-  if (/^(application\/json|multipart\/form-data)\b/i.test(req.headers['content-type'] || '')) {
-    fail(415, '请直接发送文件字节。');
-  }
   const id = randomUUID();
   const path = join(fileDirectory, id);
   await mkdir(fileDirectory, { recursive: true });
-  const handle = await open(path, 'wx', 0o600);
-  const digest = createHash('sha256');
-  let size = 0;
-  async function* chunks() {
-    // Keep the connection available for the 413 response when a chunked upload crosses the limit.
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      size += chunk.length;
-      if (size > limit) fail(413, limitMsg);
-      digest.update(chunk);
-      yield chunk;
-    }
-    if (size === 0) fail(400, '文件为空。');
-  }
+  const { sizeBytes: size, sha256, headBytes } = await streamRawUploadToFile(req, path, {
+    maxBytes: limit,
+    limitMessage: limitMsg,
+    emptyMessage: '文件为空。',
+    rejectContentTypes: /^(application\/json|multipart\/form-data)\b/i,
+    rejectContentTypeMessage: '请直接发送文件字节。',
+    openFlags: 'wx',
+    fileMode: 0o600,
+    fsync: true,
+    headBytesLen: 32,
+  });
   try {
-    try {
-      await handle.writeFile(chunks());
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
     let mimeType = '';
     if (kind === 'gerber') {
       let entries = 0;
@@ -908,7 +906,7 @@ export async function upload(req, params, owner) {
       }
       if (!realFiles) fail(400, 'Gerber 压缩包内没有有效的制板文件。');
     } else if (kind === 'image') {
-      const detected = detectImageFormat(await readFile(path));
+      const detected = detectRasterImageFormat(headBytes) ? detectImageFormat(await readFile(path)) : null;
       if (!detected) fail(400, '无法识别图片内容，请上传有效的 PNG、JPG、WebP 或 GIF 图片。');
       mimeType = detected.mime;
       const curExt = extname(name).toLowerCase();
@@ -930,7 +928,6 @@ export async function upload(req, params, owner) {
     }
     // Registration follows a complete write and a second credential check on long uploads.
     if (account(req).id !== owner.id) fail(403, '上传账号已变更。');
-    const sha256 = digest.digest('hex');
     db.prepare('INSERT INTO pc_files(id,owner_id,name,size,sha256,created_at,mime_type) VALUES(?,?,?,?,?,?,?)').run(
       id,
       owner.id,
@@ -951,7 +948,7 @@ export async function upload(req, params, owner) {
       },
     };
   } catch (error) {
-    req.resume();
+    req.resume?.();
     await unlink(path).catch(() => {});
     throw error;
   }

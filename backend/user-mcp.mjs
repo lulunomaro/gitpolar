@@ -3,7 +3,7 @@
  * @brief      Gitpolar 全员个人工作区 MCP 服务（/mcp）与自助/管理令牌门面。
  * @note       1. 聚合 backend/mcp/user-tools/*.mjs 的 11 个领域工具模块（共 41 个工具）；
  *             2. 统一委托 backend/core/mcp-engine.mjs 承载有界滑动窗口限流、协议协商、批量 RPC 与节流审计；
- *             3. 内部 API 调用全部经由 backend/mcp/internal-caller.mjs 显式白名单网关隔离，物理阻断管理后台与固件烧录。
+ *             3. 全部 11 个业务域工具均已零流直调对应领域 Service（已彻底退役过渡期假 HTTP 流），入口内置账号与职务隔离。
  */
 
 import { createMcpTransportHandler, parseMcpJsonArray } from './core/mcp-engine.mjs';

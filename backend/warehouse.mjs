@@ -181,8 +181,7 @@ async function readPhotoBytes(req) {
   return Buffer.concat(chunks,size);
 }
 
-async function readPhoto(req) {
-  const bytes = await readPhotoBytes(req);
+async function convertPhotoBytes(bytes) {
   const python = process.env.GITPOLAR_ALBUM_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const conversion = convertPhoto(python,[photoScript],{encoding:'buffer',windowsHide:true,timeout:30000,maxBuffer:photoLimit});
   // 解码进程提前退出时，由下方的进程结果统一报告原因。
@@ -195,6 +194,10 @@ async function readPhoto(req) {
       fail(503,'照片处理服务暂不可用，请稍后重试。');
     fail(422,'无法读取照片，请选择有效的 JPEG、PNG 或 WebP 图片。');
   }
+}
+
+async function readPhoto(req) {
+  return convertPhotoBytes(await readPhotoBytes(req));
 }
 
 function receiveItem(user, itemId, location, id, eventPrefix = '') {
@@ -245,6 +248,7 @@ async function storeReceipt(req,user,itemId,location,photo,trustedActor = null,e
       await file.sync();
     } finally { await file.close(); }
     result = transaction(() => {
+      if (trustedActor && !getUser(user.id)) fail(403,'登录账号已失效。');
       const actor = trustedActor || account(req);
       if (actor.id !== user.id) fail(403,'登录账号已变更，请重新入库。');
       return receiveItem(actor,itemId,location,id,eventPrefix);
@@ -280,6 +284,90 @@ configureWarehouseAiJobs({
     if (!actor) fail(403,'登录账号已失效。');
     const membership = await procurementMembership(actor);
     return batchReceive(actor, null, itemIds, location, jpeg, { ...actor, membership }, 'AI 自动入库 · ');
+  },
+});
+
+function parseBatchItemIds(itemIds) {
+  let rawIds;
+  if (Array.isArray(itemIds)) {
+    if (itemIds.some(value => typeof value !== 'string')) fail(400,'请提供 1 至 50 个有效物料 ID。');
+    rawIds = itemIds.map(value => value.trim());
+  } else if (typeof itemIds === 'string') {
+    rawIds = itemIds.split(',').map(value => value.trim()).filter(Boolean);
+  } else {
+    fail(400,'请提供 1 至 50 个有效物料 ID。');
+  }
+  if (!rawIds.length || rawIds.length > 50 || rawIds.some(value => !/^[\w-]+$/.test(value))) {
+    fail(400,'请提供 1 至 50 个有效物料 ID。');
+  }
+  return rawIds;
+}
+
+function parseReceiveLocation(location = '') {
+  if (location === null || location === undefined) return '';
+  if (typeof location !== 'string') fail(400,'库位最多 160 字。');
+  const trimmed = location.trim();
+  if (trimmed.length > 160 || trimmed.includes('\0')) fail(400,'库位最多 160 字。');
+  return trimmed;
+}
+
+function normalizePhotoInput(photo) {
+  if (photo === null || photo === undefined) fail(400,'请上传照片或使用手机拍照。');
+  let bytes;
+  if (Buffer.isBuffer(photo)) {
+    bytes = photo;
+  } else if (photo instanceof Uint8Array) {
+    bytes = Buffer.from(photo.buffer, photo.byteOffset, photo.byteLength);
+  } else if (typeof photo === 'string') {
+    const trimmed = photo.trim();
+    if (!trimmed) fail(400,'请上传照片或使用手机拍照。');
+    const rawBase64 = trimmed.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(rawBase64)) {
+      fail(422,'无法读取照片，请选择有效的 JPEG、PNG 或 WebP 图片。');
+    }
+    bytes = Buffer.from(rawBase64, 'base64');
+  } else {
+    fail(422,'无法读取照片，请选择有效的 JPEG、PNG 或 WebP 图片。');
+  }
+  if (!bytes.length) fail(400,'请上传照片或使用手机拍照。');
+  if (bytes.length > photoLimit) fail(413,'每张入库照片最多 16 MiB。');
+  return bytes;
+}
+
+async function resolveWarehouseActor(user) {
+  if (!user || typeof user !== 'object' || !user.id) fail(401,'请先登录。');
+  const stored = getUser(user.id);
+  if (!stored) fail(401,'登录账号已失效。');
+  if (stored.disabled || user.disabled) fail(403,'账号已停用。');
+  if (stored.agency || user.agency || stored.role === 'agency' || user.role === 'agency') {
+    fail(403,'外协账号无权访问仓库入库。');
+  }
+  const signed = {
+    ...stored,
+    ...user,
+    id: stored.id,
+    username: stored.username,
+    name: stored.name || stored.displayName || stored.display_name || user.name || stored.username,
+    personalOnly: Boolean(stored.personalOnly || user.personalOnly),
+    superAdmin: Boolean(stored.superAdmin || user.superAdmin),
+  };
+  const membership = await procurementMembership(signed);
+  return { ...signed, membership };
+}
+
+export const warehouseService = Object.freeze({
+  async list(user) {
+    const actor = await resolveWarehouseActor(user);
+    return transaction(() => warehouseLists(actor), false);
+  },
+  async batchReceive(user, options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) fail(400,'请提交 JSON 对象。');
+    const { itemIds, location = '', photo = null } = options;
+    const actor = await resolveWarehouseActor(user);
+    const rawIds = parseBatchItemIds(itemIds);
+    const cleanLocation = parseReceiveLocation(location);
+    const jpeg = await convertPhotoBytes(normalizePhotoInput(photo));
+    return batchReceive(actor, null, rawIds, cleanLocation, jpeg, actor);
   },
 });
 

@@ -1,11 +1,11 @@
 /**
  * @file       schema-org.mjs
  * @brief      跨模块共享组织与职责基础表单一事实源（零业务模块依赖）。
- * @note       仅依赖 ../store.mjs 与 ./tx.mjs，打破 auth -> bit-learner -> org-duties 循环依赖；
+ * @note       仅单向依赖 ./db.mjs 与 ./tx.mjs，严格无环；
  *             通过 sqlite_master 实时核验表与哨兵行，既避免重复获取写锁，又兼容单测任意时刻重建/删表。
  */
 
-import { db } from '../store.mjs';
+import { db } from './db.mjs';
 import { runTx } from './tx.mjs';
 
 function hasRoutingTable() {

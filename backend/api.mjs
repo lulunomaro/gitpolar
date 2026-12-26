@@ -12,7 +12,7 @@ import { serialBridgeApi } from './serial-bridge.mjs';
 import { userMcpSelfApi } from './user-mcp.mjs';
 import { db, getUser, userCount } from './store.mjs';
 import { namespace, githubConfigured, cookieName, authProvider, personalWorkspacesEnabled } from './config.mjs';
-import { requestOrigin } from './request-origin.mjs';
+import { requestOrigin, resolveClientIp } from './request-origin.mjs';
 import { authenticate, restoreBrowserSession, requireAuth, requireOrigin, body, json, fail, createUser, checkPassword, newSession, newToken, cookies, hash, setCookie } from './auth.mjs';
 import { namePattern, createRepository, describe, canContribute } from './git.mjs';
 import { availableRepoGroups, selectableRepoGroups, userGroups, hasDirectoryGroups } from './repo-groups.mjs';
@@ -129,7 +129,7 @@ export async function api(req, res, pathname, params, changed, events) {
     requireOrigin(req);
     const values = await body(req);
     const username = typeof values.username === 'string' ? values.username.trim() : '';
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = resolveClientIp(req);
     const limit = checkAgencyLoginLimit(ip, username);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfter));
@@ -151,7 +151,7 @@ export async function api(req, res, pathname, params, changed, events) {
     requireOrigin(req);
     const values = await body(req);
     const username = typeof values.username === 'string' ? values.username.trim() : '';
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = resolveClientIp(req);
     const limit = checkBitLearnerLoginLimit(ip, username);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfter));

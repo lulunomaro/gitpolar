@@ -1,6 +1,6 @@
-import { db } from './store.mjs';
+import { db, repository } from './store.mjs';
 import { body, fail, json, requireAuth } from './auth.mjs';
-import { branches, git, fileContent, resolveRef } from './git.mjs';
+import { branches, canContribute, git, fileContent, resolveRef } from './git.mjs';
 import { canManage, field, inboxSettings, requireManager } from './collab-store.mjs';
 import { forkNetwork, forkRepository, prepareContribution } from './forks.mjs';
 import { createPull, listPulls, pullDetail, actOnPull } from './code-pulls.mjs';
@@ -17,16 +17,20 @@ import {
 } from './ci.mjs';
 import { createNotification, getSiteAdminIds, getUserDisplayName, notifyRepoChange } from './notifications.mjs';
 
+function queryCollabInbox(user) {
+  const items = db
+    .prepare(
+      `SELECT n.id,r.name AS repo,n.kind,n.number,n.title,n.reason,n.unread,n.updated_at FROM collab_inbox n JOIN repos r ON r.id=n.repo_id WHERE n.user_id=? AND r.status='ready' ORDER BY n.updated_at DESC`,
+    )
+    .all(user.id);
+  return { items, settings: inboxSettings(user.id) };
+}
+
 export async function globalCollab(req, res, path) {
   const user = requireAuth(req, res);
   if (path === '/api/pulls' && req.method === 'GET') return json(res, { pulls: await listPulls() });
   if (path === '/api/inbox' && req.method === 'GET') {
-    const items = db
-      .prepare(
-        `SELECT n.id,r.name AS repo,n.kind,n.number,n.title,n.reason,n.unread,n.updated_at FROM collab_inbox n JOIN repos r ON r.id=n.repo_id WHERE n.user_id=? AND r.status='ready' ORDER BY n.updated_at DESC`,
-      )
-      .all(user.id);
-    return json(res, { items, settings: inboxSettings(user.id) });
+    return json(res, queryCollabInbox(user));
   }
   fail(404, '找不到该协作接口。');
 }
@@ -288,3 +292,138 @@ export async function repoCollab(req, res, repo, user, action, params, changed) 
   }
   fail(405, '不支持此仓库操作。');
 }
+
+const noopChanged = () => {};
+
+function resolveChanged(changed) {
+  if (typeof changed === 'function') return changed;
+  if (changed && typeof changed === 'object' && typeof changed.changed === 'function') {
+    return changed.changed;
+  }
+  return noopChanged;
+}
+
+function asCollabObject(input) {
+  return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+}
+
+function toCollabSearchParams(query) {
+  if (query instanceof URLSearchParams) return query;
+  const params = new URLSearchParams();
+  if (!query || typeof query !== 'object') return params;
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, String(value));
+    }
+  }
+  return params;
+}
+
+export function assertCollabActor(user) {
+  if (!user?.id) fail(401, '请登录或使用 gitpolar 访问令牌。');
+  if (user.personalOnly || user.agency) {
+    fail(403, '个人工作区或外部协作账号无权访问团队仓库协作功能。');
+  }
+  return user;
+}
+
+function resolveCollabRepo(repoName) {
+  if (typeof repoName !== 'string' || !repoName) fail(404, '找不到该仓库。');
+  const repo = repository(repoName);
+  if (!repo) fail(404, '找不到该仓库。');
+  return repo;
+}
+
+function assertCodePullRepo(repo) {
+  if (repo.kind === 'album') fail(409, '请使用相册的评审流程。');
+  return repo;
+}
+
+function normalizePullNumber(rawNumber) {
+  const num =
+    typeof rawNumber === 'string' && /^[1-9]\d*$/.test(rawNumber.trim())
+      ? Number(rawNumber.trim())
+      : rawNumber;
+  if (!Number.isSafeInteger(num) || num < 1) {
+    fail(404, '找不到该合并请求。');
+  }
+  return num;
+}
+
+const SERVICE_PULL_ACTION_MAP = Object.freeze(
+  new Map([
+    ['comment', 'comment'],
+    ['approve', 'approve'],
+    ['request_changes', 'changes'],
+    ['changes', 'changes'],
+    ['merge', 'merge'],
+    ['close', 'close'],
+    ['reopen', 'reopen'],
+  ]),
+);
+
+/**
+ * @brief      仓库协作与合并请求（Inbox / Forks / Pulls）零流直调服务接口。
+ */
+export const collaborationService = Object.freeze({
+  getInbox(user) {
+    assertCollabActor(user);
+    return queryCollabInbox(user);
+  },
+  async listGlobalPulls(user) {
+    assertCollabActor(user);
+    return { pulls: await listPulls() };
+  },
+  async forkRepo(user, repoName, input, changed) {
+    assertCollabActor(user);
+    const repo = resolveCollabRepo(repoName);
+    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+    const values = asCollabObject(input);
+    const result =
+      values.mode === 'contribution'
+        ? await prepareContribution(repo, user, values)
+        : await forkRepository(repo, user, values.name, values.group);
+    resolveChanged(changed)(repo.name);
+    return result;
+  },
+  async listRepoPulls(user, repoName) {
+    assertCollabActor(user);
+    const repo = resolveCollabRepo(repoName);
+    assertCodePullRepo(repo);
+    return { pulls: await listPulls(repo) };
+  },
+  async createRepoPull(user, repoName, input, changed) {
+    assertCollabActor(user);
+    const repo = resolveCollabRepo(repoName);
+    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+    assertCodePullRepo(repo);
+    const pr = await createPull(repo, user, asCollabObject(input));
+    await pullChecks(repo, pr.number, pr.base, pr.head_oid);
+    resolveChanged(changed)(repo.name);
+    return pr;
+  },
+  async getRepoPull(user, repoName, number, query = {}) {
+    assertCollabActor(user);
+    const repo = resolveCollabRepo(repoName);
+    assertCodePullRepo(repo);
+    const n = normalizePullNumber(number);
+    const params = toCollabSearchParams(query);
+    return pullDetail(repo, n, params.get('path'));
+  },
+  async actOnRepoPull(user, repoName, number, pullAction, input, changed) {
+    assertCollabActor(user);
+    const repo = resolveCollabRepo(repoName);
+    if (user.role === 'reader') fail(403, '此账号只有读取权限。');
+    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+    assertCodePullRepo(repo);
+    const n = normalizePullNumber(number);
+    const mappedAction = SERVICE_PULL_ACTION_MAP.get(
+      typeof pullAction === 'string' ? pullAction.trim() : '',
+    );
+    if (!mappedAction) fail(404, '不支持此合并请求操作。');
+    const pr = await actOnPull(repo, user, n, mappedAction, asCollabObject(input));
+    if (mappedAction === 'merge') await autoRun(repo, pr.base, pr.merged_oid);
+    resolveChanged(changed)(repo.name);
+    return pr;
+  },
+});

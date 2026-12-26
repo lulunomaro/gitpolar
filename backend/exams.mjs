@@ -14,7 +14,8 @@ import {
 } from './exams/schema.mjs';
 import { startExamDeadlineSweep } from './exams/attempts.mjs';
 import { registerExamAutoApprovalHandler } from './exams/grading.mjs';
-import { examsApi, examsService } from './exams/routes.mjs';
+import { examsService } from './exams/service.mjs';
+import { examsApi } from './exams/routes.mjs';
 
 ensureExamsSchema();
 registerExamAutoApprovalHandler();

@@ -2,9 +2,9 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, normalize, relative } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -21,6 +21,7 @@ process.env.AUTH_PROVIDER = 'local';
 
 const storeMod = await import('../backend/store.mjs');
 const collabStoreMod = await import('../backend/collab-store.mjs');
+const requestOriginMod = await import('../backend/request-origin.mjs');
 const txMod = await import('../backend/core/tx.mjs');
 const migrationsMod = await import('../backend/core/migrations.mjs');
 const schemaOrgMod = await import('../backend/core/schema-org.mjs');
@@ -94,6 +95,8 @@ test('tx.mjs: synchronous transactions, async guard, safe rollback, nested savep
     assert.equal(isInTransaction(), false);
     assert.deepEqual(rows.map((r) => r.label), ['alpha']);
     assert.equal(collabStoreMod.transaction(() => db.prepare('SELECT COUNT(*) AS n FROM test_tx_items').get().n), 1);
+    assert.equal(runTx(() => 1, null), 1);
+    assert.equal(isInTransaction(), false);
   });
 
   await t.test('rejects async/thenable callbacks immediately and rolls back changes', () => {
@@ -230,6 +233,203 @@ test('tx.mjs: synchronous transactions, async guard, safe rollback, nested savep
     });
     assert.equal(immediateRan, true);
   });
+
+  await t.test('rejects nested write transaction (immediate/exclusive) inside deferred read transaction while allowing read/savepoint', () => {
+    runReadTx(() => {
+      // 嵌套只读事务允许
+      const nestedCount = runReadTx(() => db.prepare('SELECT COUNT(*) AS n FROM test_tx_items').get().n);
+      assert.ok(nestedCount >= 1);
+      // withSavepoint 不请求锁升级，允许在只读事务内安全执行
+      const spCount = withSavepoint(() => db.prepare('SELECT COUNT(*) AS n FROM test_tx_items').get().n);
+      assert.equal(spCount, nestedCount);
+      // 嵌套默认 immediate 写事务必须直接抛错防误用
+      assert.throws(
+        () => runTx(() => 'should-fail'),
+        /cannot nest immediate write transaction inside an active deferred read transaction/,
+      );
+      // 嵌套 exclusive 写事务必须直接抛错防误用
+      assert.throws(
+        () => runTx(() => 'should-fail', { mode: 'exclusive' }),
+        /cannot nest exclusive write transaction inside an active deferred read transaction/,
+      );
+      // 显式要求 immediate 锁升级的 savepoint 同样拦截
+      assert.throws(
+        () => runTx(() => 'should-fail', { mode: 'immediate', savepoint: true }),
+        /cannot nest immediate write transaction inside an active deferred read transaction/,
+      );
+    });
+    assert.equal(isInTransaction(), false);
+  });
+});
+
+test('request-origin.mjs: reverse-proxy real client IP resolution resists spoofing and isolates clients behind loopback proxy', () => {
+  const { normalizeClientIp, resolveClientIp, isTrustedProxy } = requestOriginMod;
+
+  assert.equal(normalizeClientIp('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeClientIp('::ffff:7f00:1'), '127.0.0.1');
+  assert.equal(normalizeClientIp('2001:0DB8:0000::1'), '2001:db8::1');
+  assert.equal(normalizeClientIp('[2001:db8::1]:443'), '2001:db8::1');
+  assert.equal(normalizeClientIp('[::1]junk'), '');
+  assert.equal(normalizeClientIp('[::1]:99999'), '');
+  assert.equal(normalizeClientIp('203.0.113.8:52001'), '203.0.113.8');
+  assert.equal(normalizeClientIp('203.0.113.1:99999'), '');
+  assert.equal(normalizeClientIp('not-an-ip'), '');
+
+  // 直连非可信代理：忽略所有伪造转发头，强制使用 socket.remoteAddress
+  const directSpoofReq = {
+    socket: { remoteAddress: '::ffff:10.24.4.55' },
+    headers: {
+      'x-forwarded-for': '1.2.3.4, 5.6.7.8',
+      'x-real-ip': '9.9.9.9',
+      'cf-connecting-ip': '8.8.8.8',
+    },
+  };
+  assert.equal(isTrustedProxy(directSpoofReq), false);
+  assert.equal(resolveClientIp(directSpoofReq), '10.24.4.55');
+
+  // 经本机 Nginx 反代（$proxy_add_x_forwarded_for 追加真实对端）：
+  // 即使 LAN 客户端伪造左侧 XFF 与 CF-Connecting-IP，自右向左扫描仍锁定真实对端 10.24.4.55
+  const nginxSpoofReq = {
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: {
+      'x-forwarded-for': '1.1.1.1, 10.24.4.55',
+      'x-real-ip': '10.24.4.55',
+      'cf-connecting-ip': '8.8.8.8',
+    },
+  };
+  assert.equal(isTrustedProxy(nginxSpoofReq), true);
+  assert.equal(resolveClientIp(nginxSpoofReq), '10.24.4.55');
+
+  // 多跳本机反代（frpc/cloudflared -> Nginx -> Node）：跳过末尾 127.0.0.1 / ::1，取最右侧真实公网客户端 IP
+  const multiHopReq = {
+    socket: { remoteAddress: '::1' },
+    headers: {
+      'x-forwarded-for': '6.6.6.6, 198.51.100.42, 127.0.0.1',
+      'x-real-ip': '127.0.0.1',
+    },
+  };
+  assert.equal(resolveClientIp(multiHopReq), '198.51.100.42');
+
+  // 仅携带 X-Real-IP 或 CF-Connecting-IP（例如 cloudflared 直连 Node）
+  assert.equal(
+    resolveClientIp({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-real-ip': '198.51.100.7' } }),
+    '198.51.100.7',
+  );
+  assert.equal(
+    resolveClientIp({ socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: { 'cf-connecting-ip': '2001:db8::9' } }),
+    '2001:db8::9',
+  );
+
+  // 缺失 socket.remoteAddress 不得信任转发头
+  assert.equal(
+    resolveClientIp({ headers: { 'x-forwarded-for': '198.51.100.9' } }),
+    'unknown',
+  );
+});
+
+test('request-origin.mjs: TRUSTED_PROXY_IPS supports CIDR subnets and withRequestOrigin handles default :80/:443 ports', async () => {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+        const { isTrustedProxy, resolveClientIp, withRequestOrigin, requestOrigin } = await import('./backend/request-origin.mjs');
+        const out = {
+          v4CidrIn: isTrustedProxy({ socket: { remoteAddress: '173.245.49.10' } }),
+          v4CidrOut: isTrustedProxy({ socket: { remoteAddress: '173.245.64.1' } }),
+          v6CidrIn: isTrustedProxy({ socket: { remoteAddress: '2400:cb00:1234::1' } }),
+          v6CidrOut: isTrustedProxy({ socket: { remoteAddress: '2400:cb01::1' } }),
+          cidrResolve: resolveClientIp({ socket: { remoteAddress: '10.1.2.3' }, headers: { 'x-forwarded-for': '198.51.100.77, 10.9.9.9' } }),
+          httpsDefaultPort: withRequestOrigin({ headers: { host: 'git.example.com:443' }, socket: { remoteAddress: '127.0.0.1' } }, () => requestOrigin().origin),
+          httpDefaultPort: withRequestOrigin({ headers: { host: 'plain.example.com:80' }, socket: { remoteAddress: '127.0.0.1' } }, () => requestOrigin().origin),
+        };
+        console.log(JSON.stringify(out));
+      `,
+    ],
+    {
+      cwd: repoRoot,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        DATA_DIR: isolatedDataDir,
+        BULK_DATA_DIR: isolatedDataDir,
+        NODE_ENV: 'test',
+        AUTH_PROVIDER: 'local',
+        APP_ORIGIN: 'https://git.example.com',
+        APP_ORIGIN_ALIASES: 'http://plain.example.com',
+        TRUSTED_PROXY_IPS: '173.245.48.0/20,10.0.0.0/8,2400:cb00::/32',
+      },
+    },
+  );
+  const parsed = JSON.parse(stdout.trim());
+  assert.deepEqual(parsed, {
+    v4CidrIn: true,
+    v4CidrOut: false,
+    v6CidrIn: true,
+    v6CidrOut: false,
+    cidrResolve: '198.51.100.77',
+    httpsDefaultPort: 'https://git.example.com',
+    httpDefaultPort: 'http://plain.example.com',
+  });
+});
+
+test('backend architecture: strictly zero static ESM import cycles across backend/**/*.mjs', async () => {
+  const backendDir = join(repoRoot, 'backend');
+  async function walkMjs(dir) {
+    const out = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await walkMjs(full)));
+      else if (entry.name.endsWith('.mjs')) out.push(full);
+    }
+    return out;
+  }
+
+  const files = await walkMjs(backendDir);
+  assert.ok(files.length >= 80);
+
+  const staticImportRe = /(?:^|[\n;])\s*(?:import\s+(?:[\s\S]*?\s+from\s+)?|export\s+(?:\*|\{[\s\S]*?\})\s+from\s+)['"](\.[^'"]+)['"]/g;
+  const graph = new Map();
+  for (const file of files) {
+    const rel = relative(repoRoot, file).replace(/\\/g, '/');
+    const src = await readFile(file, 'utf8');
+    // 剔除多行/单行注释，避免注释中的示例 import 语句干扰静态图
+    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const deps = new Set();
+    for (const match of stripped.matchAll(staticImportRe)) {
+      const target = normalize(join(dirname(file), match[1]));
+      const targetRel = relative(repoRoot, target).replace(/\\/g, '/');
+      deps.add(targetRel);
+    }
+    graph.set(rel, [...deps]);
+  }
+
+  const visited = new Set();
+  const inStack = new Set();
+  const stack = [];
+  const cycles = [];
+  function dfs(node) {
+    visited.add(node);
+    inStack.add(node);
+    stack.push(node);
+    for (const next of graph.get(node) || []) {
+      if (!graph.has(next)) continue;
+      if (inStack.has(next)) {
+        const start = stack.indexOf(next);
+        cycles.push([...stack.slice(start), next].join(' -> '));
+      } else if (!visited.has(next)) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    inStack.delete(node);
+  }
+  for (const node of graph.keys()) {
+    if (!visited.has(node)) dfs(node);
+  }
+
+  assert.deepEqual(cycles, [], `detected static import cycles:\n${cycles.join('\n')}`);
 });
 
 test('migrations.mjs & schema-org.mjs: identifier whitelist, atomic migrations, org tables, and cyclic import safety', async (t) => {

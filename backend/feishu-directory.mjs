@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { db, getAccountAccess, now } from './store.mjs';
 import { fail } from './auth.mjs';
 import { transferNotificationsOnClaim } from './notifications.mjs';
-import { transferDevIssuesOnClaim } from './dev-issues.mjs';
+import { transferDevIssuesOnClaim } from './dev-issues/schema.mjs';
 import { transferSiteIssuesOnClaim } from './site-issues.mjs';
-import { transferCollabDocsOnClaim } from './collab-docs.mjs';
+import { transferCollabDocsOnClaim } from './collab-docs/schema.mjs';
 import { ensureOrgCoreTables } from './core/schema-org.mjs';
 import { runTx } from './core/tx.mjs';
 

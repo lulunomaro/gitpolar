@@ -1,15 +1,12 @@
 /**
  * @file       exams.mjs
- * @brief      个人工作区 MCP 领域工具 5：在线考试系统（/exams/）。
+ * @brief      个人工作区 MCP 领域工具 5：在线考试系统（/exams/）—— 零流直调 examsService。
  */
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
 import { examsService } from '../../exams.mjs';
-import { mcpInternalCaller, registerDirectService } from '../internal-caller.mjs';
 import { resolveTeamIdInput, resolveUserIdInput } from '../user-lookups.mjs';
-
-registerDirectService(/^\/api\/exams(?:\/|$)/, examsService.invoke);
 
 export const examTools = [
   {
@@ -38,70 +35,60 @@ export const examTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = ctx?.user;
       const args = assertMcpObjectArgs(rawArgs);
       switch (args.action) {
         case 'lobby':
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'GET',
-            pathname: '/api/exams',
-            query: { track: args.track || '', status: args.status || '' },
-          });
+          return examsService.lobby(user, { track: args.track || '', status: args.status || '' });
         case 'exam_detail': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'GET',
-            pathname: `/api/exams/${encodeURIComponent(examId)}`,
-            query: args.manage ? { manage: '1' } : {},
-          });
+          return examsService.examDetail(user, examId, { manage: Boolean(args.manage) });
         }
         case 'exam_export': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/${encodeURIComponent(examId)}/export` });
+          return examsService.examExport(user, examId);
         }
         case 'author_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/exams/author-center' });
+          return examsService.authorCenter(user);
         case 'paper_detail': {
           const paperId = cleanMcpText(args.paperId, 80, 'paperId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/papers/${encodeURIComponent(paperId)}` });
+          return examsService.paperDetail(user, paperId);
         }
         case 'paper_export': {
           const paperId = cleanMcpText(args.paperId, 80, 'paperId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/papers/${encodeURIComponent(paperId)}/export` });
+          return examsService.paperExport(user, paperId);
         }
         case 'approval_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/exams/approval-center' });
+          return examsService.approvalCenter(user);
         case 'grading_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/exams/grading-center' });
+          return examsService.gradingCenter(user);
         case 'my_grading_tasks':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/exams/grading-tasks' });
+          return examsService.myGradingTasks(user);
         case 'grading_task_detail': {
           const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/grading-tasks/${encodeURIComponent(assignmentId)}` });
+          return examsService.gradingTaskDetail(user, assignmentId);
         }
         case 'scores_center':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/exams/scores-center' });
+          return examsService.scoresCenter(user);
         case 'attempts_list': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/${encodeURIComponent(examId)}/attempts` });
+          return examsService.attemptsList(user, examId);
         }
         case 'attempt_detail': {
           const attemptId = cleanMcpText(args.attemptId, 80, 'attemptId', true);
           if (args.examId && args.manage) {
-            return mcpInternalCaller(ctx, runtime, {
-              method: 'GET',
-              pathname: `/api/exams/${encodeURIComponent(cleanMcpText(args.examId, 80, 'examId', true))}/attempts/${encodeURIComponent(attemptId)}/detail`,
-            });
+            return examsService.managerAttemptDetail(
+              user,
+              cleanMcpText(args.examId, 80, 'examId', true),
+              attemptId,
+            );
           }
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'GET',
-            pathname: `/api/exams/attempts/${encodeURIComponent(attemptId)}`,
-            query: args.manage ? { manage: '1' } : {},
-          });
+          return examsService.attemptDetail(user, attemptId, { manage: Boolean(args.manage) });
         }
         case 'grading_assignments': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/exams/${encodeURIComponent(examId)}/grading-assignments` });
+          return examsService.gradingAssignments(user, examId);
         }
         default:
           fail(400, '未知的考试查询动作。');
@@ -134,7 +121,8 @@ export const examTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = ctx?.user;
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (data.teamId) data.teamId = resolveTeamIdInput(data.teamId, true);
@@ -160,62 +148,62 @@ export const examTools = [
 
       switch (args.action) {
         case 'create_exam':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/exams', jsonBody: data });
+          return examsService.createExam(user, data);
         case 'import_exam':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/exams/import', jsonBody: data });
+          return examsService.importExam(user, data);
         case 'update_exam': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `/api/exams/${encodeURIComponent(examId)}`, jsonBody: data });
+          return examsService.updateExam(user, examId, data);
         }
         case 'delete_exam': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `/api/exams/${encodeURIComponent(examId)}` });
+          return examsService.deleteExam(user, examId);
         }
         case 'save_exam_as_paper': {
           const examId = cleanMcpText(args.examId, 80, 'examId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `/api/exams/${encodeURIComponent(examId)}/save-as-paper`, jsonBody: data });
+          return examsService.saveExamAsPaper(user, examId, data);
         }
         case 'create_paper':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/exams/papers', jsonBody: data });
+          return examsService.createPaper(user, data);
         case 'import_paper':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/exams/papers/import', jsonBody: data });
+          return examsService.importPaper(user, data);
         case 'update_paper': {
           const paperId = cleanMcpText(args.paperId, 80, 'paperId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `/api/exams/papers/${encodeURIComponent(paperId)}`, jsonBody: data });
+          return examsService.updatePaper(user, paperId, data);
         }
         case 'delete_paper': {
           const paperId = cleanMcpText(args.paperId, 80, 'paperId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `/api/exams/papers/${encodeURIComponent(paperId)}` });
+          return examsService.deletePaper(user, paperId);
         }
         case 'publish_paper': {
           const paperId = cleanMcpText(args.paperId, 80, 'paperId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `/api/exams/papers/${encodeURIComponent(paperId)}/publish`, jsonBody: data });
+          return examsService.publishPaper(user, paperId, data);
         }
         case 'add_question': {
-          const base = args.paperId
-            ? `/api/exams/papers/${encodeURIComponent(cleanMcpText(args.paperId, 80, 'paperId', true))}`
-            : `/api/exams/${encodeURIComponent(cleanMcpText(args.examId, 80, 'examId', true))}`;
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/questions`, jsonBody: data });
+          if (args.paperId) {
+            return examsService.addQuestion(user, cleanMcpText(args.paperId, 80, 'paperId', true), data, { targetType: 'paper' });
+          }
+          return examsService.addQuestion(user, cleanMcpText(args.examId, 80, 'examId', true), data, { targetType: 'exam' });
         }
         case 'update_question': {
-          const base = args.paperId
-            ? `/api/exams/papers/${encodeURIComponent(cleanMcpText(args.paperId, 80, 'paperId', true))}`
-            : `/api/exams/${encodeURIComponent(cleanMcpText(args.examId, 80, 'examId', true))}`;
           const qid = cleanMcpText(args.questionId, 80, 'questionId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: `${base}/questions/${encodeURIComponent(qid)}`, jsonBody: data });
+          if (args.paperId) {
+            return examsService.updateQuestion(user, cleanMcpText(args.paperId, 80, 'paperId', true), qid, data, { targetType: 'paper' });
+          }
+          return examsService.updateQuestion(user, cleanMcpText(args.examId, 80, 'examId', true), qid, data, { targetType: 'exam' });
         }
         case 'delete_question': {
-          const base = args.paperId
-            ? `/api/exams/papers/${encodeURIComponent(cleanMcpText(args.paperId, 80, 'paperId', true))}`
-            : `/api/exams/${encodeURIComponent(cleanMcpText(args.examId, 80, 'examId', true))}`;
           const qid = cleanMcpText(args.questionId, 80, 'questionId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `${base}/questions/${encodeURIComponent(qid)}` });
+          if (args.paperId) {
+            return examsService.deleteQuestion(user, cleanMcpText(args.paperId, 80, 'paperId', true), qid, { targetType: 'paper' });
+          }
+          return examsService.deleteQuestion(user, cleanMcpText(args.examId, 80, 'examId', true), qid, { targetType: 'exam' });
         }
         case 'reorder_questions': {
-          const base = args.paperId
-            ? `/api/exams/papers/${encodeURIComponent(cleanMcpText(args.paperId, 80, 'paperId', true))}`
-            : `/api/exams/${encodeURIComponent(cleanMcpText(args.examId, 80, 'examId', true))}`;
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/questions/reorder`, jsonBody: data });
+          if (args.paperId) {
+            return examsService.reorderQuestions(user, cleanMcpText(args.paperId, 80, 'paperId', true), data, { targetType: 'paper' });
+          }
+          return examsService.reorderQuestions(user, cleanMcpText(args.examId, 80, 'examId', true), data, { targetType: 'exam' });
         }
         default:
           fail(400, '不支持的考试编题操作。');
@@ -242,16 +230,16 @@ export const examTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = ctx?.user;
       const args = assertMcpObjectArgs(rawArgs);
       if (args.action === 'start') {
         const examId = cleanMcpText(args.examId, 80, 'examId', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `/api/exams/${encodeURIComponent(examId)}/start`, jsonBody: {} });
+        return examsService.startAttempt(user, examId);
       }
       const attemptId = cleanMcpText(args.attemptId, 80, 'attemptId', true);
-      const base = `/api/exams/attempts/${encodeURIComponent(attemptId)}`;
       if (args.action === 'heartbeat') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/heartbeat`, jsonBody: {} });
+        return examsService.heartbeat(user, attemptId);
       }
       if (args.action === 'save_answer') {
         const qid = cleanMcpText(args.questionId, 80, 'questionId', true);
@@ -267,38 +255,28 @@ export const examTools = [
             rawAns.selected = rawAns.value;
           }
         }
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PUT',
-          pathname: `${base}/answers/${encodeURIComponent(qid)}`,
-          jsonBody: { answer: rawAns },
-        });
+        return examsService.saveAnswer(user, attemptId, qid, { answer: rawAns });
       }
       if (args.action === 'compile_code' || args.action === 'run_code' || args.action === 'judge_code') {
-        const sub = args.action === 'compile_code' ? 'code/compile' : args.action === 'run_code' ? 'code/run' : 'code/judge';
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `${base}/${sub}`,
-          jsonBody: {
-            questionId: cleanMcpText(args.questionId, 80, 'questionId', true),
-            language: args.language,
-            code: args.code ?? '',
-            stdin: args.stdin ?? '',
-          },
-        });
+        const codeInput = {
+          questionId: cleanMcpText(args.questionId, 80, 'questionId', true),
+          language: args.language,
+          code: args.code ?? '',
+          stdin: args.stdin ?? '',
+        };
+        if (args.action === 'compile_code') {
+          return examsService.compileCode(user, attemptId, codeInput);
+        }
+        if (args.action === 'run_code') {
+          return examsService.runCode(user, attemptId, codeInput);
+        }
+        return examsService.judgeCode(user, attemptId, codeInput);
       }
       if (args.action === 'finish_written') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `${base}/finish-written`,
-          jsonBody: { drafts: args.drafts || {} },
-        });
+        return examsService.finishWritten(user, attemptId, { drafts: args.drafts || {} });
       }
       if (args.action === 'submit') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `${base}/submit`,
-          jsonBody: { drafts: args.drafts || {} },
-        });
+        return examsService.submitAttempt(user, attemptId, { drafts: args.drafts || {} });
       }
       fail(400, '不支持的考生作答动作。');
     },
@@ -322,21 +300,17 @@ export const examTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
+      const user = ctx?.user;
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
       if (args.action === 'submit_task_grades') {
         const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'PUT',
-          pathname: `/api/exams/grading-tasks/${encodeURIComponent(assignmentId)}/grade`,
-          jsonBody: data,
-        });
+        return examsService.submitTaskGrades(user, assignmentId, data);
       }
       const examId = cleanMcpText(args.examId, 80, 'examId', true);
-      const base = `/api/exams/${encodeURIComponent(examId)}`;
       if (args.action === 'approve_batch') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/attempts/approve-batch`, jsonBody: data });
+        return examsService.approveBatch(user, examId, data);
       }
       if (args.action === 'assign_grading_task') {
         if (data.assignee !== undefined && data.assigneeId === undefined) {
@@ -344,15 +318,15 @@ export const examTools = [
         } else if (data.assigneeId !== undefined) {
           data.assigneeId = resolveUserIdInput(data.assigneeId, '阅卷人');
         }
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/grading-assignments`, jsonBody: data });
+        return examsService.assignGradingTask(user, examId, data);
       }
       if (args.action === 'cancel_grading_task') {
         const assignmentId = cleanMcpText(args.assignmentId, 80, 'assignmentId', true);
-        return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `${base}/grading-assignments/${encodeURIComponent(assignmentId)}` });
+        return examsService.cancelGradingTask(user, examId, assignmentId);
       }
       const attemptId = cleanMcpText(args.attemptId, 80, 'attemptId', true);
       if (args.action === 'approve_attempt') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/attempts/${encodeURIComponent(attemptId)}/approve`, jsonBody: data });
+        return examsService.approveAttempt(user, examId, attemptId, data);
       }
       if (args.action === 'grade_attempt') {
         if (data.scores && typeof data.scores === 'object' && !Array.isArray(data.scores)) {
@@ -371,10 +345,10 @@ export const examTools = [
           data.scores = normScores;
           data.notes = normNotes;
         }
-        return mcpInternalCaller(ctx, runtime, { method: 'PUT', pathname: `${base}/attempts/${encodeURIComponent(attemptId)}/grade`, jsonBody: data });
+        return examsService.gradeAttempt(user, examId, attemptId, data);
       }
       if (args.action === 'reset_attempt') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/attempts/${encodeURIComponent(attemptId)}/reset`, jsonBody: data });
+        return examsService.resetAttempt(user, examId, attemptId);
       }
       fail(400, '不支持的考试阅卷操作。');
     },

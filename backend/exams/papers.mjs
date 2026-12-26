@@ -12,6 +12,7 @@ import { examFilesRoot } from '../config.mjs';
 import { runTx } from '../core/tx.mjs';
 import { QUESTION_TYPES } from './schema.mjs';
 import {
+  canCreateExam,
   canManageExam,
   displayNameOf,
   normalizeExamEntryWindow,
@@ -146,6 +147,89 @@ export function assertPaperManageableInsideTx(user, paperId) {
     fail(403, '试卷归属或组长权限已变更，无权操作该试卷。');
   }
   return latestPaper;
+}
+
+export function loadManagedPaper(user, paperId) {
+  if (!canCreateExam(user)) fail(403, '只有管理员或各组组长可以访问试卷库。');
+  const paperRow = db.prepare('SELECT * FROM exam_papers WHERE id=?').get(paperId);
+  if (!paperRow) fail(404, '找不到该试卷。');
+  if (!canManageExam(user, paperRow)) fail(403, '只有管理员或本组组长可以管理该试卷。');
+  return paperRow;
+}
+
+export function updatePaperRecord(user, paperId, input = {}) {
+  const paperRow = loadManagedPaper(user, paperId);
+  const meta = validateExamMetaInput({ ...(input || {}), status: 'draft' }, user, paperRow);
+  const at = now();
+  const updated = runTx(() => {
+    const latestPaper = db.prepare('SELECT * FROM exam_papers WHERE id=?').get(paperRow.id);
+    if (!latestPaper) fail(404, '找不到该试卷。');
+    if (!canManageExam(user, latestPaper)) fail(403, '试卷归属或组长权限已变更，无权修改该试卷。');
+    db.prepare(`
+      UPDATE exam_papers SET
+        title=?, description=?, team_id=?, track=?, scope=?,
+        written_duration_min=?, has_practical=?, practical_duration_min=?,
+        max_violations=?, grace_ms=?, show_score_after_submit=?, show_answer_after_grade=?,
+        allowed_languages_json=?, updated_at=?
+      WHERE id=?
+    `).run(
+      meta.title, meta.description, meta.teamId, meta.track, meta.scope,
+      meta.writtenDurationMin, meta.hasPractical, meta.practicalDurationMin,
+      meta.maxViolations, meta.graceMs, meta.showScoreAfterSubmit, meta.showAnswerAfterGrade,
+      meta.allowedLanguagesJson, at, latestPaper.id,
+    );
+    return db.prepare('SELECT * FROM exam_papers WHERE id=?').get(latestPaper.id);
+  });
+  return { paper: hydratePaperSummary(updated, user) };
+}
+
+export async function deletePaperRecord(user, paperId) {
+  const paperRow = loadManagedPaper(user, paperId);
+  const assetPaths = runTx(() => {
+    const latestPaper = assertPaperManageableInsideTx(user, paperRow.id);
+    const pList = db
+      .prepare('SELECT storage_name FROM exam_paper_assets WHERE paper_id=?')
+      .all(latestPaper.id)
+      .map((r) => r.storage_name);
+    db.prepare('DELETE FROM exam_papers WHERE id=?').run(latestPaper.id);
+    return pList;
+  });
+  await rm(join(examFilesRoot, 'paper-assets', paperRow.id), { recursive: true, force: true }).catch(() => {});
+  for (const storageName of assetPaths) {
+    await rm(join(examFilesRoot, storageName), { force: true }).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export function buildPaperExportPayload(user, paperId) {
+  const paperRow = loadManagedPaper(user, paperId);
+  const qRows = db
+    .prepare('SELECT * FROM exam_paper_questions WHERE paper_id=? ORDER BY section DESC, sort_order ASC, created_at ASC')
+    .all(paperRow.id);
+  return {
+    title: paperRow.title,
+    description: paperRow.description,
+    track: paperRow.track,
+    teamId: paperRow.team_id,
+    scope: paperRow.scope,
+    writtenDurationMin: paperRow.written_duration_min,
+    hasPractical: Boolean(paperRow.has_practical),
+    practicalDurationMin: paperRow.practical_duration_min,
+    maxViolations: paperRow.max_violations,
+    graceMs: paperRow.grace_ms,
+    showScoreAfterSubmit: false,
+    showAnswerAfterGrade: Boolean(paperRow.show_answer_after_grade),
+    allowedLanguages: parseJson(paperRow.allowed_languages_json, ['c', 'python'], 'exams.paper.allowed_languages'),
+    questions: qRows.map((q) => ({
+      section: q.section,
+      sortOrder: q.sort_order,
+      type: q.type,
+      title: q.title,
+      prompt: q.prompt,
+      points: roundScore(q.points),
+      config: parseJson(q.config_json, {}, 'exams.question.config'),
+    })),
+  };
 }
 
 export async function publishExamFromPaper(user, paperRow, input = {}) {

@@ -228,6 +228,106 @@ async function compareDevice(identity, input) {
   });
 }
 
+function assertFirmwareUser(user, write = false) {
+  if (!user || typeof user !== 'object' || !Number.isSafeInteger(Number(user.id)) || Number(user.id) < 1) fail(401,'请先登录。');
+  if (user.disabled) fail(403,'账号已停用。');
+  if (user.personalOnly || user.agency || user.role === 'agency') fail(403,'当前账号无权访问团队固件仓库。');
+  if (write && user.role === 'reader') fail(403,'只读账号不能修改固件仓库。');
+}
+function ensureObjectInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400,'请提交 JSON 对象。');
+  return input;
+}
+const optionalArg = value => value === '' ? undefined : value;
+async function listScopeFiles(scope, oid) {
+  const prefix = scope.path || '';
+  const data = await run(['ls-tree','-r','-z','--name-only',oid,'--',...(prefix?[prefix + '/']:[])]);
+  return {oid,files:data.split('\0').filter(Boolean).map(p=>prefix?p.slice(prefix.length+1):p)};
+}
+async function readScopeHistory(scope, oid, {path = '', offset = 0} = {}) {
+  const skip = offset === '' || offset === undefined || offset === null ? 0 : Number(offset);
+  if (!Number.isSafeInteger(skip) || skip<0) fail(400,'历史记录偏移量无效。');
+  const historyPath = path ? pathIn(scope,path) : scope.path;
+  const data = await run(['log','-z','--format=%H%x00%an%x00%aI%x00%s','--max-count=51','--skip='+skip,oid,'--',...(historyPath?[historyPath]:[])]);
+  const parts = data.split('\0'), commits = [];
+  for (let i=0;i+3<parts.length;i+=4) commits.push({oid:parts[i],author:parts[i+1],date:parts[i+2],message:parts[i+3]});
+  return {oid,commits:commits.slice(0,50),nextOffset:commits.length>50?skip+50:null};
+}
+async function commitScopeChanges(user, scope, oid, input, diagram = false) {
+  if (scope.legacy) fail(403,'请编辑对应的受管车辆分支。');
+  permit(user,scope);
+  if (oid !== expectedOid(input.expectedHead) || oid !== await head(scope.ref)) fail(409,'此分支在打开后发生了变化。');
+  if (typeof input.message !== 'string' || !input.message.trim() || input.message.length>300) fail(400,'请输入提交说明。');
+  const tree = await writeTree(oid,fileChanges(scope,input,diagram));
+  if (tree === (await run(['rev-parse',oid + '^{tree}'])).trim()) return {oid,unchanged:true};
+  const next = await createCommit(user,[oid],tree,input.message.trim());
+  await publish([{ref:scope.ref,before:oid,after:next}]);
+  return {oid:next};
+}
+
+export const firmwareService = Object.freeze({
+  async overview(user) {
+    assertFirmwareUser(user, false);
+    return withRepository(() => overview(user));
+  },
+  async listFiles(user, options = {}) {
+    assertFirmwareUser(user, false);
+    const { ref = 'main', oid = '' } = ensureObjectInput(options);
+    return withRepository(async () => {
+      const current = await catalog();
+      const scope = scopeFor(current.access, ref || 'main');
+      const resolved = await resolveVersion(scope.ref, optionalArg(oid));
+      return listScopeFiles(scope, resolved);
+    });
+  },
+  async readFile(user, options = {}) {
+    assertFirmwareUser(user, false);
+    const { ref = 'main', oid = '', path } = ensureObjectInput(options);
+    return withRepository(async () => {
+      const current = await catalog();
+      const scope = scopeFor(current.access, ref || 'main');
+      const resolved = await resolveVersion(scope.ref, optionalArg(oid));
+      return readFile(resolved, pathIn(scope, path), false);
+    });
+  },
+  async history(user, options = {}) {
+    assertFirmwareUser(user, false);
+    const { ref = 'main', oid = '', path = '', offset = 0 } = ensureObjectInput(options);
+    return withRepository(async () => {
+      const current = await catalog();
+      const scope = scopeFor(current.access, ref || 'main');
+      const resolved = await resolveVersion(scope.ref, optionalArg(oid));
+      return readScopeHistory(scope, resolved, { path, offset });
+    });
+  },
+  async compare(user, options = {}) {
+    assertFirmwareUser(user, false);
+    const { baseRef = 'main', baseOid, headRef = 'main', headOid, path = '' } = ensureObjectInput(options);
+    return withRepository(async () => {
+      const current = await catalog();
+      const left = scopeFor(current.access, baseRef);
+      const right = scopeFor(current.access, headRef);
+      return comparison(
+        await resolveVersion(left.ref, optionalArg(baseOid)),
+        await resolveVersion(right.ref, optionalArg(headOid)),
+        optionalArg(path),
+      );
+    });
+  },
+  async commit(user, input, changed) {
+    assertFirmwareUser(user, true);
+    ensureObjectInput(input);
+    const value = await withRepository(async () => {
+      const current = await catalog();
+      const scope = scopeFor(current.access, input.ref || 'main');
+      const oid = await resolveVersion(scope.ref, optionalArg(input.oid));
+      return commitScopeChanges(user, scope, oid, input, false);
+    });
+    if (!value.unchanged) changed?.('firmware');
+    return value;
+  },
+});
+
 export async function firmwareApi(req,res,path,params,changed) {
   const action = path.slice('/api/firmware'.length).replace(/^\//,'');
   if (action.startsWith('station/') || action === 'stations' || action.startsWith('stations/')) {
@@ -236,7 +336,7 @@ export async function firmwareApi(req,res,path,params,changed) {
   const mutation = req.method !== 'GET';
   const user = requireAuth(req,res,mutation);
   const input = mutation ? await body(req,4*1024*1024) : Object.fromEntries(params);
-  if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400,'请提交 JSON 对象。');
+  ensureObjectInput(input);
   const value = await withRepository(async () => {
     if (!action && !mutation) return overview(user);
     const current = await catalog();
@@ -261,33 +361,17 @@ export async function firmwareApi(req,res,path,params,changed) {
     }
     const oid = await resolveVersion(scope.ref,input.oid);
     if (action === 'history' && !mutation) {
-      const skip = Number(input.offset || 0);
-      if (!Number.isSafeInteger(skip) || skip<0) fail(400,'历史记录偏移量无效。');
-      const historyPath = input.path ? pathIn(scope,input.path) : scope.path;
-      const data = await run(['log','-z','--format=%H%x00%an%x00%aI%x00%s','--max-count=51','--skip='+skip,oid,'--',...(historyPath?[historyPath]:[])]);
-      const parts = data.split('\0'), commits = [];
-      for (let i=0;i+3<parts.length;i+=4) commits.push({oid:parts[i],author:parts[i+1],date:parts[i+2],message:parts[i+3]});
-      return {oid,commits:commits.slice(0,50),nextOffset:commits.length>50?skip+50:null};
+      return readScopeHistory(scope,oid,{path:input.path,offset:input.offset});
     }
     if (action === 'files' && !mutation) {
-      const prefix = scope.path || '';
-      const data = await run(['ls-tree','-r','-z','--name-only',oid,'--',...(prefix?[prefix + '/']:[])]);
-      return {oid,files:data.split('\0').filter(Boolean).map(p=>prefix?p.slice(prefix.length+1):p)};
+      return listScopeFiles(scope,oid);
     }
     if (['file','drawio'].includes(action) && !mutation) {
       if (action === 'drawio') diagramPath(input.path);
       return readFile(oid,pathIn(scope,input.path),action === 'drawio');
     }
     if ((action === 'commits' && req.method === 'POST') || (action === 'drawio' && req.method === 'PUT')) {
-      if (scope.legacy) fail(403,'请编辑对应的受管车辆分支。');
-      permit(user,scope);
-      if (oid !== expectedOid(input.expectedHead) || oid !== await head(scope.ref)) fail(409,'此分支在打开后发生了变化。');
-      if (typeof input.message !== 'string' || !input.message.trim() || input.message.length>300) fail(400,'请输入提交说明。');
-      const tree = await writeTree(oid,fileChanges(scope,input,action === 'drawio'));
-      if (tree === (await run(['rev-parse',oid + '^{tree}'])).trim()) return {oid,unchanged:true};
-      const next = await createCommit(user,[oid],tree,input.message.trim());
-      await publish([{ref:scope.ref,before:oid,after:next}]);
-      return {oid:next};
+      return commitScopeChanges(user,scope,oid,input,action === 'drawio');
     }
     fail(404,'找不到该固件 API 接口。');
   });

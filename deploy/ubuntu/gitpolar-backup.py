@@ -154,7 +154,7 @@ def archive_etc_config_if_root(
     stamp: str,
     tag: str,
 ) -> dict[str, Any]:
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
         return {"backed_up": False, "reason": "not_root"}
     if not etc_dir.is_dir():
         return {"backed_up": False, "reason": "etc_dir_missing"}
@@ -273,7 +273,7 @@ def cmd_create(args: argparse.Namespace) -> int:
             "sha256": sqlite_sha,
             "compressed_filename": zst_path.name if zst_path else None,
             "compressed_size_bytes": zst_path.stat().st_size if zst_path else None,
-            " compressed_sha256": checksums.get(zst_path.name) if zst_path else None,
+            "compressed_sha256": checksums.get(zst_path.name) if zst_path else None,
             "integrity": db_stats["integrity"],
             "size_bytes": db_stats["size_bytes"],
             "table_count": db_stats["table_count"],
@@ -283,10 +283,6 @@ def cmd_create(args: argparse.Namespace) -> int:
         },
         "etc_config_backup": etc_backup,
     }
-    # Clean key typo if any before serializing
-    manifest["database"].pop(" compressed_sha256", None)
-    if zst_path is not None:
-        manifest["database"]["compressed_sha256"] = checksums[zst_path.name]
 
     manifest_path = snap_dir / "manifest.json"
     manifest_path.write_text(

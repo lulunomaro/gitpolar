@@ -9,6 +9,44 @@ import { extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { contentDisposition, fail, json } from '../auth.mjs';
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const GIF87_MAGIC = Buffer.from('GIF87a', 'ascii');
+const GIF89_MAGIC = Buffer.from('GIF89a', 'ascii');
+const RIFF_MAGIC = Buffer.from('RIFF', 'ascii');
+const WEBP_MAGIC = Buffer.from('WEBP', 'ascii');
+
+/**
+ * @brief      基于文件头魔数检测光栅图片格式（PNG / JPEG / WebP / GIF，可选 BMP）。
+ * @returns    {{ mime: string, ext: string, exts: string[] } | null}
+ */
+export function detectRasterImageFormat(bytes, { allowBmp = false } = {}) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 3) return null;
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+    return { mime: 'image/png', ext: '.png', exts: ['.png'] };
+  }
+  if (bytes.subarray(0, 3).equals(JPEG_MAGIC)) {
+    return { mime: 'image/jpeg', ext: '.jpg', exts: ['.jpg', '.jpeg'] };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).equals(RIFF_MAGIC) &&
+    bytes.subarray(8, 12).equals(WEBP_MAGIC)
+  ) {
+    return { mime: 'image/webp', ext: '.webp', exts: ['.webp'] };
+  }
+  if (
+    bytes.length >= 6 &&
+    (bytes.subarray(0, 6).equals(GIF87_MAGIC) || bytes.subarray(0, 6).equals(GIF89_MAGIC))
+  ) {
+    return { mime: 'image/gif', ext: '.gif', exts: ['.gif'] };
+  }
+  if (allowBmp && bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return { mime: 'image/bmp', ext: '.bmp', exts: ['.bmp'] };
+  }
+  return null;
+}
+
 export const BLOCKED_UPLOAD_EXTENSIONS = new Set([
   '.exe',
   '.bat',
@@ -127,13 +165,20 @@ export function isAllowedUploadExt(filename, allowedExtensions) {
   return allowedExtensions.some((ext) => lower.endsWith(String(ext).toLowerCase()));
 }
 
-export function extractMultipartBoundary(contentType) {
+export function extractMultipartBoundary(
+  contentType,
+  {
+    nonMultipartStatus = 415,
+    nonMultipartMessage = '请使用文件表单上传文件。',
+    maxBoundaryLen = 70,
+  } = {},
+) {
   if (!/^multipart\/form-data\s*;/i.test(contentType || '')) {
-    fail(415, '请使用文件表单上传文件。');
+    fail(nonMultipartStatus, nonMultipartMessage);
   }
   const m = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
   const boundary = (m?.[1] || m?.[2] || '').trim();
-  if (!boundary || boundary.length > 70 || /[\r\n]/.test(boundary)) {
+  if (!boundary || boundary.length > maxBoundaryLen || /[\r\n]/.test(boundary)) {
     fail(400, '上传表单缺少有效的分隔边界。');
   }
   return boundary;
@@ -171,15 +216,20 @@ async function writeAllToHandle(handle, slice) {
   let offset = 0;
   while (offset < slice.length) {
     const { bytesWritten } = await handle.write(slice, offset, slice.length - offset);
+    if (!Number.isFinite(bytesWritten) || bytesWritten <= 0) {
+      throw new Error('写入文件失败。');
+    }
     offset += bytesWritten;
   }
 }
 
 /**
- * @brief      流式解析单文件 multipart/form-data 请求并落盘临时文件，同时增量计算 SHA-256。
- * @param      options.maxFileBytes        null 表示不限单文件体积（homework 模式），正整数表示字节上限（exams 模式）
+ * @brief      流式解析单文件 multipart/form-data 请求并落盘临时文件，同时增量计算 SHA-256 与可选文件头魔数字节。
+ * @param      options.maxFileBytes        null 表示不限单文件体积（homework 模式），正整数表示字节上限
  * @param      options.maxRequestOverhead  请求头与普通字段额外允许字节数（默认 256 KiB）
  * @param      options.allowedFields       允许采集的普通文本字段集合（默认 Set(['questionId'])）
+ * @param      options.fileFieldNames      接受的文件表单字段名集合（默认 Set(['file'])）
+ * @param      options.headBytesLen        可选采集前 N 字节用于魔数检测（默认 0）
  * @param      options.gate                并发控制闸门（默认 sharedUploadGate）
  */
 export async function parseMultipartUploadToFile(
@@ -189,23 +239,43 @@ export async function parseMultipartUploadToFile(
     maxFileBytes = null,
     maxRequestOverhead = 256 * 1024,
     allowedFields = new Set(['questionId']),
+    fileFieldNames = new Set(['file']),
+    maxParts = 16,
+    headBytesLen = 0,
+    openFlags = 'w',
+    fileMode = 0o640,
+    nonMultipartStatus = 415,
+    nonMultipartMessage = '请使用文件表单上传文件。',
+    maxBoundaryLen = 70,
+    maxFileBytesMessage = null,
+    emptyFileMessage = '不能上传空文件。',
+    missingFileMessage = '请选择要上传的文件。',
     gate = sharedUploadGate,
   } = {},
 ) {
-  const boundary = extractMultipartBoundary(req.headers?.['content-type'] || '');
+  const boundary = extractMultipartBoundary(req.headers?.['content-type'] || '', {
+    nonMultipartStatus,
+    nonMultipartMessage,
+    maxBoundaryLen,
+  });
   const hasMaxLimit = Number.isFinite(maxFileBytes) && maxFileBytes > 0;
   const maxRequestBytes = hasMaxLimit ? maxFileBytes + maxRequestOverhead : Infinity;
   const maxMbLabel = hasMaxLimit ? Math.round(maxFileBytes / 1024 / 1024) : 0;
+  const overLimitRequestMsg = maxFileBytesMessage || `上传文件过大（单文件上限 ${maxMbLabel} MiB）。`;
+  const overLimitFileMsg = maxFileBytesMessage || `文件大小不能超过 ${maxMbLabel} MiB。`;
 
   if (hasMaxLimit) {
     const declared = Number(req.headers?.['content-length']);
     if (Number.isFinite(declared) && declared > maxRequestBytes) {
-      fail(413, `上传文件过大（单文件上限 ${maxMbLabel} MiB）。`);
+      fail(413, overLimitRequestMsg);
     }
   }
 
   const allowedFieldSet =
     allowedFields instanceof Set ? allowedFields : new Set(allowedFields || []);
+  const fileFieldSet =
+    fileFieldNames instanceof Set ? fileFieldNames : new Set(fileFieldNames || ['file']);
+  const captureHeadLen = Math.max(0, Math.trunc(Number(headBytesLen) || 0));
   const effectiveGate = gate || sharedUploadGate;
 
   return effectiveGate.run(async () => {
@@ -228,15 +298,23 @@ export async function parseMultipartUploadToFile(
     let fileHandle = null;
     let hasFile = false;
     let fileName = '';
+    let rawFileName = '';
     let fileMime = 'application/octet-stream';
     let fileSize = 0;
+    const headChunks = [];
+    let headCollected = 0;
     const sha = createHash('sha256');
 
     const appendFileSlice = async (slice) => {
       if (!slice.length) return;
       fileSize += slice.length;
       if (hasMaxLimit && fileSize > maxFileBytes) {
-        fail(413, `文件大小不能超过 ${maxMbLabel} MiB。`);
+        fail(413, overLimitFileMsg);
+      }
+      if (captureHeadLen > 0 && headCollected < captureHeadLen) {
+        const take = Math.min(captureHeadLen - headCollected, slice.length);
+        headChunks.push(Buffer.from(slice.subarray(0, take)));
+        headCollected += take;
       }
       sha.update(slice);
       await writeAllToHandle(fileHandle, slice);
@@ -251,7 +329,7 @@ export async function parseMultipartUploadToFile(
         totalRead += chunk.length;
         if (hasMaxLimit && totalRead > maxRequestBytes) {
           req.resume?.();
-          fail(413, `上传文件过大（单文件上限 ${maxMbLabel} MiB）。`);
+          fail(413, overLimitRequestMsg);
         }
         if (state === 'done') continue;
         buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
@@ -291,14 +369,15 @@ export async function parseMultipartUploadToFile(
             const headerText = buf.subarray(0, sepIdx).toString('utf8');
             buf = buf.subarray(sepIdx + 4);
             partCount++;
-            if (partCount > 16) fail(400, '上传表单字段过多。');
+            if (partCount > maxParts) fail(400, '上传表单字段过多。');
             const { name, filename, contentType } = parseContentDisposition(headerText);
-            if (filename !== null && name === 'file') {
+            if (filename !== null && fileFieldSet.has(name)) {
               if (hasFile) fail(400, '每次请求仅支持上传一个文件。');
               hasFile = true;
+              rawFileName = filename;
               fileName = sanitizeFileName(filename);
               fileMime = contentType || 'application/octet-stream';
-              fileHandle = await open(tmpPath, 'w', 0o640);
+              fileHandle = await open(tmpPath, openFlags, fileMode);
               state = 'file-body';
             } else {
               currentFieldName = allowedFieldSet.has(name) ? name : '';
@@ -319,15 +398,15 @@ export async function parseMultipartUploadToFile(
             } else if (buf.length > keepTail) {
               const safeLen = buf.length - keepTail;
               await appendFileSlice(buf.subarray(0, safeLen));
-              buf = buf.subarray(safeLen);
+              buf = Buffer.from(buf.subarray(safeLen));
             }
           } else if (state === 'field-body') {
             const idx = buf.indexOf(crlfDashBoundary);
             if (idx !== -1) {
               const slice = buf.subarray(0, idx);
-              fieldBytes += slice.length;
-              if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
               if (currentFieldName) {
+                fieldBytes += slice.length;
+                if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
                 fieldChunks.push(Buffer.from(slice));
                 fields[currentFieldName] = Buffer.concat(fieldChunks).toString('utf8');
               }
@@ -336,9 +415,9 @@ export async function parseMultipartUploadToFile(
               progress = true;
             } else if (buf.length > keepTail) {
               const safeLen = buf.length - keepTail;
-              fieldBytes += safeLen;
-              if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
               if (currentFieldName) {
+                fieldBytes += safeLen;
+                if (fieldBytes > MAX_FIELD_BYTES) fail(400, '表单字段内容过长。');
                 fieldChunks.push(Buffer.from(buf.subarray(0, safeLen)));
               }
               buf = buf.subarray(safeLen);
@@ -348,29 +427,117 @@ export async function parseMultipartUploadToFile(
       }
 
       if (state !== 'done' || !hasFile) {
-        fail(400, '请选择要上传的文件。');
+        fail(400, missingFileMessage);
       }
       if (fileSize <= 0) {
-        fail(400, '不能上传空文件。');
+        fail(400, emptyFileMessage);
       }
       return {
         fields,
         fileName,
+        rawFileName,
         mimeType: fileMime,
         sizeBytes: fileSize,
         sha256: sha.digest('hex'),
+        ...(captureHeadLen > 0 ? { headBytes: Buffer.concat(headChunks, headCollected) } : {}),
       };
     } catch (error) {
       if (fileHandle) {
         await fileHandle.close().catch(() => {});
         fileHandle = null;
       }
+      req.resume?.();
       await rm(tmpPath, { force: true }).catch(() => {});
       throw error;
     } finally {
       if (fileHandle) {
         await fileHandle.close().catch(() => {});
       }
+    }
+  });
+}
+
+/**
+ * @brief      流式接收裸二进制（raw body）上传并落盘至目标/临时文件，增量计算 SHA-256、字节数与文件头魔数。
+ * @note       供 procurement/files.mjs（STEP/STP/DWG/Gerber/图片/发票）与 collab-docs（文档配图）统一复用，
+ *             避免整文件缓冲入内存并保证超限 413/异常自动清理。
+ */
+export async function streamRawUploadToFile(
+  req,
+  targetPath,
+  {
+    maxBytes = null,
+    limitMessage = '上传文件大小超出限制。',
+    emptyMessage = '文件为空。',
+    rejectContentTypes = null,
+    rejectContentTypeMessage = '请直接发送文件字节。',
+    openFlags = 'wx',
+    fileMode = 0o600,
+    fsync = true,
+    headBytesLen = 32,
+    gate = sharedUploadGate,
+  } = {},
+) {
+  const hasMaxLimit = Number.isFinite(maxBytes) && maxBytes > 0;
+  if (hasMaxLimit && Number(req.headers?.['content-length']) > maxBytes) {
+    fail(413, limitMessage);
+  }
+  if (rejectContentTypes && rejectContentTypes.test(req.headers?.['content-type'] || '')) {
+    fail(415, rejectContentTypeMessage);
+  }
+
+  const captureHeadLen = Math.max(0, Math.trunc(Number(headBytesLen) || 0));
+  const effectiveGate = gate || sharedUploadGate;
+
+  return effectiveGate.run(async () => {
+    const handle = await open(targetPath, openFlags, fileMode);
+    const sha = createHash('sha256');
+    const headChunks = [];
+    let headCollected = 0;
+    let sizeBytes = 0;
+    let closed = false;
+
+    const iterable =
+      typeof req.iterator === 'function' ? req.iterator({ destroyOnReturn: false }) : req;
+
+    try {
+      for await (const rawChunk of iterable) {
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        if (!chunk.length) continue;
+        sizeBytes += chunk.length;
+        if (hasMaxLimit && sizeBytes > maxBytes) {
+          req.resume?.();
+          fail(413, limitMessage);
+        }
+        if (captureHeadLen > 0 && headCollected < captureHeadLen) {
+          const take = Math.min(captureHeadLen - headCollected, chunk.length);
+          headChunks.push(Buffer.from(chunk.subarray(0, take)));
+          headCollected += take;
+        }
+        sha.update(chunk);
+        await writeAllToHandle(handle, chunk);
+      }
+      if (sizeBytes <= 0) {
+        fail(400, emptyMessage);
+      }
+      if (fsync) {
+        await handle.sync();
+      }
+      await handle.close();
+      closed = true;
+      return {
+        sizeBytes,
+        sha256: sha.digest('hex'),
+        headBytes: Buffer.concat(headChunks, headCollected),
+      };
+    } catch (error) {
+      if (!closed) {
+        await handle.close().catch(() => {});
+        closed = true;
+      }
+      req.resume?.();
+      await rm(targetPath, { force: true }).catch(() => {});
+      throw error;
     }
   });
 }
@@ -495,7 +662,7 @@ export async function streamStoredFile(
     }
     await pipeline(handle.createReadStream({ autoClose: false }), res);
   } finally {
-    await handle.close();
+    await handle.close().catch(() => {});
   }
 }
 

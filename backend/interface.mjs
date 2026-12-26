@@ -66,6 +66,10 @@ function viewer(req, mutate = false) {
   if (mutate && !auth.token) requireOrigin(req);
   return auth.user;
 }
+function assertInterfaceServiceUser(user) {
+  if (!user?.id) fail(401, '请使用飞书登录。');
+  if (user.agency) fail(403, '代理身份无权访问个人资料接口。');
+}
 const defaults = { display_name: '', bio: '', company: '', location: '', website: '', pins: '[]' };
 const profile = (id) => db.prepare('SELECT * FROM user_profiles WHERE user_id=?').get(id) || defaults;
 // A Feishu account's verified name and its optional profile nickname have distinct purposes.
@@ -142,6 +146,154 @@ async function contributionActivity(user, first, last, repositories, years) {
   }
   return activity;
 }
+
+function updateProfile(user, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    fail(400, '资料格式或长度不正确。');
+  }
+  const old = profile(user.id),
+    next = { ...old };
+  const fields = {
+    name: ['display_name', 100],
+    bio: ['bio', 160],
+    company: ['company', 100],
+    location: ['location', 100],
+    website: ['website', 240],
+  };
+  for (const [key, [column, max]] of Object.entries(fields))
+    if (Object.hasOwn(input, key)) next[column] = safeField(input[key], max);
+  if (next.website) {
+    let url;
+    try {
+      url = new URL(next.website);
+    } catch {
+      fail(400, '网址需要以 https:// 或 http:// 开头。');
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+      fail(400, '请输入普通网页地址。');
+  }
+  if (Object.hasOwn(input, 'pins')) {
+    if (
+      user.personalOnly ||
+      !Array.isArray(input.pins) ||
+      input.pins.length > 6 ||
+      new Set(input.pins).size !== input.pins.length
+    )
+      fail(400, '最多置顶 6 个仓库。');
+    for (const name of input.pins)
+      if (
+        typeof name !== 'string' ||
+        !db.prepare("SELECT 1 FROM repos WHERE name=? AND status='ready'").get(name)
+      )
+        fail(400, '置顶仓库不存在。');
+    next.pins = JSON.stringify(input.pins);
+  }
+  db.prepare(
+    `INSERT INTO user_profiles(user_id,display_name,bio,company,location,website,pins) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name,bio=excluded.bio,company=excluded.company,location=excluded.location,website=excluded.website,pins=excluded.pins`
+  ).run(user.id, next.display_name, next.bio, next.company, next.location, next.website, next.pins);
+  return { ok: true };
+}
+
+function resolveProfileTarget(current, targetUsername) {
+  const username = typeof targetUsername === 'string' ? targetUsername.trim() : '';
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(username)) fail(404, '找不到这个用户。');
+  const row = db.prepare(`SELECT u.id,u.created_at,(${feishuAccount}) AS feishu,${profileName} AS name
+    FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.username=?`).get(username);
+  if (!row) fail(404, '找不到这个用户。');
+  if (current.personalOnly && row.id !== current.id) fail(403, '此账号可访问本人的个人工作台。');
+  if (row.id !== current.id && db.prepare('SELECT 1 FROM personal_workspaces WHERE user_id=?').get(row.id))
+    fail(404, '找不到这个用户。');
+  return { row, user: getUser(row.id), p: profile(row.id) };
+}
+
+function readYearFilter(query) {
+  if (query && typeof query.get === 'function' && typeof query.has === 'function') {
+    return { rawYear: query.get('year'), hasYear: query.has('year') };
+  }
+  const hasYear = query != null && query.year !== undefined && query.year !== null && query.year !== '';
+  return { rawYear: hasYear ? String(query.year).trim() : null, hasYear };
+}
+
+async function buildProfilePayload(current, { row, user, p }, query = {}) {
+  const { rawYear, hasYear } = readYearFilter(query);
+  const year = rawYear || localDay(new Date()).slice(0, 4);
+  if (!/^\d{4}$/.test(year) || Number(year) < 1970 || Number(year) > 9999) fail(400, '无效年份。');
+  const repositories = current.personalOnly
+    ? []
+    : db.prepare("SELECT name,creator_id,description,kind,created_at FROM repos WHERE status='ready'").all();
+  const starred = current.personalOnly
+    ? []
+    : db
+        .prepare(
+          "SELECT r.name FROM preferences p JOIN repos r ON r.id=p.repo_id WHERE p.user_id=? AND p.kind='star' AND r.status='ready'"
+        )
+        .all(user.id)
+        .map((r) => r.name);
+  const today = localDay(new Date()), trailing = !hasYear;
+  const first = trailing ? isoDayOffset(today, -364) : year + '-01-01', last = trailing ? today : year + '-12-31';
+  const years = new Set([Number(year), Number(localDay(row.created_at).slice(0, 4))]);
+  if (!current.personalOnly) for (const [table, column] of [['issues', 'author_id'], ['code_pulls', 'author_id'], ['album_pulls', 'author_id']]) {
+    for (const entry of db.prepare(`SELECT DISTINCT strftime('%Y',created_at,'+8 hours') y FROM ${table} WHERE ${column}=?`).all(user.id)) if (entry.y) years.add(Number(entry.y));
+  }
+  const activity = current.personalOnly ? [] : await contributionActivity(user, first, last, repositories, years);
+  const personalProjects = current.personalOnly ? [] : db.prepare("SELECT p.id,p.title,r.name repo FROM repo_projects p JOIN repos r ON r.id=p.repo_id WHERE p.owner_id=? AND r.status='ready'").all(user.id);
+  const packages = current.personalOnly ? [] : db.prepare("SELECT p.name,p.version,r.name repo FROM repo_packages p JOIN repos r ON r.id=p.repo_id WHERE p.publisher=? AND r.status='ready' ORDER BY p.id DESC").all(user.id);
+  const days = {};
+  for (const event of activity) days[event.date] = (days[event.date] || 0) + 1;
+  const own = current.id === user.id;
+  const autoApprovalSummary = own ? getAutoApprovalSummarySync(current) : null;
+  return {
+    username: user.username,
+    name: row.name,
+    ...(row.feishu ? { feishuName: user.name, nickname: p.display_name } : {}),
+    bio: p.bio,
+    company: p.company,
+    location: p.location,
+    website: p.website,
+    createdAt: row.created_at,
+    own,
+    ...(own ? { canManageAutoApproval: autoApprovalSummary.hasPermissions, autoApprovalSummary } : {}),
+    pins: JSON.parse(p.pins).filter((n) => repositories.some((r) => r.name === n)),
+    repositories: repositories.filter((r) => r.creator_id === user.id).map((r) => r.name),
+    starred,
+    year, first, last, trailing, years: [...years], projects: personalProjects, packages,
+    days,
+    total: activity.length,
+    activity: activity.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 30),
+    followers: count('SELECT count(*) AS n FROM user_follows WHERE followed_id=?', user.id),
+    following: count('SELECT count(*) AS n FROM user_follows WHERE follower_id=?', user.id),
+    isFollowing: following(current.id, user.id),
+  };
+}
+
+async function getProfile(viewerUser, targetUsername, query = {}) {
+  const target = resolveProfileTarget(viewerUser, targetUsername);
+  return buildProfilePayload(viewerUser, target, query);
+}
+
+export const interfaceService = {
+  async getProfile(user, targetUsername, query = {}) {
+    assertInterfaceServiceUser(user);
+    return getProfile(user, targetUsername, query);
+  },
+  async updateProfile(user, input) {
+    assertInterfaceServiceUser(user);
+    return updateProfile(user, input);
+  },
+  async getAutoApprovals(user) {
+    assertInterfaceServiceUser(user);
+    return getMyAutoApprovals(user);
+  },
+  async updateAutoApprovals(user, input = {}) {
+    assertInterfaceServiceUser(user);
+    return updateMyAutoApprovals(user, input);
+  },
+  async applyPendingAutoApprovals(user, input = {}) {
+    assertInterfaceServiceUser(user);
+    return applyPendingAutoApprovals(user, input);
+  },
+};
+
 export async function interfaceApi(req, res, path, params) {
   if(path==='/api/me/avatar' && ['PUT','DELETE'].includes(req.method)) {
     const user=viewer(req,true);
@@ -206,61 +358,13 @@ export async function interfaceApi(req, res, path, params) {
     fail(405, '不支持此外观设置操作。');
   }
   if (path === '/api/me/profile' && req.method === 'PATCH') {
-    const user = viewer(req, true),
-      input = await body(req),
-      old = profile(user.id),
-      next = { ...old };
-    const fields = {
-      name: ['display_name', 100],
-      bio: ['bio', 160],
-      company: ['company', 100],
-      location: ['location', 100],
-      website: ['website', 240],
-    };
-    for (const [key, [column, max]] of Object.entries(fields))
-      if (Object.hasOwn(input, key)) next[column] = safeField(input[key], max);
-    if (next.website) {
-      let url;
-      try {
-        url = new URL(next.website);
-      } catch {
-        fail(400, '网址需要以 https:// 或 http:// 开头。');
-      }
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-        fail(400, '请输入普通网页地址。');
-    }
-    if (Object.hasOwn(input, 'pins')) {
-      if (
-        user.personalOnly ||
-        !Array.isArray(input.pins) ||
-        input.pins.length > 6 ||
-        new Set(input.pins).size !== input.pins.length
-      )
-        fail(400, '最多置顶 6 个仓库。');
-      for (const name of input.pins)
-        if (
-          typeof name !== 'string' ||
-          !db.prepare("SELECT 1 FROM repos WHERE name=? AND status='ready'").get(name)
-        )
-          fail(400, '置顶仓库不存在。');
-      next.pins = JSON.stringify(input.pins);
-    }
-    db.prepare(
-      `INSERT INTO user_profiles(user_id,display_name,bio,company,location,website,pins) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name,bio=excluded.bio,company=excluded.company,location=excluded.location,website=excluded.website,pins=excluded.pins`
-    ).run(user.id, next.display_name, next.bio, next.company, next.location, next.website, next.pins);
-    return json(res, { ok: true });
+    const user = viewer(req, true);
+    return json(res, updateProfile(user, await body(req)));
   }
   const match = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(follow|followers|following|avatar))?$/.exec(path);
   if (!match) fail(404, '找不到该界面接口。');
   const current = viewer(req, req.method !== 'GET');
-  const row = db.prepare(`SELECT u.id,u.created_at,(${feishuAccount}) AS feishu,${profileName} AS name
-    FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.username=?`).get(match[1]);
-  if (!row) fail(404, '找不到这个用户。');
-  if (current.personalOnly && row.id !== current.id) fail(403, '此账号可访问本人的个人工作台。');
-  if (row.id !== current.id && db.prepare('SELECT 1 FROM personal_workspaces WHERE user_id=?').get(row.id))
-    fail(404, '找不到这个用户。');
-  const user = getUser(row.id),
-    p = profile(user.id);
+  const { row, user, p } = resolveProfileTarget(current, match[1]);
   if(match[2]==='avatar' && req.method==='GET') {
     const pic=db.prepare('SELECT bytes,version FROM profile_avatars WHERE user_id=?').get(user.id);if(!pic)fail(404,'找不到该头像。');
     if(pic.bytes?.byteLength) return res.writeHead(200,{'Content-Type':'image/png','Content-Length':pic.bytes.byteLength}).end(Buffer.from(pic.bytes));
@@ -296,52 +400,5 @@ export async function interfaceApi(req, res, path, params) {
         .all(user.id),
     });
   }
-  const year = params.get('year') || localDay(new Date()).slice(0, 4);
-  if (!/^\d{4}$/.test(year) || Number(year) < 1970 || Number(year) > 9999) fail(400, '无效年份。');
-  const repositories = current.personalOnly
-    ? []
-    : db.prepare("SELECT name,creator_id,description,kind,created_at FROM repos WHERE status='ready'").all();
-  const starred = current.personalOnly
-    ? []
-    : db
-        .prepare(
-          "SELECT r.name FROM preferences p JOIN repos r ON r.id=p.repo_id WHERE p.user_id=? AND p.kind='star' AND r.status='ready'"
-        )
-        .all(user.id)
-        .map((r) => r.name);
-  const today=localDay(new Date()),trailing=!params.has('year');
-  const first=trailing?isoDayOffset(today,-364):year+'-01-01',last=trailing?today:year+'-12-31';
-  const years=new Set([Number(year),Number(localDay(row.created_at).slice(0,4))]);
-  if(!current.personalOnly) for(const [table,column] of [['issues','author_id'],['code_pulls','author_id'],['album_pulls','author_id']]) {
-    for(const entry of db.prepare(`SELECT DISTINCT strftime('%Y',created_at,'+8 hours') y FROM ${table} WHERE ${column}=?`).all(user.id))if(entry.y)years.add(Number(entry.y));
-  }
-  const activity=current.personalOnly?[]:await contributionActivity(user,first,last,repositories,years);
-  const personalProjects=current.personalOnly?[]:db.prepare("SELECT p.id,p.title,r.name repo FROM repo_projects p JOIN repos r ON r.id=p.repo_id WHERE p.owner_id=? AND r.status='ready'").all(user.id);
-  const packages=current.personalOnly?[]:db.prepare("SELECT p.name,p.version,r.name repo FROM repo_packages p JOIN repos r ON r.id=p.repo_id WHERE p.publisher=? AND r.status='ready' ORDER BY p.id DESC").all(user.id);
-  const days = {};
-  for (const event of activity) days[event.date] = (days[event.date] || 0) + 1;
-  const own = current.id === user.id;
-  const autoApprovalSummary = own ? getAutoApprovalSummarySync(current) : null;
-  return json(res, {
-    username: user.username,
-    name: row.name,
-    ...(row.feishu ? {feishuName: user.name, nickname: p.display_name} : {}),
-    bio: p.bio,
-    company: p.company,
-    location: p.location,
-    website: p.website,
-    createdAt: row.created_at,
-    own,
-    ...(own ? { canManageAutoApproval: autoApprovalSummary.hasPermissions, autoApprovalSummary } : {}),
-    pins: JSON.parse(p.pins).filter((n) => repositories.some((r) => r.name === n)),
-    repositories: repositories.filter((r) => r.creator_id === user.id).map((r) => r.name),
-    starred,
-    year,first,last,trailing,years:[...years],projects:personalProjects,packages,
-    days,
-    total: activity.length,
-    activity: activity.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 30),
-    followers: count('SELECT count(*) AS n FROM user_follows WHERE followed_id=?', user.id),
-    following: count('SELECT count(*) AS n FROM user_follows WHERE follower_id=?', user.id),
-    isFollowing: following(current.id, user.id),
-  });
+  return json(res, await buildProfilePayload(current, { row, user, p }, params));
 }

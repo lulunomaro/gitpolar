@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs } from '../../core/mcp-engine.mjs';
 import { enqueueUserSerialSend, listUserSerialBridges, readUserSerialBridge } from '../../serial-bridge.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { firmwareStationService } from '../../firmware-stations.mjs';
 
 export const serialTools = [
   {
@@ -15,12 +15,12 @@ export const serialTools = [
     scope: 'serial:read',
     description: '列出当前账号下所有可用的串口数据源：包括浏览器已打开并开启共享的「standrobot串口」(/serial/) 实时连接会话（波特率、VID/PID、协议模式、收发字节数、是否允许发送），以及本人配对的「上位机」(/firmware/) Windows 工位串口状态。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    async execute(ctx, _rawArgs, runtime) {
+    async execute(ctx) {
       if (ctx.user.personalOnly) fail(403, 'standrobot串口需要团队成员账号后方可使用。');
       const webSessions = listUserSerialBridges(ctx.user.id);
       let stations = [];
       try {
-        const res = await mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/firmware/stations' });
+        const res = await firmwareStationService.listStations(ctx.user);
         stations = Array.isArray(res?.stations) ? res.stations : [];
       } catch (err) {
         if (err?.status !== 403) {
@@ -53,28 +53,25 @@ export const serialTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       if (ctx.user.personalOnly) fail(403, 'standrobot串口需要团队成员账号后方可使用。');
       const args = assertMcpObjectArgs(rawArgs);
       if (args.source === 'station') {
         let stationId = String(args.stationId || '').trim();
         if (!stationId) {
-          const stRes = await mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/firmware/stations' });
+          const stRes = await firmwareStationService.listStations(ctx.user);
           const list = Array.isArray(stRes?.stations) ? stRes.stations : [];
           const chosen = list.find(s => s.online && s.status?.port) || list.find(s => s.online) || list[0];
           if (!chosen) fail(404, '当前账号尚未配对任何 Windows 上位机工位，或请改用 source="web" 读取浏览器 /serial/ 串口。');
           stationId = chosen.id;
         }
+        const after = Math.max(0, Math.trunc(Number(args.afterSeq) || 0));
         const [status, samples] = await Promise.all([
-          mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `/api/firmware/stations/${encodeURIComponent(stationId)}` }),
-          mcpInternalCaller(ctx, runtime, {
-            method: 'GET',
-            pathname: `/api/firmware/stations/${encodeURIComponent(stationId)}/samples`,
-            query: { after: Math.max(0, Math.trunc(Number(args.afterSeq) || 0)) },
-          }),
+          firmwareStationService.getStation(ctx.user, stationId),
+          firmwareStationService.getSamples(ctx.user, stationId, { after }),
         ]);
         const list = Array.isArray(samples?.samples) ? samples.samples : [];
-        const nextSeq = list.length ? list[list.length - 1].seq : Math.max(0, Math.trunc(Number(args.afterSeq) || 0));
+        const nextSeq = list.length ? list[list.length - 1].seq : after;
         return { source: 'station', station: status, samples: list, identity: samples?.identity || null, nextSeq };
       }
 
@@ -113,37 +110,29 @@ export const serialTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       if (ctx.user.personalOnly) fail(403, 'standrobot串口需要团队成员账号后方可使用。');
       const args = assertMcpObjectArgs(rawArgs);
       if (args.source === 'station') {
         const stationId = String(args.stationId || '').trim();
-        const stRes = await mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/firmware/stations' });
+        const stRes = await firmwareStationService.listStations(ctx.user);
         const list = Array.isArray(stRes?.stations) ? stRes.stations : [];
         const station = stationId ? list.find(s => s.id === stationId) : (list.find(s => s.online) || list[0]);
         if (!station) fail(404, '找不到在线的配对工位。');
         const act = args.stationAction || 'write';
         if (act === 'open') {
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'POST',
-            pathname: `/api/firmware/stations/${encodeURIComponent(station.id)}/jobs`,
-            jsonBody: {
-              id: randomUUID(),
-              kind: 'serial-open',
-              port: String(args.data || '').trim().toUpperCase(),
-              baud: Math.trunc(Number(args.baudRate) || 115200),
-            },
+          return firmwareStationService.enqueueSerialJob(ctx.user, station.id, {
+            id: randomUUID(),
+            kind: 'serial-open',
+            port: String(args.data || '').trim().toUpperCase(),
+            baud: Math.trunc(Number(args.baudRate) || 115200),
           });
         }
         if (act === 'close') {
-          return mcpInternalCaller(ctx, runtime, {
-            method: 'POST',
-            pathname: `/api/firmware/stations/${encodeURIComponent(station.id)}/jobs`,
-            jsonBody: {
-              id: randomUUID(),
-              kind: 'serial-close',
-              ...(station.status?.connection ? { connection: station.status.connection } : {}),
-            },
+          return firmwareStationService.enqueueSerialJob(ctx.user, station.id, {
+            id: randomUUID(),
+            kind: 'serial-close',
+            ...(station.status?.connection ? { connection: station.status.connection } : {}),
           });
         }
         if (!station.status?.connection) fail(409, '该工位当前尚未打开串口，请先执行 stationAction="open"。');
@@ -160,15 +149,11 @@ export const serialTools = [
           }
           bytes = Buffer.from(text, 'utf8');
         }
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: `/api/firmware/stations/${encodeURIComponent(station.id)}/jobs`,
-          jsonBody: {
-            id: randomUUID(),
-            kind: 'serial-write',
-            connection: station.status.connection,
-            data: bytes.toString('base64'),
-          },
+        return firmwareStationService.enqueueSerialJob(ctx.user, station.id, {
+          id: randomUUID(),
+          kind: 'serial-write',
+          connection: station.status.connection,
+          data: bytes.toString('base64'),
         });
       }
 

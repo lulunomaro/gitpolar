@@ -45,7 +45,7 @@ async function handle(req, res) {
   if (await handleLanCaRequest(req, res, path)) return;
   if (path === '/api/runtime' && req.method === 'GET') return json(res, await runtime.getPayload());
   if (path.startsWith('/api/app/android/') && await handleAppReleaseRequest(req, res, path, runtime.build)) return;
-  if (path === '/mcp' || path === '/mcp/') return handleUserMcp(req, res, { api, changed, events });
+  if (path === '/mcp' || path === '/mcp/') return handleUserMcp(req, res, { changed, events });
   if (path === '/mcp/procurement') return handleProcurementMcp(req, res);
   if (path === '/mcp/dev-sync') return handleAppSyncMcp(req, res);
   if (path.startsWith('/api/')) return api(req, res, path, url.searchParams, changed, events);
@@ -64,14 +64,56 @@ async function handle(req, res) {
   return serveStatic(req, res, asset);
 }
 
+async function drainSmallUnreadBody(req, status) {
+  if (req.complete || req.destroyed || status === 413) return;
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > 64 * 1024) return;
+  await new Promise(resolve => {
+    let bytes = 0;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', done);
+      req.off('close', done);
+      req.off('error', done);
+      resolve();
+    };
+    const onData = chunk => {
+      bytes += chunk.length;
+      if (bytes > 64 * 1024) done();
+    };
+    const timer = setTimeout(done, 50);
+    timer.unref?.();
+    req.on('data', onData);
+    req.once('end', done);
+    req.once('close', done);
+    req.once('error', done);
+    req.resume();
+  });
+}
+
 const version = (await git(null, ['--version'])).trim();
 for (const repo of db.prepare("SELECT * FROM repos WHERE status='ready'").all()) await installHook(repo);
 export const server = createServer((req, res) => withRequestOrigin(req, () => {
-  handle(req, res).catch(error => {
-    if (res.headersSent || res.destroyed) { res.destroy(); return; }
-    if (!(error instanceof HttpError)) console.error('gitpolar request failed:', error.message);
-    if (!req.complete) { res.setHeader('Connection', 'close'); req.resume(); }
-    json(res, { error: error instanceof HttpError ? error.message : '服务器未能完成请求。' }, error.status || 500);
+  handle(req, res).catch(async error => {
+    try {
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
+      if (!(error instanceof HttpError)) console.error('gitpolar request failed:', error?.message || error);
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      await drainSmallUnreadBody(req, status);
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
+      if (!req.complete) {
+        res.setHeader('Connection', 'close');
+        req.on('error', () => {});
+        req.resume();
+      }
+      json(res, { error: error instanceof HttpError ? error.message : '服务器未能完成请求。' }, status);
+    } catch {
+      try { res.destroy(); } catch {}
+    }
   });
 }));
 server.requestTimeout = 0;

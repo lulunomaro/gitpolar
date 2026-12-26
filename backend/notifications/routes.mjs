@@ -1,6 +1,6 @@
 /**
  * @file       routes.mjs
- * @brief      通知与消息中心声明式 HTTP 路由表（/api/notifications/*）（Layer 4）。
+ * @brief      通知与消息中心声明式 HTTP 路由表（/api/notifications/*）与零流直调 notificationsService（Layer 4）。
  */
 
 import { fail, json } from '../auth.mjs';
@@ -28,6 +28,7 @@ import {
   addGroupMembers,
   addSolitaireEntry,
   createGroup,
+  createGroupForUser,
   createSolitaire,
   deleteSolitaireEntry,
   dissolveGroup,
@@ -190,3 +191,110 @@ export async function notificationsApi(req, res, pathname, params) {
     fail(404, '找不到该通知接口。');
   }
 }
+
+/**
+ * @brief      通知与消息中心直调入口鉴权（未登录 401，公司代理账号 403，保留 personalOnly 与 bitLearner）。
+ */
+export function assertNotifyActor(user) {
+  if (!user?.id) fail(401, '请先登录后再访问通知与消息中心。');
+  if (user.agency) fail(403, '公司代理账号仅可访问采购工作区。');
+  return user;
+}
+
+function toNotifySearchParams(query) {
+  if (query instanceof URLSearchParams) return query;
+  const params = new URLSearchParams();
+  if (!query || typeof query !== 'object') return params;
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === '') continue;
+    if (key === 'unread' && typeof value === 'boolean') {
+      if (value) params.set('unread', '1');
+      continue;
+    }
+    params.set(key, String(value));
+  }
+  if (params.has('before') && !params.has('beforeId')) {
+    params.set('beforeId', params.get('before'));
+  }
+  return params;
+}
+
+function normalizeEntityId(id) {
+  return typeof id === 'string' ? id.trim() : '';
+}
+
+/**
+ * @brief      通知与消息中心零流直调服务接口（供个人工作区 MCP 等进程内调用方直接调用）。
+ */
+export const notificationsService = Object.freeze({
+  summary(user) {
+    return getNotificationSummary(assertNotifyActor(user));
+  },
+  list(user, query = {}) {
+    return listNotifications(assertNotifyActor(user), toNotifySearchParams(query));
+  },
+  getSettings(user) {
+    return getNotificationSettings(assertNotifyActor(user));
+  },
+  updateSettings(user, input) {
+    return updateNotificationSettings(assertNotifyActor(user), input);
+  },
+  markRead(user, input) {
+    return markNotificationsRead(assertNotifyActor(user), input);
+  },
+  searchUsers(user, query = {}) {
+    return searchReachableUsers(assertNotifyActor(user), toNotifySearchParams(query));
+  },
+  listConversations(user, query = {}) {
+    return listConversations(assertNotifyActor(user), toNotifySearchParams(query));
+  },
+  getConversation(user, convId, query = {}) {
+    return getConversationDetail(
+      assertNotifyActor(user),
+      normalizeEntityId(convId),
+      toNotifySearchParams(query),
+    );
+  },
+  openOrCreateDm(user, input) {
+    return openOrCreateDm(assertNotifyActor(user), input);
+  },
+  sendTextMessage(user, convId, input) {
+    return sendTextMessage(assertNotifyActor(user), normalizeEntityId(convId), input);
+  },
+  markConversationRead(user, convId, input = {}) {
+    return markConversationRead(assertNotifyActor(user), normalizeEntityId(convId), input);
+  },
+  createGroup(user, input) {
+    return createGroupForUser(assertNotifyActor(user), input);
+  },
+  updateGroupInfo(user, convId, input) {
+    return updateGroupInfo(assertNotifyActor(user), normalizeEntityId(convId), input);
+  },
+  addGroupMembers(user, convId, input) {
+    return addGroupMembers(assertNotifyActor(user), normalizeEntityId(convId), input);
+  },
+  kickGroupMember(user, convId, targetUserId) {
+    return kickGroupMember(assertNotifyActor(user), normalizeEntityId(convId), targetUserId);
+  },
+  leaveGroup(user, convId) {
+    return leaveGroup(assertNotifyActor(user), normalizeEntityId(convId));
+  },
+  dissolveGroup(user, convId) {
+    return dissolveGroup(assertNotifyActor(user), normalizeEntityId(convId));
+  },
+  createSolitaire(user, convId, input) {
+    return createSolitaire(assertNotifyActor(user), normalizeEntityId(convId), input);
+  },
+  updateSolitaireStatus(user, solId, input) {
+    return updateSolitaireStatus(assertNotifyActor(user), normalizeEntityId(solId), input);
+  },
+  addSolitaireEntry(user, solId, input) {
+    return addSolitaireEntry(assertNotifyActor(user), normalizeEntityId(solId), input);
+  },
+  updateSolitaireEntry(user, solId, entryId, input) {
+    return updateSolitaireEntry(assertNotifyActor(user), normalizeEntityId(solId), entryId, input);
+  },
+  deleteSolitaireEntry(user, solId, entryId) {
+    return deleteSolitaireEntry(assertNotifyActor(user), normalizeEntityId(solId), entryId);
+  },
+});

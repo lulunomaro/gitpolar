@@ -12,8 +12,10 @@ import {
   TRACK_PRESETS,
   ensureHomeworkSchema,
 } from './homework/schema.mjs';
+import { assertHomeworkActor } from './homework/access.mjs';
 import { registerHomeworkAutoApprovalHandler } from './homework/grading.mjs';
-import { homeworkApi, homeworkService } from './homework/routes.mjs';
+import { homeworkService } from './homework/service.mjs';
+import { homeworkApi } from './homework/routes.mjs';
 
 ensureHomeworkSchema();
 registerHomeworkAutoApprovalHandler();
@@ -25,6 +27,7 @@ export {
   MAX_HOMEWORK_ASSET_BYTES,
   TRACK_PRESETS,
   FILE_PRESETS,
+  assertHomeworkActor,
   homeworkApi,
   homeworkService,
 };

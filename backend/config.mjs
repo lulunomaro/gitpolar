@@ -50,5 +50,21 @@ export const callbackUrl = new URL('/auth/github/callback', origin).href;
 
 export const maxPreviewBytes = Number(process.env.PREVIEW_MAX_BYTES || 128 * 1024 ** 2);
 
+// 可选额外可信反代 IP 白名单（逗号分隔）；默认始终信任本机回环（127.0.0.1 / ::1）。
+export const trustedProxyIps = (process.env.TRUSTED_PROXY_IPS || '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+
+// 飞书采购人员表 / 车组来源配置（集中于配置层，消除 org-duties -> procurement-roster 循环依赖）。
+export const procurementRosterBase = process.env.FEISHU_PROCUREMENT_ROSTER_BASE_TOKEN?.trim() || '';
+export const procurementRosterTable = process.env.FEISHU_PROCUREMENT_ROSTER_TABLE_ID?.trim() || '';
+export const procurementPersonField = process.env.FEISHU_PROCUREMENT_PERSON_FIELD?.trim() || '人员';
+export const procurementTeamField = process.env.FEISHU_PROCUREMENT_TEAM_FIELD?.trim() || '车组';
+export const procurementGroupSource = process.env.FEISHU_PROCUREMENT_GROUP_SOURCE?.trim() || 'table';
+export const rosterEnabled = Boolean(
+  procurementRosterBase || procurementRosterTable || process.env.FEISHU_PROCUREMENT_GROUP_SOURCE,
+);
+
 // Password authentication is available only to isolated regression test fixtures. Normal runs use Feishu exclusively.
 export const authProvider = process.env.NODE_ENV === 'test' && process.env.AUTH_PROVIDER === 'local' ? 'local' : 'feishu';

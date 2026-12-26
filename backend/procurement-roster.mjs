@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto';
+import {
+  procurementGroupSource as groupSource,
+  procurementPersonField as personField,
+  procurementRosterBase as base,
+  procurementRosterTable as table,
+  procurementTeamField as teamField,
+  rosterEnabled,
+} from './config.mjs';
 import { db } from './store.mjs';
 import { feishuRequest } from './feishu.mjs';
 import { runTx } from './core/tx.mjs';
 
-const base = process.env.FEISHU_PROCUREMENT_ROSTER_BASE_TOKEN?.trim();
-const table = process.env.FEISHU_PROCUREMENT_ROSTER_TABLE_ID?.trim();
-const personField = process.env.FEISHU_PROCUREMENT_PERSON_FIELD?.trim() || '人员';
-const teamField = process.env.FEISHU_PROCUREMENT_TEAM_FIELD?.trim() || '车组';
-const groupSource = process.env.FEISHU_PROCUREMENT_GROUP_SOURCE?.trim() || 'table';
-export const rosterEnabled = Boolean(base || table || process.env.FEISHU_PROCUREMENT_GROUP_SOURCE);
+export { rosterEnabled };
 let snapshot, refresh, expiresAt = 0;
 
 function groupNames(value) {

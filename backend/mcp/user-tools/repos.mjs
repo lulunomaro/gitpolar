@@ -5,7 +5,9 @@
 
 import { fail } from '../../auth.mjs';
 import { assertMcpObjectArgs, cleanMcpText } from '../../core/mcp-engine.mjs';
-import { mcpInternalCaller } from '../internal-caller.mjs';
+import { reposService } from '../../repos-api.mjs';
+import { collaborationService } from '../../collaboration.mjs';
+import { firmwareService } from '../../firmware.mjs';
 
 export const repoTools = [
   {
@@ -27,36 +29,35 @@ export const repoTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
-      if (args.action === 'list') return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/repos' });
-      if (args.action === 'inbox') return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/inbox' });
-      if (args.action === 'pulls' && !args.repo) return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/pulls' });
+      if (args.action === 'list') return reposService.listRepos(ctx.user);
+      if (args.action === 'inbox') return collaborationService.getInbox(ctx.user);
+      if (args.action === 'pulls' && !args.repo) return collaborationService.listGlobalPulls(ctx.user);
 
       const repo = cleanMcpText(args.repo, 80, '仓库名称', true);
-      const base = `/api/repos/${encodeURIComponent(repo)}`;
       switch (args.action) {
         case 'get':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: base });
+          return reposService.get(ctx.user, repo);
         case 'branches':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/branches` });
+          return reposService.branches(ctx.user, repo);
         case 'tree':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/tree`, query: { ref: args.ref || 'main', path: args.path || '' } });
+          return reposService.tree(ctx.user, repo, { ref: args.ref || 'main', path: args.path || '' });
         case 'browse':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/browse`, query: { ref: args.ref || 'main', path: args.path || '' } });
+          return reposService.browse(ctx.user, repo, { ref: args.ref || 'main', path: args.path || '' });
         case 'history':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/history`, query: { ref: args.ref || 'main', path: args.path || '', cursor: args.cursor || '0' } });
+          return reposService.history(ctx.user, repo, { ref: args.ref || 'main', path: args.path || '', cursor: args.cursor || '0' });
         case 'compare':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/compare`, query: { base: args.base || 'main', head: args.head || args.ref || 'main', path: args.path || '' } });
+          return reposService.compare(ctx.user, repo, { base: args.base || 'main', head: args.head || args.ref || 'main', path: args.path || '' });
         case 'pulls':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/pulls` });
+          return collaborationService.listRepoPulls(ctx.user, repo);
         case 'pull_detail': {
           const num = Math.trunc(Number(args.pullNumber));
           if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的 pullNumber。');
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/pulls/${num}`, query: { path: args.path || '' } });
+          return collaborationService.getRepoPull(ctx.user, repo, num, { path: args.path || '' });
         }
         case 'locks':
-          return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/locks` });
+          return reposService.locks(ctx.user, repo);
         default:
           fail(400, '未知的仓库查询操作。');
       }
@@ -89,38 +90,38 @@ export const repoTools = [
     async execute(ctx, rawArgs, runtime) {
       const args = assertMcpObjectArgs(rawArgs);
       const data = args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload) ? { ...args.payload } : {};
+      const changed = runtime?.changed;
       if (args.action === 'create_repo') {
-        return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: '/api/repos', jsonBody: data });
+        return reposService.createRepo(ctx.user, data, changed);
       }
       const repo = cleanMcpText(args.repo, 80, '仓库名称', true);
-      const base = `/api/repos/${encodeURIComponent(repo)}`;
       switch (args.action) {
         case 'update_repo':
-          return mcpInternalCaller(ctx, runtime, { method: 'PATCH', pathname: base, jsonBody: data });
+          return reposService.updateRepo(ctx.user, repo, data, changed);
         case 'create_branch':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/branches`, jsonBody: data });
+          return reposService.createBranch(ctx.user, repo, data, changed);
         case 'delete_branch':
-          return mcpInternalCaller(ctx, runtime, { method: 'DELETE', pathname: `${base}/branches`, jsonBody: data });
+          return reposService.deleteBranch(ctx.user, repo, data, changed);
         case 'commit_file':
-          return mcpInternalCaller(ctx, runtime, { method: 'PUT', pathname: `${base}/file`, jsonBody: data });
+          return reposService.commitFile(ctx.user, repo, data, changed);
         case 'fork':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/forks`, jsonBody: data });
+          return collaborationService.forkRepo(ctx.user, repo, data, changed);
         case 'create_pull':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/pulls`, jsonBody: data });
+          return collaborationService.createRepoPull(ctx.user, repo, data, changed);
         case 'act_pull': {
           const num = Math.trunc(Number(args.pullNumber));
           if (!Number.isSafeInteger(num) || num < 1) fail(400, '请提供有效的 pullNumber。');
           const pAct = cleanMcpText(args.pullAction, 32, 'pullAction', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/pulls/${num}/${encodeURIComponent(pAct)}`, jsonBody: data });
+          return collaborationService.actOnRepoPull(ctx.user, repo, num, pAct, data, changed);
         }
         case 'lock_file':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/locks`, jsonBody: data });
+          return reposService.createLock(ctx.user, repo, data, changed);
         case 'unlock_file': {
           const lockId = cleanMcpText(args.lockId, 64, 'lockId', true);
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/locks/${encodeURIComponent(lockId)}/unlock`, jsonBody: data });
+          return reposService.unlockFile(ctx.user, repo, lockId, data, changed);
         }
         case 'preference':
-          return mcpInternalCaller(ctx, runtime, { method: 'POST', pathname: `${base}/preferences`, jsonBody: data });
+          return reposService.preference(ctx.user, repo, data, changed);
         default:
           fail(400, '不支持的仓库修改操作。');
       }
@@ -143,24 +144,24 @@ export const repoTools = [
       },
       additionalProperties: false,
     },
-    async execute(ctx, rawArgs, runtime) {
+    async execute(ctx, rawArgs) {
       const args = assertMcpObjectArgs(rawArgs);
-      if (args.action === 'list') return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/albums' });
+      if (args.action === 'list') return reposService.listAlbums(ctx.user);
       const repo = cleanMcpText(args.repo, 80, '相册仓库名', true);
-      const base = `/api/repos/${encodeURIComponent(repo)}`;
       if (args.action === 'view') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/album`, query: { ref: args.ref || 'main' } });
+        return reposService.albumView(ctx.user, repo, { ref: args.ref || 'main' });
       }
       if (args.action === 'stars') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: `${base}/album/stars`, query: { ref: args.ref || 'main' } });
+        return reposService.albumStars(ctx.user, repo, { ref: args.ref || 'main' });
       }
       if (!ctx.scopes.has('repos:write')) fail(403, '修改相册星标需要令牌授予 repos:write 权限。');
       const kind = args.targetKind === 'activity' ? 'activity' : 'photo';
       const tid = cleanMcpText(args.targetId, 40, 'targetId', true);
-      return mcpInternalCaller(ctx, runtime, {
-        method: args.starred === false ? 'DELETE' : 'PUT',
-        pathname: `${base}/album/stars/${kind}/${encodeURIComponent(tid)}`,
-        query: { ref: args.ref || 'main' },
+      return reposService.changeAlbumStar(ctx.user, repo, {
+        ref: args.ref || 'main',
+        targetKind: kind,
+        targetId: tid,
+        starred: args.starred !== false,
       });
     },
   },
@@ -191,43 +192,40 @@ export const repoTools = [
     },
     async execute(ctx, rawArgs, runtime) {
       const args = assertMcpObjectArgs(rawArgs);
-      if (args.action === 'overview') return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/firmware' });
+      if (args.action === 'overview') return firmwareService.overview(ctx.user);
       if (args.action === 'files') {
-        return mcpInternalCaller(ctx, runtime, { method: 'GET', pathname: '/api/firmware/files', query: { ref: args.ref || 'main', oid: args.oid || '' } });
+        return firmwareService.listFiles(ctx.user, { ref: args.ref || 'main', oid: args.oid || '' });
       }
       if (args.action === 'read_file') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/firmware/file',
-          query: { ref: args.ref || 'main', oid: args.oid || '', path: cleanMcpText(args.path, 512, 'path', true) },
+        return firmwareService.readFile(ctx.user, {
+          ref: args.ref || 'main',
+          oid: args.oid || '',
+          path: cleanMcpText(args.path, 512, 'path', true),
         });
       }
       if (args.action === 'history') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/firmware/history',
-          query: { ref: args.ref || 'main', oid: args.oid || '', path: args.path || '', offset: args.offset || 0 },
+        return firmwareService.history(ctx.user, {
+          ref: args.ref || 'main',
+          oid: args.oid || '',
+          path: args.path || '',
+          offset: args.offset || 0,
         });
       }
       if (args.action === 'compare') {
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'GET',
-          pathname: '/api/firmware/compare',
-          query: { baseRef: args.baseRef || 'main', headRef: args.headRef || args.ref || 'main', path: args.path || '' },
+        return firmwareService.compare(ctx.user, {
+          baseRef: args.baseRef || 'main',
+          headRef: args.headRef || args.ref || 'main',
+          path: args.path || '',
         });
       }
       if (args.action === 'commit') {
         if (!ctx.scopes.has('repos:write')) fail(403, '提交固件源码修改需要令牌授予 repos:write 权限。');
-        return mcpInternalCaller(ctx, runtime, {
-          method: 'POST',
-          pathname: '/api/firmware/commits',
-          jsonBody: {
-            ref: cleanMcpText(args.ref, 120, 'ref', true),
-            expectedHead: cleanMcpText(args.expectedHead, 64, 'expectedHead', true),
-            message: cleanMcpText(args.message, 300, 'message', true),
-            files: args.files || [],
-          },
-        });
+        return firmwareService.commit(ctx.user, {
+          ref: cleanMcpText(args.ref, 120, 'ref', true),
+          expectedHead: cleanMcpText(args.expectedHead, 64, 'expectedHead', true),
+          message: cleanMcpText(args.message, 300, 'message', true),
+          files: args.files || [],
+        }, runtime?.changed);
       }
       fail(400, '未知的上位机固件操作。');
     },
