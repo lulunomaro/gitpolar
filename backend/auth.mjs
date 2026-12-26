@@ -8,7 +8,6 @@ import { getBitLearnerAccount, isActiveBitLearnerAccount, toBitLearnerUser } fro
 import { isFullSiteAdmin } from './core/authz.mjs';
 export const hash = text => createHash('sha256').update(text).digest('hex');
 export const random = () => randomBytes(32).toString('base64url');
-export const MCP_INTERNAL_AUTH = Symbol('gitpolar.mcpInternalAuth');
 const scrypt = promisify(derive);
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -102,11 +101,6 @@ function resolveCookieSession(req, {includePersonal = false} = {}) {
   return null;
 }
 export function authenticate(req, {includePersonal = false, recordUsage = true} = {}) {
-  const internalMcp = req?.[MCP_INTERNAL_AUTH];
-  if (internalMcp?.user) {
-    if (!includePersonal && (internalMcp.user.personalOnly || internalMcp.user.agency)) return null;
-    return { user: internalMcp.user, token: true, mcp: true };
-  }
   const authorization = req.headers.authorization || '';
   let token, username;
   if (authorization.startsWith('Bearer ')) token = authorization.slice(7);
@@ -166,7 +160,6 @@ export function restoreBrowserSession(req, res) {
 export function requireAuth(req, res, write = false, admin = false, git = false) {
   const auth = authenticate(req);
   if (!auth || (git && !auth.token)) { if (git) res.setHeader('WWW-Authenticate','Basic realm="gitpolar", charset="UTF-8"'); fail(401,git?'访问 Git 和 LFS 时请使用 gitpolar 访问令牌。':'请登录或使用 gitpolar 访问令牌。'); }
-  if (admin && auth.mcp) fail(403, '个人 MCP 令牌已物理隔离站点管理后台权限。');
   if (write && auth.user.role === 'reader') fail(403,'此账号只有读取权限。');
   if (admin && !isFullSiteAdmin(auth.user)) fail(403,'需要管理员权限。');
   if (write && !git && !auth.token && req.headers.origin !== requestOrigin().origin) fail(403,'请求来源与 APP_ORIGIN 配置不一致。');

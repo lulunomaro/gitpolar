@@ -360,7 +360,7 @@ export function adminDeleteUserMcpToken(tokenId) {
 export async function userMcpSelfApi(req, res, pathname) {
   const auth = authenticate(req, { includePersonal: true });
   if (!auth?.user) fail(401, '请先登录 Gitpolar 后管理个人 MCP 令牌。');
-  if (auth.mcp || auth.token) {
+  if (auth.token) {
     fail(403, '禁止使用 API 令牌或 MCP 令牌查询、签发或修改个人 MCP 令牌，请使用浏览器登录网页端在「设置 → AI / MCP 接入」中操作。');
   }
   if (!['GET', 'HEAD'].includes(req.method)) requireOrigin(req);

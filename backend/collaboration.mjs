@@ -5,17 +5,47 @@ import { canManage, field, inboxSettings, requireManager } from './collab-store.
 import { forkNetwork, forkRepository, prepareContribution } from './forks.mjs';
 import { createPull, listPulls, pullDetail, actOnPull } from './code-pulls.mjs';
 import { issueDetails, editIssue, createLabel, projects, projectAction } from './issue-project.mjs';
-import {
-  workflows,
-  ciRuns,
-  ciEnabled,
-  manualRun,
-  autoRun,
-  pullChecks,
-  alerts,
-  importSarif,
-} from './ci.mjs';
+import { workflows, ciRuns, ciEnabled, manualRun, autoRun, pullChecks, alerts, importSarif } from './ci.mjs';
 import { createNotification, getSiteAdminIds, getUserDisplayName, notifyRepoChange } from './notifications.mjs';
+
+const noopChanged = () => {};
+const asCollabObject = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+
+function resolveChanged(changed) {
+  if (typeof changed === 'function') return changed;
+  if (typeof changed?.changed === 'function') return changed.changed;
+  return noopChanged;
+}
+
+export function assertCollabActor(user) {
+  if (!user || typeof user !== 'object' || !Number.isSafeInteger(Number(user.id)) || Number(user.id) < 1) {
+    fail(401, '请登录或使用 gitpolar 访问令牌。');
+  }
+  if (user.personalOnly || user.agency) fail(403, '个人工作区或外部协作账号无权访问团队仓库协作功能。');
+  return user;
+}
+
+function resolveCollabRepo(repoName) {
+  const repo = typeof repoName === 'string' && repoName ? repository(repoName) : null;
+  if (!repo) fail(404, '找不到该仓库。');
+  return repo;
+}
+
+function assertCodePullRepo(repo) {
+  if (repo.kind === 'album') fail(409, '请使用相册的评审流程。');
+  return repo;
+}
+
+function normalizePullNumber(rawNumber) {
+  const num = typeof rawNumber === 'string' && /^[1-9]\d*$/.test(rawNumber.trim()) ? Number(rawNumber.trim()) : rawNumber;
+  if (!Number.isSafeInteger(num) || num < 1) fail(404, '找不到该合并请求。');
+  return num;
+}
+
+const SERVICE_PULL_ACTION_MAP = new Map([
+  ['comment', 'comment'], ['approve', 'approve'], ['request_changes', 'changes'],
+  ['changes', 'changes'], ['merge', 'merge'], ['close', 'close'], ['reopen', 'reopen'],
+]);
 
 function queryCollabInbox(user) {
   const items = db
@@ -26,14 +56,64 @@ function queryCollabInbox(user) {
   return { items, settings: inboxSettings(user.id) };
 }
 
+async function queryGlobalPulls() {
+  return { pulls: await listPulls() };
+}
+
+async function executeForkRepo(repo, user, input, changed) {
+  if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+  const values = asCollabObject(input);
+  const isContribution = values.mode === 'contribution';
+  const data = isContribution
+    ? await prepareContribution(repo, user, values)
+    : await forkRepository(repo, user, values.name, values.group);
+  resolveChanged(changed)(repo.name);
+  return { data, status: isContribution ? 200 : 201 };
+}
+
+async function queryRepoPulls(repo) {
+  assertCodePullRepo(repo);
+  return { pulls: await listPulls(repo) };
+}
+
+async function executeCreatePull(repo, user, input, changed) {
+  if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+  assertCodePullRepo(repo);
+  const pr = await createPull(repo, user, asCollabObject(input));
+  await pullChecks(repo, pr.number, pr.base, pr.head_oid);
+  resolveChanged(changed)(repo.name);
+  return pr;
+}
+
+async function queryRepoPull(repo, rawNumber, path = null) {
+  assertCodePullRepo(repo);
+  const n = normalizePullNumber(rawNumber);
+  return pullDetail(repo, n, path || null);
+}
+
+async function executeActPull(repo, user, rawNumber, pullAction, input, changed, { allowResolve = false } = {}) {
+  if (user.role === 'reader') fail(403, '此账号只有读取权限。');
+  if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
+  assertCodePullRepo(repo);
+  const n = normalizePullNumber(rawNumber);
+  const rawAct = typeof pullAction === 'string' ? pullAction.trim() : '';
+  const mappedAction = allowResolve && rawAct === 'resolve' ? 'resolve' : SERVICE_PULL_ACTION_MAP.get(rawAct);
+  if (!mappedAction) fail(404, '不支持此合并请求操作。');
+  const pr = await actOnPull(repo, user, n, mappedAction, asCollabObject(input));
+  if (mappedAction === 'merge' || mappedAction === 'resolve') {
+    await autoRun(repo, pr.base, pr.merged_oid);
+  }
+  resolveChanged(changed)(repo.name);
+  return pr;
+}
+
 export async function globalCollab(req, res, path) {
   const user = requireAuth(req, res);
-  if (path === '/api/pulls' && req.method === 'GET') return json(res, { pulls: await listPulls() });
-  if (path === '/api/inbox' && req.method === 'GET') {
-    return json(res, queryCollabInbox(user));
-  }
+  if (path === '/api/pulls' && req.method === 'GET') return json(res, await queryGlobalPulls());
+  if (path === '/api/inbox' && req.method === 'GET') return json(res, queryCollabInbox(user));
   fail(404, '找不到该协作接口。');
 }
+
 export function updateInbox(user, v) {
   if (v.action === 'settings') {
     if (typeof v.watching !== 'boolean' || typeof v.participating !== 'boolean')
@@ -53,12 +133,14 @@ export function updateInbox(user, v) {
   } else fail(400, '不支持此收件箱操作。');
   return { ok: true };
 }
+
 const packageList = (repo) =>
   db
     .prepare(
       `SELECT p.*,u.username AS author FROM repo_packages p JOIN users u ON u.id=p.publisher WHERE repo_id=? ORDER BY id DESC`,
     )
     .all(repo.id);
+
 async function publish(repo, user, v) {
   for (const key of ['name', 'version'])
     if (typeof v[key] !== 'string' || !/^[\w][\w.+-]{0,79}$/.test(v[key]))
@@ -92,14 +174,17 @@ async function publish(repo, user, v) {
   });
   return { id: Number(created.lastInsertRowid) };
 }
+
 export const collaborationRoute =
   /^(?:issues\/\d+|labels|pulls(?:\/.*)?|forks|projects(?:\/.*)?|packages|actions(?:\/runs)?|security(?:\/alerts\/\d+|\/sarif|\/reports(?:\/\d+)?)?|rules)$/;
+
 export async function repoCollab(req, res, repo, user, action, params, changed) {
   const method = req.method,
     [area, sub, third] = action.split('/'),
     n = Number(sub);
+  const onChanged = resolveChanged(changed);
   const send = (data, status = 200) => {
-    if (method !== 'GET') changed(repo.name);
+    if (method !== 'GET') onChanged(repo.name);
     return json(res, data, status);
   };
   if (area === 'issues' && n) {
@@ -110,25 +195,24 @@ export async function repoCollab(req, res, repo, user, action, params, changed) 
   if (area === 'forks') {
     if (method === 'GET') return send({ network: forkNetwork(repo) });
     if (method === 'POST') {
-      const values = await body(req);
-      if (values.mode === 'contribution') return send(await prepareContribution(repo,user,values));
-      return send(await forkRepository(repo,user,values.name,values.group),201);
+      const { data, status } = await executeForkRepo(repo, user, await body(req), onChanged);
+      return json(res, data, status);
     }
   }
   if (area === 'pulls') {
-    if (repo.kind === 'album') fail(409, '请使用相册的评审流程。');
-    if (!sub && method === 'GET')
-      return send({ pulls: await listPulls(repo) });
+    assertCodePullRepo(repo);
+    if (!sub && method === 'GET') return json(res, await queryRepoPulls(repo));
     if (!sub && method === 'POST') {
-      const pr = await createPull(repo, user, await body(req));
-      await pullChecks(repo, pr.number, pr.base, pr.head_oid);
-      return send(pr, 201);
+      return json(res, await executeCreatePull(repo, user, await body(req), onChanged), 201);
     }
-    if (n > 0 && !third && method === 'GET') return send(await pullDetail(repo, n, params.get('path')));
+    if (n > 0 && !third && method === 'GET') {
+      return json(res, await queryRepoPull(repo, n, params.get('path')));
+    }
     if (n > 0 && third && method === 'POST') {
-      const pr = await actOnPull(repo, user, n, third, await body(req));
-      if (['merge', 'resolve'].includes(third)) await autoRun(repo, pr.base, pr.merged_oid);
-      return send(pr);
+      return json(
+        res,
+        await executeActPull(repo, user, n, third, await body(req), onChanged, { allowResolve: true }),
+      );
     }
   }
   if (area === 'projects') {
@@ -293,75 +377,6 @@ export async function repoCollab(req, res, repo, user, action, params, changed) 
   fail(405, '不支持此仓库操作。');
 }
 
-const noopChanged = () => {};
-
-function resolveChanged(changed) {
-  if (typeof changed === 'function') return changed;
-  if (changed && typeof changed === 'object' && typeof changed.changed === 'function') {
-    return changed.changed;
-  }
-  return noopChanged;
-}
-
-function asCollabObject(input) {
-  return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-}
-
-function toCollabSearchParams(query) {
-  if (query instanceof URLSearchParams) return query;
-  const params = new URLSearchParams();
-  if (!query || typeof query !== 'object') return params;
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== null && value !== '') {
-      params.set(key, String(value));
-    }
-  }
-  return params;
-}
-
-export function assertCollabActor(user) {
-  if (!user?.id) fail(401, '请登录或使用 gitpolar 访问令牌。');
-  if (user.personalOnly || user.agency) {
-    fail(403, '个人工作区或外部协作账号无权访问团队仓库协作功能。');
-  }
-  return user;
-}
-
-function resolveCollabRepo(repoName) {
-  if (typeof repoName !== 'string' || !repoName) fail(404, '找不到该仓库。');
-  const repo = repository(repoName);
-  if (!repo) fail(404, '找不到该仓库。');
-  return repo;
-}
-
-function assertCodePullRepo(repo) {
-  if (repo.kind === 'album') fail(409, '请使用相册的评审流程。');
-  return repo;
-}
-
-function normalizePullNumber(rawNumber) {
-  const num =
-    typeof rawNumber === 'string' && /^[1-9]\d*$/.test(rawNumber.trim())
-      ? Number(rawNumber.trim())
-      : rawNumber;
-  if (!Number.isSafeInteger(num) || num < 1) {
-    fail(404, '找不到该合并请求。');
-  }
-  return num;
-}
-
-const SERVICE_PULL_ACTION_MAP = Object.freeze(
-  new Map([
-    ['comment', 'comment'],
-    ['approve', 'approve'],
-    ['request_changes', 'changes'],
-    ['changes', 'changes'],
-    ['merge', 'merge'],
-    ['close', 'close'],
-    ['reopen', 'reopen'],
-  ]),
-);
-
 /**
  * @brief      仓库协作与合并请求（Inbox / Forks / Pulls）零流直调服务接口。
  */
@@ -372,58 +387,28 @@ export const collaborationService = Object.freeze({
   },
   async listGlobalPulls(user) {
     assertCollabActor(user);
-    return { pulls: await listPulls() };
+    return queryGlobalPulls();
   },
   async forkRepo(user, repoName, input, changed) {
     assertCollabActor(user);
-    const repo = resolveCollabRepo(repoName);
-    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
-    const values = asCollabObject(input);
-    const result =
-      values.mode === 'contribution'
-        ? await prepareContribution(repo, user, values)
-        : await forkRepository(repo, user, values.name, values.group);
-    resolveChanged(changed)(repo.name);
-    return result;
+    const { data } = await executeForkRepo(resolveCollabRepo(repoName), user, input, changed);
+    return data;
   },
   async listRepoPulls(user, repoName) {
     assertCollabActor(user);
-    const repo = resolveCollabRepo(repoName);
-    assertCodePullRepo(repo);
-    return { pulls: await listPulls(repo) };
+    return queryRepoPulls(resolveCollabRepo(repoName));
   },
   async createRepoPull(user, repoName, input, changed) {
     assertCollabActor(user);
-    const repo = resolveCollabRepo(repoName);
-    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
-    assertCodePullRepo(repo);
-    const pr = await createPull(repo, user, asCollabObject(input));
-    await pullChecks(repo, pr.number, pr.base, pr.head_oid);
-    resolveChanged(changed)(repo.name);
-    return pr;
+    return executeCreatePull(resolveCollabRepo(repoName), user, input, changed);
   },
   async getRepoPull(user, repoName, number, query = {}) {
     assertCollabActor(user);
-    const repo = resolveCollabRepo(repoName);
-    assertCodePullRepo(repo);
-    const n = normalizePullNumber(number);
-    const params = toCollabSearchParams(query);
-    return pullDetail(repo, n, params.get('path'));
+    const path = query instanceof URLSearchParams ? query.get('path') : query?.path;
+    return queryRepoPull(resolveCollabRepo(repoName), number, path || null);
   },
   async actOnRepoPull(user, repoName, number, pullAction, input, changed) {
     assertCollabActor(user);
-    const repo = resolveCollabRepo(repoName);
-    if (user.role === 'reader') fail(403, '此账号只有读取权限。');
-    if (!canContribute(user)) fail(403, '此账号没有投稿权限。');
-    assertCodePullRepo(repo);
-    const n = normalizePullNumber(number);
-    const mappedAction = SERVICE_PULL_ACTION_MAP.get(
-      typeof pullAction === 'string' ? pullAction.trim() : '',
-    );
-    if (!mappedAction) fail(404, '不支持此合并请求操作。');
-    const pr = await actOnPull(repo, user, n, mappedAction, asCollabObject(input));
-    if (mappedAction === 'merge') await autoRun(repo, pr.base, pr.merged_oid);
-    resolveChanged(changed)(repo.name);
-    return pr;
+    return executeActPull(resolveCollabRepo(repoName), user, number, pullAction, input, changed);
   },
 });

@@ -415,7 +415,7 @@ function requireBrowserSerialUser(req, mutate = false) {
   if (!auth?.user || auth.user.personalOnly || auth.user.agency) {
     fail(401, '请使用团队成员账号登录后使用 standrobot串口 桥接。');
   }
-  if (auth.mcp || auth.token) {
+  if (auth.token) {
     fail(403, '此接口仅供浏览器 standrobot串口 页面登录会话实时同步使用，MCP 客户端请调用 serial_* 工具。');
   }
   if (mutate) requireOrigin(req);

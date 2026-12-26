@@ -5,7 +5,7 @@ import { examsApi } from './exams.mjs';
 import { homeworkApi } from './homework.mjs';
 import { devIssuesApi } from './dev-issues.mjs';
 import { collabDocsApi } from './collab-docs.mjs';
-import { notificationsApi, disconnectUserNotificationStreams, recordRepoParticipant, registerAuxSseStream } from './notifications.mjs';
+import { notificationsApi, disconnectUserNotificationStreams, registerAuxSseStream } from './notifications.mjs';
 import { interfaceApi } from './interface.mjs';
 import { workbenchApi } from './workbench.mjs';
 import { serialBridgeApi } from './serial-bridge.mjs';
@@ -13,9 +13,8 @@ import { userMcpSelfApi } from './user-mcp.mjs';
 import { db, getUser, userCount } from './store.mjs';
 import { namespace, githubConfigured, cookieName, authProvider, personalWorkspacesEnabled } from './config.mjs';
 import { requestOrigin, resolveClientIp } from './request-origin.mjs';
-import { authenticate, restoreBrowserSession, requireAuth, requireOrigin, body, json, fail, createUser, checkPassword, newSession, newToken, cookies, hash, setCookie } from './auth.mjs';
-import { namePattern, createRepository, describe, canContribute } from './git.mjs';
-import { availableRepoGroups, selectableRepoGroups, userGroups, hasDirectoryGroups } from './repo-groups.mjs';
+import { authenticate, restoreBrowserSession, requireAuth, requireOrigin, body, json, fail, canContribute, createUser, checkPassword, newSession, newToken, cookies, hash, setCookie } from './auth.mjs';
+import { namePattern } from './git.mjs';
 import { uploadLimits } from './repository-uploads.mjs';
 import { resolveRepositoryContext } from './repository-context.mjs';
 import { adminApi } from './admin.mjs';
@@ -28,10 +27,9 @@ import { feishuCliApi } from './feishu-cli.mjs';
 import { dedicatedFeishuLogin, feishuLoginConfigured, feishuCallbackOrigin, hasFeishuIdentity } from './feishu.mjs';
 import { firmwareApi } from './firmware.mjs';
 import { repositoryName as firmwareRepository } from './firmware-git.mjs';
-import { albumList } from './album.mjs';
 import { checkAgencyLoginLimit, checkAgencyPassword, clearAgencyLoginFailures, findAgencyLoginRecord, getAgencyAccount, recordAgencyLogin, recordAgencyLoginFailure, toAgencyUser } from './agency.mjs';
 import { checkBitLearnerLoginLimit, checkBitLearnerPassword, clearBitLearnerLoginFailures, findBitLearnerLoginRecord, getBitLearnerAccount, recordBitLearnerLogin, recordBitLearnerLoginFailure, toBitLearnerUser } from './bit-learner.mjs';
-import { reposApi } from './repos-api.mjs';
+import { reposApi, reposService } from './repos-api.mjs';
 
 // Ordered prefix dispatch table. Keep more specific prefixes before broader ones
 // (e.g. '/api/me/mcp-tokens' before '/api/me/', '/api/procurement/feishu/' before '/api/procurement').
@@ -96,7 +94,7 @@ export async function api(req, res, pathname, params, changed, events) {
   }
   if (pathname === '/api/inbox' || pathname === '/api/pulls') return globalCollab(req, res, pathname);
   if (pathname === '/api/health') return json(res, { ok: true, service: 'gitpolar', storage: 'git+sqlite+lfs' });
-  if (pathname === '/api/albums' && req.method === 'GET') { requireAuth(req, res); return json(res, await albumList()); }
+  if (pathname === '/api/albums' && req.method === 'GET') return json(res, await reposService.listAlbums(requireAuth(req, res)));
   if (pathname === '/api/session' && req.method === 'GET') {
     const auth = restoreBrowserSession(req, res), origin = requestOrigin(), feishuOrigin = feishuCallbackOrigin(origin);
     const agency = Boolean(auth?.user?.agency);
@@ -230,17 +228,10 @@ export async function api(req, res, pathname, params, changed, events) {
   }
   if (pathname === '/api/repos') {
     const user = account(req, res, req.method !== 'GET');
-    if (req.method === 'POST' && !canContribute(user)) fail(403, '此账号不能创建仓库。');
-    if (req.method === 'GET') {
-      const repos = db.prepare("SELECT * FROM repos WHERE status='ready' ORDER BY created_at DESC").all(), result = [];
-      for (let i = 0; i < repos.length; i += 4) result.push(...await Promise.all(repos.slice(i, i + 4).map(r => describe(r, user.id))));
-      return json(res, { repos: result.sort((a, b) => b.updated.localeCompare(a.updated)), groups: availableRepoGroups(), selectableGroups: selectableRepoGroups(), userGroups: userGroups(user.id), groupEnforced: hasDirectoryGroups() });
-    }
+    if (req.method === 'GET') return json(res, await reposService.listRepos(user));
     if (req.method === 'POST') {
-      const repo = await createRepository(user, await body(req));
-      recordRepoParticipant(repo.id, user.id, 'creator');
-      changed(repo.name);
-      return json(res, await describe(repo, user.id), 201);
+      if (!canContribute(user)) fail(403, '此账号不能创建仓库。');
+      return json(res, await reposService.createRepo(user, await body(req), changed), 201);
     }
   }
   if (pathname === '/api/issues' && req.method === 'GET') {
