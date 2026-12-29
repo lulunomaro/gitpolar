@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
-import { writeFile, readFile } from 'node:fs/promises';
+import { writeFile, readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { startMemberServer } from './member-upload-fixture.mjs';
 
@@ -69,6 +69,10 @@ test('verified member repository contributions over HTTP, Git and LFS', {timeout
     assert.deepEqual(await raw(own,'sample.model'),bytes);
     await call('member',own+'/uploads','POST',upload(result.oid,[['big.model',Buffer.alloc(2*1024**2+1)]]),413);
     assert.equal((await call('member',own+'/branches')).branches[0].oid,result.oid);
+    // Streaming staging directory under lfs/<repoId>/.web-upload-tmp must leave no orphan files behind.
+    const lfsRepoDir = join(directory, 'lfs', fresh.id);
+    const lfsEntries = await readdir(lfsRepoDir);
+    assert.equal(lfsEntries.includes('.web-upload-tmp'), false);
   });
   await t.test('reuse fork and PR, preserve target branches and legacy writer path',async () => {
     const base=team.branchList[0].oid;
@@ -126,5 +130,19 @@ test('verified member repository contributions over HTTP, Git and LFS', {timeout
     const ro={Authorization:'Bearer '+denied};
     await call(null,'/polar-lab/uploads-own.git/info/refs?service=git-receive-pack','GET',undefined,403,ro);
     await call(null,'/polar-lab/uploads-own.git/info/lfs/objects/batch','POST',{operation:'upload',objects:[object]},403,ro);
+  });
+});
+
+test('default web repository upload limits expose 5 GiB without env override', {timeout:30000}, async t => {
+  const {call,close} = await startMemberServer({
+    WEB_UPLOAD_MAX_FILE_BYTES: undefined,
+    WEB_UPLOAD_MAX_TOTAL_BYTES: undefined,
+  });
+  t.after(close);
+  const session = await call('member', '/api/session');
+  assert.deepEqual(session.uploadLimits, {
+    files: 10,
+    fileBytes: 5 * 1024 ** 3,
+    totalBytes: 5 * 1024 ** 3,
   });
 });

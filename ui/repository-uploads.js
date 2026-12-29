@@ -1,9 +1,52 @@
 // Both repository presets use this dialog. The commit is made in the displayed destination.
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value >= 1024 ** 3) {
+    const gb = value / 1024 ** 3;
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(2)} GB`;
+  }
+  if (value >= 1024 ** 2) {
+    const mb = value / 1024 ** 2;
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+  }
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+
+function uploadWithProgress(url, formData, { onProgress, onUploadDone, onCreateXhr } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    onCreateXhr?.(xhr);
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.responseType = 'text';
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    xhr.upload.onload = () => onUploadDone?.();
+    xhr.onload = () => {
+      let payload = {};
+      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(payload);
+      else reject(new Error(payload.error || `上传失败（${xhr.status}）`));
+    };
+    xhr.onerror = () => reject(new Error('网络连接中断，文件上传未完成，请重试。'));
+    xhr.onabort = () => reject(new Error('已取消上传。'));
+    xhr.send(formData);
+  });
+}
+
 export async function showUpload({repo, branch, directory, expectedHead, propose, limits, api,
   openDialog, dialog, escape, repoHref, refresh, notify}) {
-  const mib = bytes => bytes / 1024 ** 2;
+  const maxFiles = limits?.files || 10;
+  const maxFileBytes = limits?.fileBytes || 5 * 1024 ** 3;
+  const maxTotalBytes = limits?.totalBytes || maxFileBytes;
+  const limitHint = maxFileBytes === maxTotalBytes
+    ? `单次最多 ${maxFiles} 个文件，单文件及总大小上限 ${formatBytes(maxFileBytes)}。`
+    : `单次最多 ${maxFiles} 个文件，单文件上限 ${formatBytes(maxFileBytes)}，总大小上限 ${formatBytes(maxTotalBytes)}。`;
   openDialog(propose ? '上传文件并提 PR' : '上传文件', `<form id="repository-upload-form">
     <p class="dialog-note" data-destination aria-live="polite"></p>
+    <p class="dialog-note">${escape(limitHint)}</p>
     <label class="field">目标目录<input name="directory" value="${escape(directory)}" placeholder="仓库根目录" maxlength="1024"></label>
     <label class="field">选择文件<input type="file" name="files" multiple required></label>
     <label class="field">${propose ? '提交说明 / PR 标题' : '提交说明'}<input name="message" required maxlength="${propose ? 160 : 300}" placeholder="说明本次更改"></label>
@@ -16,6 +59,14 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
   const {files, message} = form.elements;
   let target = propose ? null : {name:repo.name, branch, expectedHead};
   let saved;
+  let activeXhr = null;
+  const onDialogClose = () => {
+    if (activeXhr) {
+      activeXhr.abort();
+      activeXhr = null;
+    }
+  };
+  dialog.addEventListener('close', onDialogClose, { once: true });
   destination.textContent = `${repo.name} / ${branch}`;
   submit.disabled = false;
   files.addEventListener('change', () => {
@@ -30,8 +81,13 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
     try {
       if (!saved) {
         const selected = [...files.files];
-        if (!selected.length || selected.length > limits.files || selected.some(f => f.size > limits.fileBytes) ||
-            selected.reduce((n,f) => n+f.size,0) > limits.totalBytes) throw Error('所选文件超出网页上传限制，请分批提交或使用 Git LFS。');
+        const totalSelectedBytes = selected.reduce((n, f) => n + f.size, 0);
+        if (!selected.length || selected.length > maxFiles) {
+          throw Error(`请一次选择 1–${maxFiles} 个文件。`);
+        }
+        if (selected.some(f => f.size > maxFileBytes) || totalSelectedBytes > maxTotalBytes) {
+          throw Error(`所选文件超出网页上传限制（当前 ${formatBytes(totalSelectedBytes)}，上限 ${formatBytes(maxTotalBytes)}），请分批提交或使用 Git LFS。`);
+        }
         const title = message.value.trim();
         if (!title || title.length > message.maxLength) throw Error('请填写有效的提交说明。');
         if (new Set(selected.map(f => f.name)).size !== selected.length) throw Error('本次选择的文件重名。');
@@ -49,11 +105,18 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
           destination.textContent = `${target.name} / ${target.branch} → ${repo.name} / ${branch}`;
         }
         data.set('branch', target.branch); data.set('expectedHead', target.expectedHead);
-        status.textContent = '正在上传并提交文件…';
-        const response = await fetch(`/api/repos/${encodeURIComponent(target.name)}/uploads`, {method:'POST',body:data,credentials:'same-origin'});
-        const result = await response.json();
-        if (!response.ok) throw Error(result.error || `上传失败（${response.status}）`);
-        saved = result;
+        status.textContent = '正在上传文件…';
+        saved = await uploadWithProgress(`/api/repos/${encodeURIComponent(target.name)}/uploads`, data, {
+          onCreateXhr: xhr => { activeXhr = xhr; },
+          onProgress: (loaded, total) => {
+            const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+            status.textContent = `正在上传文件… ${pct}%（${formatBytes(loaded)} / ${formatBytes(total)}）`;
+          },
+          onUploadDone: () => {
+            status.textContent = '文件已上传完成，正在写入仓库并生成提交…';
+          },
+        });
+        activeXhr = null;
       }
       let link = repoHref(target.name,'code',target.branch,dir), notice = `已提交 ${saved.paths.length} 个文件 · ${saved.oid.slice(0,7)}`;
       if (propose) {
@@ -69,6 +132,7 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
       location.hash = link;
       notify(notice);
     } catch (e) {
+      activeXhr = null;
       status.textContent = '';
       error.textContent = e.message;
       error.hidden = false;
@@ -81,6 +145,7 @@ export async function showUpload({repo, branch, directory, expectedHead, propose
         submit.textContent = '继续打开 PR';
       }
     } finally {
+      activeXhr = null;
       submit.disabled = false;
       if (!saved) for (const input of form.querySelectorAll('input')) input.disabled = false;
     }

@@ -34,6 +34,80 @@ export function feishuCallbackOrigin(current = requestOrigin()) {
 export const feishuCallbackUrl = new URL('/auth/feishu/callback', feishuCallbackOrigin(origin)).href;
 const stateName = 'gitpolar_feishu_oauth', attempts = new Map(), appAuthTickets = new Map();
 const appChallengePattern = /^[A-Za-z0-9_-]{43,128}$/;
+const FEISHU_OAUTH_TIMEOUT_MS = 15000;
+let lastAuthFailure = null;
+
+function sanitizeDiagnosticText(value, maxLen = 180) {
+  return String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function recordFeishuAuthFailure(stage, details = {}) {
+  const entry = {
+    at: now(),
+    stage: sanitizeDiagnosticText(stage, 48) || 'unknown',
+    ...(details.origin ? { origin: sanitizeDiagnosticText(details.origin, 120) } : {}),
+    ...(details.redirectUri ? { redirectUri: sanitizeDiagnosticText(details.redirectUri, 160) } : {}),
+    ...(Number.isInteger(details.status) ? { status: details.status } : {}),
+    ...(details.code !== undefined && details.code !== null ? { code: sanitizeDiagnosticText(details.code, 48) } : {}),
+    ...(details.error ? { error: sanitizeDiagnosticText(details.error, 80) } : {}),
+    ...(details.detail ? { detail: sanitizeDiagnosticText(details.detail, 200) } : {}),
+  };
+  lastAuthFailure = entry;
+  const summary = [
+    `stage=${entry.stage}`,
+    entry.status ? `status=${entry.status}` : '',
+    entry.code ? `code=${entry.code}` : '',
+    entry.error ? `error=${entry.error}` : '',
+    entry.origin ? `origin=${entry.origin}` : '',
+    entry.detail ? `detail=${entry.detail}` : '',
+  ].filter(Boolean).join(' ');
+  console.error(`[feishu-oauth] 飞书网页登录失败: ${summary}`);
+}
+
+export function getLastFeishuAuthFailure() {
+  return lastAuthFailure ? { ...lastAuthFailure } : null;
+}
+
+function callbackOriginCompatible(attemptOrigin, currentOrigin) {
+  if (!attemptOrigin || attemptOrigin === currentOrigin.origin) return true;
+  try {
+    const expected = new URL(attemptOrigin);
+    if (expected.host !== currentOrigin.host) return false;
+    // LAN hostnames explicitly configured with HTTP (e.g. gitpolar.10-24-4-208.sslip.io)
+    // share non-Secure cookies between HTTP and HTTPS; browser HTTPS upgrades on the same
+    // portless host should not invalidate the OAuth callback.
+    return sharesHttpHostname(currentOrigin) && sharesHttpHostname(expected);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchFeishuUserInfo(accessToken) {
+  let lastError = null;
+  for (let attemptIndex = 0; attemptIndex < 2; attemptIndex += 1) {
+    try {
+      const response = await fetch('https://open.feishu.cn/open-apis/authen/v1/user_info', {
+        redirect: 'error',
+        headers: { Authorization: 'Bearer ' + accessToken },
+        signal: AbortSignal.timeout(FEISHU_OAUTH_TIMEOUT_MS),
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.status >= 500 && attemptIndex === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
+      return { response, payload };
+    } catch (error) {
+      lastError = error;
+      if (attemptIndex === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
+      throw lastError;
+    }
+  }
+  throw lastError || new Error('Failed to fetch Feishu user_info');
+}
 if (hasSuperAdminPolicy()) {
   runTx(() => {
     db.exec(`UPDATE users SET role='admin' WHERE role<>'admin' AND id IN (SELECT user_id FROM site_administrators);
@@ -214,37 +288,80 @@ export function getOrCreateFeishuUser(profile,{bootstrapAdminIds=[]}={}) {
 
 export async function finishFeishu(req,res,params) {
   const state = params.get('state');
-  const attempt = Boolean(state && cookies(req,stateName).includes(state)) && attempts.get(state);
+  const stateMatchedCookie = Boolean(state && cookies(req,stateName).includes(state));
+  const attempt = stateMatchedCookie && attempts.get(state);
+  const currentOrigin = requestOrigin();
   const redirect = result => {
     if (appFailure(attempt, result, res)) return;
     const location = attempt?.returnTo ? '/login/?' + new URLSearchParams({auth:result,returnTo:attempt.returnTo}) : '/?auth=' + result;
     res.writeHead(302,{Location:location}).end();
   };
-  if (!attempt || attempt.expires < Date.now()) return redirect('failed');
+  if (!attempt) {
+    recordFeishuAuthFailure(stateMatchedCookie ? 'state-missing' : 'cookie-mismatch', {
+      origin: currentOrigin.origin,
+      detail: !state ? 'callback 缺少 state 参数' : stateMatchedCookie ? '服务端未找到对应登录流程（可能已过期、已使用或服务刚重启）' : '浏览器未携带匹配的 OAuth state Cookie',
+    });
+    return redirect('failed');
+  }
+  if (attempt.expires < Date.now()) {
+    attempts.delete(state);
+    res.setHeader('Set-Cookie',setCookie(stateName,'',0));
+    recordFeishuAuthFailure('expired', { origin: currentOrigin.origin, detail: '登录授权流程已超过 10 分钟有效期' });
+    return redirect('failed');
+  }
   const callbackHost = String(req.headers?.host || '').toLowerCase();
-  if (callbackHost && callbackHost === requestOrigin().host && attempt.origin && attempt.origin !== requestOrigin().origin) {
+  if (callbackHost && callbackHost === currentOrigin.host && !callbackOriginCompatible(attempt.origin, currentOrigin)) {
+    recordFeishuAuthFailure('origin-mismatch', {
+      origin: currentOrigin.origin,
+      redirectUri: attempt.redirectUri,
+      detail: `回调来源 ${currentOrigin.origin} 与发起登录来源 ${attempt.origin} 不一致`,
+    });
     return redirect('failed');
   }
   attempts.delete(state);
   res.setHeader('Set-Cookie',setCookie(stateName,'',0));
   if (params.has('error')) return redirect('cancelled');
   try {
-    if (!params.get('code')) return redirect('failed');
+    if (!params.get('code')) {
+      recordFeishuAuthFailure('missing-code', { origin: currentOrigin.origin, redirectUri: attempt.redirectUri, detail: '飞书回调未携带 code 参数' });
+      return redirect('failed');
+    }
+    const redirectUri = attempt.redirectUri || new URL('/auth/feishu/callback',feishuCallbackOrigin()).href;
     const exchange = await fetch('https://open.feishu.cn/open-apis/authen/v2/oauth/token',{
-      method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),
-      body:JSON.stringify({grant_type:'authorization_code',client_id:loginAppId,client_secret:loginAppSecret,code:params.get('code'),redirect_uri:attempt.redirectUri || new URL('/auth/feishu/callback',feishuCallbackOrigin()).href,code_verifier:attempt.verifier})
+      method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(FEISHU_OAUTH_TIMEOUT_MS),
+      body:JSON.stringify({grant_type:'authorization_code',client_id:loginAppId,client_secret:loginAppSecret,code:params.get('code'),redirect_uri:redirectUri,code_verifier:attempt.verifier})
     });
-    const token = await exchange.json();
-    if (!exchange.ok || !token.access_token) return redirect('failed');
-    const profileResponse = await fetch('https://open.feishu.cn/open-apis/authen/v1/user_info',{
-      redirect:'error',headers:{Authorization:'Bearer '+token.access_token},signal:AbortSignal.timeout(10000)
-    });
-    const profileResult = await profileResponse.json(), profile = profileResult.data;
-    if (!profileResponse.ok || profileResult.code !== 0 || typeof profile?.open_id !== 'string' || !profile.open_id || typeof profile.tenant_key !== 'string' || !profile.tenant_key) return redirect('failed');
+    const token = await exchange.json().catch(() => null);
+    if (!exchange.ok || !token?.access_token) {
+      recordFeishuAuthFailure('token-exchange', {
+        origin: currentOrigin.origin,
+        redirectUri,
+        status: exchange.status,
+        code: token?.code,
+        error: token?.error,
+        detail: token?.error_description || token?.msg || '飞书授权码换取用户令牌失败',
+      });
+      return redirect('failed');
+    }
+    const { response: profileResponse, payload: profileResult } = await fetchFeishuUserInfo(token.access_token);
+    const profile = profileResult?.data;
+    if (!profileResponse.ok || profileResult?.code !== 0 || typeof profile?.open_id !== 'string' || !profile.open_id || typeof profile.tenant_key !== 'string' || !profile.tenant_key) {
+      recordFeishuAuthFailure('user-info', {
+        origin: currentOrigin.origin,
+        redirectUri,
+        status: profileResponse.status,
+        code: profileResult?.code,
+        detail: profileResult?.msg || '读取飞书用户基本信息失败',
+      });
+      return redirect('failed');
+    }
     let user;
     if (attempt.linkUserId) {
       const current = authenticate(req)?.user;
-      if (current?.id !== attempt.linkUserId) return redirect('failed');
+      if (current?.id !== attempt.linkUserId) {
+        recordFeishuAuthFailure('link-session-mismatch', { origin: currentOrigin.origin, detail: '绑定飞书账号时当前登录会话已失效或变更' });
+        return redirect('failed');
+      }
       try {
         runTx(() => {
           const openId = accountSubject(profile);
@@ -270,6 +387,7 @@ export async function finishFeishu(req,res,params) {
         throw error;
       }
     }
+    lastAuthFailure = null;
     res.setHeader('Set-Cookie',setCookie(stateName,'',0));
     const landing = personalWorkspacesEnabled ? '/#/workbench' : '/procurement/';
     const destination = attempt.returnTo;
@@ -286,8 +404,14 @@ export async function finishFeishu(req,res,params) {
       res.setHeader('Set-Cookie',[res.getHeader('Set-Cookie'),setCookie(stateName,'',0)]);
       res.writeHead(302,{Location:finalDestination}).end();
     }
-  } catch {
-    console.error('飞书登录失败，请检查应用配置和网络连接。');
+  } catch (error) {
+    recordFeishuAuthFailure('exception', {
+      origin: currentOrigin.origin,
+      redirectUri: attempt.redirectUri,
+      code: error?.cause?.code || error?.code,
+      error: error?.name || 'Error',
+      detail: error?.message || '飞书登录异常',
+    });
     return redirect('failed');
   }
 }

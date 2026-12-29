@@ -9,7 +9,7 @@ import { dataRoot, bulkRoot, repoRoot, lfsRoot, procurementRoot, albumPreviewRoo
 import { authenticate, requireOrigin, requireAuth, body, json, fail, createUser, passwordHash } from './auth.mjs';
 import { git, branchOverview } from './git.mjs';
 import { releaseLock } from './lfs.mjs';
-import { feishuLoginConfigured,feishuCallbackUrl } from './feishu.mjs';
+import { feishuLoginConfigured, feishuCallbackUrl, getLastFeishuAuthFailure } from './feishu.mjs';
 import { feishuCliStatus } from './feishu-cli.mjs';
 import { requestOrigin } from './request-origin.mjs';
 import { createNotification, disconnectUserNotificationStreams, getUserDisplayName } from './notifications.mjs';
@@ -375,10 +375,16 @@ async function overview(refresh) {
     inProgressAppFeatures: appSyncSummary.inProgressCount,
     syncedAppFeatures: appSyncSummary.syncedCount,
   };
+  const lastFeishuFailure = getLastFeishuAuthFailure();
+  const feishuOauthDetail = !feishuLoginConfigured
+    ? (cliStatus.configured ? '飞书 CLI 扫码登录已就绪。' : '请在 NAS 上配置飞书网页登录凭据。')
+    : lastFeishuFailure
+      ? `最近一次飞书网页登录失败（${lastFeishuFailure.stage}${lastFeishuFailure.code ? ` / ${lastFeishuFailure.code}` : ''}${lastFeishuFailure.status ? ` / HTTP ${lastFeishuFailure.status}` : ''}）：${lastFeishuFailure.detail || lastFeishuFailure.error || '请查看服务端日志'}。`
+      : '已配置飞书网页登录。';
   const diagnostics = [
     {id:'git', status:gitVersion ? 'ok' : 'warning', title:'Git Smart HTTP', detail:gitVersion || 'Git 不可用。'},
     {id:'lfs', status:gitLfsVersion ? 'ok' : 'warning', title:'Git LFS', detail:gitLfsVersion || '请在 NAS 容器中安装 Git LFS。'},
-    {id:'oauth', status:cliStatus.configured||feishuLoginConfigured ? 'ok' : 'warning', title:'飞书登录', detail:feishuLoginConfigured ? '已配置飞书网页登录。' : cliStatus.configured ? '飞书 CLI 扫码登录已就绪。' : '请在 NAS 上配置飞书网页登录凭据。'},
+    {id:'oauth', status:(cliStatus.configured || feishuLoginConfigured) && !lastFeishuFailure ? 'ok' : 'warning', title:'飞书登录', detail:feishuOauthDetail},
     {id:'repositories', status:counts.errorRepositories ? 'warning' : 'ok', title:'仓库创建', detail:counts.errorRepositories ? counts.errorRepositories + ' 条仓库创建记录需要检查。' : '没有创建失败的仓库记录。'},
     {id:'storage', status:storage.warnings.length ? 'warning' : 'ok', title:'存储扫描', detail:storage.warnings.length ? '存储用量统计不完整，详情见存储警告。' : '已统计 Git、LFS 和 SQLite 的存储用量。'},
     {id:'app-sync', status:appSyncSummary.unsyncedCount > 0 ? 'warning' : 'ok', title:'App 待同步功能', detail:appSyncSummary.unsyncedCount > 0 ? `当前有 ${appSyncSummary.unsyncedCount} 项网页端功能尚未同步至 App${appSyncSummary.currentAndroidVersion ? '（当前线上 APK：v' + appSyncSummary.currentAndroidVersion + '）' : ''}。` : '所有网页端功能均已同步至 App。'},

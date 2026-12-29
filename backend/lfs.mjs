@@ -41,6 +41,34 @@ export async function webLfsPointer(repo, bytes) {
   } finally { await unlink(temp).catch(()=>{}); }
   return `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${bytes.length}\n`;
 }
+// Publish an already-streamed & hashed staging file directly into LFS storage without buffering in RAM.
+export async function webLfsPointerFromFile(repo, tempPath, oid, size) {
+  if (!validOid(oid) || !Number.isSafeInteger(size) || size < 0) fail(400, 'LFS 对象描述无效。');
+  if (size > maxLfsBytes) fail(413, '文件超过 Git LFS 大小限制。');
+  const target = objectPath(repo, oid);
+  await mkdir(dirname(target), { recursive: true });
+  const existing = db.prepare('SELECT size,complete FROM lfs_objects WHERE repo_id=? AND oid=?').get(repo.id, oid);
+  if (!await storedObjectAvailable(existing, target)) {
+    try {
+      await rename(tempPath, target);
+    } catch (error) {
+      if (error?.code === 'EXDEV') {
+        const stage = `${target}.${randomUUID()}.upload`;
+        try {
+          await pipeline(createReadStream(tempPath), createWriteStream(stage, { flags: 'wx', mode: 0o600 }));
+          await rename(stage, target);
+        } finally {
+          await unlink(stage).catch(() => {});
+        }
+      } else {
+        const info = await stat(target).catch(() => null);
+        if (!info?.isFile() || info.size !== size) throw error;
+      }
+    }
+  }
+  db.prepare('INSERT INTO lfs_objects(repo_id,oid,size,complete) VALUES(?,?,?,1) ON CONFLICT(repo_id,oid) DO UPDATE SET size=excluded.size,complete=1').run(repo.id, oid, size);
+  return `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${size}\n`;
+}
 export async function verifyWebPointer(repo, pointer) {
   const record = db.prepare('SELECT size,complete FROM lfs_objects WHERE repo_id=? AND oid=?').get(repo.id,pointer.oid);
   if (record?.size !== pointer.size || !await storedObjectAvailable(record,objectPath(repo,pointer.oid)))

@@ -296,8 +296,14 @@ async function cancelScan() {
 
 async function boot() {
   const previousError = query.get('auth');
-  if (previousError) showError(previousError === 'not-allowed'
-    ? '该飞书账号尚未获准加入工作区，请联系管理员。' : '上一次飞书授权未完成，请重新登录。');
+  if (previousError) {
+    const authMessages = {
+      'not-allowed': '该飞书账号尚未获准加入工作区，请联系管理员。',
+      cancelled: '你已取消本次飞书授权，请重新登录。',
+      'identity-conflict': '该飞书账号已绑定其他成员身份，请联系管理员处理。',
+    };
+    showError(authMessages[previousError] || '上一次飞书授权未完成，请重新登录。');
+  }
   try {
     if (!await readSettings() || webLogin) return;
     let saved;

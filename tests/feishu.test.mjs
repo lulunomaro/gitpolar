@@ -941,3 +941,102 @@ test('direct-port aliases bounce Feishu OAuth to registered portless callback or
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+test('LAN dual-scheme callback succeeds, transient user_info 5xx retries, and token errors record safe diagnostics', {timeout:30000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gitpolar-feishu-diag-'));
+  const httpOrigin = 'http://gitpolar.10-24-4-208.sslip.io';
+  const httpsOrigin = 'https://gitpolar.10-24-4-208.sslip.io';
+  const preload = join(dir, 'mock-feishu-diag.mjs');
+  await writeFile(preload, `
+    let userInfoCalls = 0;
+    globalThis.fetch = async (url, options = {}) => {
+      const address = new URL(url);
+      const body = options.body ? JSON.parse(options.body) : {};
+      const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+      if (address.href === 'https://open.feishu.cn/open-apis/authen/v2/oauth/token') {
+        if (body.code === 'bad-token-code') {
+          return json({ code: 20071, error: 'invalid_request', error_description: 'redirect_uri mismatch' }, 400);
+        }
+        return json({ access_token: 'tok_' + body.code, expires_in: 7200 });
+      }
+      if (address.pathname === '/open-apis/authen/v1/user_info') {
+        userInfoCalls += 1;
+        if (options.headers?.Authorization === 'Bearer tok_flaky-admin' && userInfoCalls === 1) {
+          return json({ code: 500, msg: 'temporary upstream error' }, 502);
+        }
+        return json({ code: 0, data: { open_id: 'ou_diag_admin', tenant_key: 'team-tenant', name: '诊断管理员' } });
+      }
+      throw new Error('Unexpected fetch: ' + address.href);
+    };
+  `);
+  const server = await launch(dir, {
+    ...configured,
+    AUTH_PROVIDER: 'feishu',
+    FEISHU_LOGIN_APP_ID: 'website-id',
+    FEISHU_LOGIN_APP_SECRET: 'website-secret-do-not-leak',
+    FEISHU_ADMIN_OPEN_IDS: 'ou_diag_admin',
+    APP_ORIGIN: httpOrigin,
+    APP_ORIGIN_ALIASES: httpsOrigin,
+    FEISHU_LOGIN_ORIGINS: httpOrigin,
+  }, preload);
+  const port = Number(new URL(server.origin).port);
+  const atHost = (host, path, { cookie, proto } = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({
+      hostname: '127.0.0.1',
+      port,
+      path,
+      method: 'GET',
+      headers: {
+        host,
+        ...(proto ? { 'x-forwarded-proto': proto } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString();
+        let value; try { value = JSON.parse(text); } catch { value = text; }
+        resolve({ status: res.statusCode, value, location: res.headers.location, cookie: res.headers['set-cookie']?.[0]?.split(';')[0] });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  try {
+    // 1. Token exchange error redirects with returnTo and records safe diagnostics (no secret leaked).
+    const start1 = await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu?returnTo=%2Fprocurement%2F', { proto: 'http' });
+    const state1 = new URL(start1.location).searchParams.get('state');
+    const failed = await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu/callback?' + new URLSearchParams({ code: 'bad-token-code', state: state1 }), { cookie: start1.cookie, proto: 'http' });
+    assert.equal(failed.status, 302);
+    assert.equal(failed.location, '/login/?auth=failed&returnTo=%2Fprocurement%2F');
+
+    // 2. Same-hostname HTTPS-upgraded callback succeeds on HTTP-shared LAN hostname, and user_info 502 retries once.
+    const start2 = await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu?returnTo=%2Fprocurement%2F', { proto: 'http' });
+    const state2 = new URL(start2.location).searchParams.get('state');
+    const ok = await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu/callback?' + new URLSearchParams({ code: 'flaky-admin', state: state2 }), { cookie: start2.cookie, proto: 'https' });
+    assert.equal(ok.status, 302);
+    assert.equal(ok.location, '/procurement/');
+    assert.ok(ok.cookie?.startsWith('gitpolar_session='));
+
+    // Successful login clears previous failure diagnostic in admin overview.
+    const overviewOk = await atHost('gitpolar.10-24-4-208.sslip.io', '/api/admin/overview', { cookie: ok.cookie, proto: 'http' });
+    assert.equal(overviewOk.status, 200);
+    const oauthOk = overviewOk.value.diagnostics.find(d => d.id === 'oauth');
+    assert.equal(oauthOk.status, 'ok');
+
+    // Trigger failure again while logged in as admin to inspect diagnostic payload directly.
+    const start3 = await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu?returnTo=%2Fprocurement%2F', { proto: 'http' });
+    const state3 = new URL(start3.location).searchParams.get('state');
+    await atHost('gitpolar.10-24-4-208.sslip.io', '/auth/feishu/callback?' + new URLSearchParams({ code: 'bad-token-code', state: state3 }), { cookie: start3.cookie, proto: 'http' });
+    const overviewFail = await atHost('gitpolar.10-24-4-208.sslip.io', '/api/admin/overview', { cookie: ok.cookie, proto: 'http' });
+    const oauthFail = overviewFail.value.diagnostics.find(d => d.id === 'oauth');
+    assert.equal(oauthFail.status, 'warning');
+    assert.match(oauthFail.detail, /token-exchange/);
+    assert.match(oauthFail.detail, /20071/);
+    assert.doesNotMatch(oauthFail.detail, /website-secret-do-not-leak/);
+  } finally {
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

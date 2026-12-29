@@ -22,13 +22,20 @@ export function seedVerifiedMember(directory, username) {
   } finally { db.close(); }
 }
 
-export async function startMemberServer() {
+export async function startMemberServer(extraEnv = {}) {
   const directory = await mkdtemp(join(tmpdir(),'gitpolar-member-test-'));
-  const child = fork(new URL('./procurement-fixture.mjs',import.meta.url), [], {silent:true,env:{...process.env,
+  const env = {
+    ...process.env,
     DATA_DIR:directory, WORKSPACE_NAME:'polar-lab', APP_ORIGIN_ALIASES:'', FEISHU_PERSONAL_WORKSPACES:'false',
     FEISHU_APP_ID:'',FEISHU_APP_SECRET:'', FEISHU_WAREHOUSE_AUTO_SYNC:'false', IMMICH_BASE_URL:'',
-    GITHUB_CLIENT_ID:'', GITHUB_CLIENT_SECRET:'', LFS_MAX_BYTES:String(2*1024*1024)
-  }});
+    GITHUB_CLIENT_ID:'', GITHUB_CLIENT_SECRET:'',
+    LFS_MAX_BYTES:String(2*1024*1024),
+    WEB_UPLOAD_MAX_FILE_BYTES:String(4*1024*1024),
+    WEB_UPLOAD_MAX_TOTAL_BYTES:String(8*1024*1024),
+    ...extraEnv,
+  };
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
+  const child = fork(new URL('./procurement-fixture.mjs',import.meta.url), [], {silent:true,env});
   let logs = ''; child.stderr.on('data',c => logs=(logs+c).slice(-8192)); child.stdout.resume();
   const close = async () => {
     if (child.exitCode === null && child.connected) {
