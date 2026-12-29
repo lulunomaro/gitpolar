@@ -1,4 +1,4 @@
-import { db, getAccountAccess, getUser, now } from './store.mjs';
+import { db, ensureColumn, getAccountAccess, getUser, now } from './store.mjs';
 import { authProvider, personalWorkspacesEnabled } from './config.mjs';
 import { fail } from './auth.mjs';
 import { getAgencyAccount, listAgencyAccounts, toAgencyUser } from './agency.mjs';
@@ -31,6 +31,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE,
     token_prefix TEXT NOT NULL,
+    plaintext_token TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     scopes TEXT NOT NULL,
@@ -57,6 +58,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS procurement_mcp_audit_time ON procurement_mcp_audit(created_at DESC);
 `);
+ensureColumn('procurement_mcp_tokens', 'plaintext_token', "TEXT NOT NULL DEFAULT ''");
 
 function normalizeScopes(rawScopes, fallbackDefault = true) {
   if (rawScopes === undefined && fallbackDefault) return ['procurement:read'];
@@ -88,6 +90,7 @@ function formatTokenRow(row) {
   return {
     id: row.id,
     tokenPrefix: row.tokenPrefix,
+    plaintextToken: row.plaintextToken || '',
     name: row.name,
     userId: row.userId,
     username: row.username || '',
@@ -110,7 +113,7 @@ function formatTokenRow(row) {
 
 function selectTokenRow(id) {
   return db.prepare(`
-    SELECT t.id, t.token_prefix AS tokenPrefix, t.name, t.user_id AS userId,
+    SELECT t.id, t.hash, t.token_prefix AS tokenPrefix, t.plaintext_token AS plaintextToken, t.name, t.user_id AS userId,
       u.username, COALESCE(NULLIF(u.display_name,''), u.username) AS userDisplayName,
       (a.user_id IS NOT NULL) AS isAgency, COALESCE(a.enabled, 0) AS agencyEnabled, COALESCE(a.company, '') AS company,
       t.scopes, t.team_ids AS teamIds, t.enabled, t.expires_at AS expiresAt,
@@ -125,7 +128,7 @@ function selectTokenRow(id) {
 
 export function listProcurementMcpTokens() {
   return db.prepare(`
-    SELECT t.id, t.token_prefix AS tokenPrefix, t.name, t.user_id AS userId,
+    SELECT t.id, t.token_prefix AS tokenPrefix, t.plaintext_token AS plaintextToken, t.name, t.user_id AS userId,
       u.username, COALESCE(NULLIF(u.display_name,''), u.username) AS userDisplayName,
       (a.user_id IS NOT NULL) AS isAgency, COALESCE(a.enabled, 0) AS agencyEnabled, COALESCE(a.company, '') AS company,
       t.scopes, t.team_ids AS teamIds, t.enabled, t.expires_at AS expiresAt,
@@ -208,10 +211,10 @@ export function createProcurementMcpToken({ userId, name, scopes, teamIds = [], 
   const at = now();
   db.prepare(`
     INSERT INTO procurement_mcp_tokens(
-      id, hash, token_prefix, name, user_id, scopes, team_ids, enabled, expires_at, created_by, created_at, updated_at
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      id, hash, token_prefix, plaintext_token, name, user_id, scopes, team_ids, enabled, expires_at, created_by, created_at, updated_at
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
   `).run(
-    id, tokenHash, tokenPrefix, cleanName, bound.id,
+    id, tokenHash, tokenPrefix, plaintextToken, cleanName, bound.id,
     JSON.stringify(normalizedScopes), JSON.stringify(normalizedTeams),
     normalizedExpiry, createdBy ?? null, at, at,
   );
@@ -237,11 +240,23 @@ export function updateProcurementMcpToken(id, patch = {}) {
   if (patch.expiresAt !== undefined || patch.expiresInDays !== undefined) {
     nextExpiry = normalizeMcpExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
   }
+  if (patch.regenerateToken !== undefined && typeof patch.regenerateToken !== 'boolean') {
+    fail(400, '重置令牌参数须为布尔值。');
+  }
+  let nextHash = existing.hash;
+  let nextPrefix = existing.tokenPrefix;
+  let nextPlaintext = existing.plaintextToken || '';
+  if (patch.regenerateToken) {
+    const fresh = issueMcpTokenMaterial(MCP_TOKEN_PREFIX);
+    nextHash = fresh.tokenHash;
+    nextPrefix = fresh.tokenPrefix;
+    nextPlaintext = fresh.plaintextToken;
+  }
   db.prepare(`
     UPDATE procurement_mcp_tokens
-    SET name=?, scopes=?, team_ids=?, enabled=?, expires_at=?, updated_at=?
+    SET hash=?, token_prefix=?, plaintext_token=?, name=?, scopes=?, team_ids=?, enabled=?, expires_at=?, updated_at=?
     WHERE id=?
-  `).run(nextName, nextScopes, nextTeams, nextEnabled, nextExpiry, now(), id);
+  `).run(nextHash, nextPrefix, nextPlaintext, nextName, nextScopes, nextTeams, nextEnabled, nextExpiry, now(), id);
   return formatTokenRow(selectTokenRow(id));
 }
 

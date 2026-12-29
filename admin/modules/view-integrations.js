@@ -56,11 +56,17 @@ function userMcpTokenRow(row, allScopes) {
   const toggle = row.enabled
     ? rowAction('user-mcp-toggle', row.id, '停用', `停用全功能 MCP 令牌 ${row.name}`, true)
     : rowAction('user-mcp-toggle', row.id, '启用', `启用全功能 MCP 令牌 ${row.name}`);
-  return `<tr>${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata"><code>${esc(row.tokenPrefix)}</code>${row.expiresAt ? ` · 到期 ${time(row.expiresAt)}` : ' · 长期有效'}</small></div></div>`, 'lead-cell')}
+  const tokenLine = row.plaintextToken
+    ? `<div class="code-line mcp-inline-token"><code>${esc(row.plaintextToken)}</code><button class="icon-button" type="button" data-action="copy" aria-label="复制全功能 MCP 令牌 ${esc(row.name)}">${icon('copy')}</button></div>`
+    : `<small class="metadata"><code>${esc(row.tokenPrefix)}</code> · 旧版未存明文</small>`;
+  const viewOrRegen = row.plaintextToken
+    ? rowAction('user-mcp-view', row.id, '查看配置', `查看全功能 MCP 令牌 ${row.name} 的明文与客户端配置`)
+    : rowAction('user-mcp-regenerate', row.id, '重置明文', `重新生成全功能 MCP 令牌 ${row.name} 的可重复查看明文`);
+  return `<tr>${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata">${row.expiresAt ? `到期 ${time(row.expiresAt)}` : '长期有效'}</small>${tokenLine}</div></div>`, 'lead-cell')}
     ${cell('绑定成员', `<div><strong>${esc(row.userDisplayName)}</strong> <small class="metadata">@${esc(row.username)}</small><div>${boundTag}</div></div>`)}
     ${cell('授权业务范围', userMcpScopeSummary(row.scopes || [], allScopes))}
     ${cell('状态 / 最近调用', `${status}<small class="metadata">${row.lastUsedAt ? `${time(row.lastUsedAt)}${row.lastUsedIp ? ` · ${esc(row.lastUsedIp)}` : ''}` : '尚未调用'}</small>`)}
-    ${cell('操作', `${rowAction('user-mcp-edit', row.id, '权限', `编辑全功能 MCP 令牌 ${row.name}`)} ${toggle} ${rowAction('user-mcp-delete', row.id, '吊销', `吊销全功能 MCP 令牌 ${row.name}`, true)}`, 'action-cell')}</tr>`;
+    ${cell('操作', `${viewOrRegen} ${rowAction('user-mcp-edit', row.id, '权限', `编辑全功能 MCP 令牌 ${row.name}`)} ${toggle} ${rowAction('user-mcp-delete', row.id, '吊销', `吊销全功能 MCP 令牌 ${row.name}`, true)}`, 'action-cell')}</tr>`;
 }
 
 function procurementMcpTokenRow(row) {
@@ -79,11 +85,17 @@ function procurementMcpTokenRow(row) {
   const toggle = row.enabled
     ? rowAction('mcp-toggle', row.id, '停用', `停用专项采购令牌 ${row.name}`, true)
     : rowAction('mcp-toggle', row.id, '启用', `启用专项采购令牌 ${row.name}`);
-  return `<tr>${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata"><code>${esc(row.tokenPrefix)}</code>${row.expiresAt ? ` · 到期 ${time(row.expiresAt)}` : ' · 长期有效'}</small></div></div>`, 'lead-cell')}
+  const tokenLine = row.plaintextToken
+    ? `<div class="code-line mcp-inline-token"><code>${esc(row.plaintextToken)}</code><button class="icon-button" type="button" data-action="copy" aria-label="复制专项采购令牌 ${esc(row.name)}">${icon('copy')}</button></div>`
+    : `<small class="metadata"><code>${esc(row.tokenPrefix)}</code> · 旧版未存明文</small>`;
+  const viewOrRegen = row.plaintextToken
+    ? rowAction('mcp-view', row.id, '查看配置', `查看专项采购令牌 ${row.name} 的明文与客户端配置`)
+    : rowAction('mcp-regenerate', row.id, '重置明文', `重新生成专项采购令牌 ${row.name} 的可重复查看明文`);
+  return `<tr>${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata">${row.expiresAt ? `到期 ${time(row.expiresAt)}` : '长期有效'}</small>${tokenLine}</div></div>`, 'lead-cell')}
     ${cell('绑定账号', `<div><strong>${esc(row.userDisplayName)}</strong> <small class="metadata">@${esc(row.username)}</small><div>${boundTag}</div></div>`)}
     ${cell('授权范围', `${scopeBadges}<small class="metadata">车组：${esc(teamText)}</small>`)}
     ${cell('状态 / 最近使用', `${status}<small class="metadata">${row.lastUsedAt ? `${time(row.lastUsedAt)}${row.lastUsedIp ? ` · ${esc(row.lastUsedIp)}` : ''}` : '未使用'}</small>`)}
-    ${cell('操作', `${rowAction('mcp-edit', row.id, '权限', `编辑专项采购令牌 ${row.name}`)} ${toggle} ${rowAction('mcp-delete', row.id, '吊销', `吊销专项采购令牌 ${row.name}`, true)}`, 'action-cell')}</tr>`;
+    ${cell('操作', `${viewOrRegen} ${rowAction('mcp-edit', row.id, '权限', `编辑专项采购令牌 ${row.name}`)} ${toggle} ${rowAction('mcp-delete', row.id, '吊销', `吊销专项采购令牌 ${row.name}`, true)}`, 'action-cell')}</tr>`;
 }
 
 export function renderMcpTokensPage(data) {
@@ -294,15 +306,16 @@ export function showDeleteUserMcpToken(row) {
   );
 }
 
-export function showUserMcpTokenCreated(result) {
-  const record = result.tokenRecord;
-  const endpoint = result.mcpUrl || `${globalThis.location?.origin || ''}/mcp`;
+export function showUserMcpTokenCreated(result, { isView = false } = {}) {
+  const record = result.tokenRecord || result;
+  const plaintextToken = result.plaintextToken || record.plaintextToken || '';
+  const endpoint = result.mcpUrl || workspaceMcpData().endpointUrl || `${globalThis.location?.origin || ''}/mcp`;
   const configSnippet = JSON.stringify(
     {
       mcpServers: {
         gitpolar: {
           url: endpoint,
-          headers: { Authorization: `Bearer ${result.plaintextToken}` },
+          headers: { Authorization: `Bearer ${plaintextToken}` },
         },
       },
     },
@@ -312,14 +325,14 @@ export function showUserMcpTokenCreated(result) {
   openDialog(
     'user-mcp-created',
     record,
-    '全功能工作区 MCP 令牌已签发',
-    `${notice('明文令牌仅显示这一次，请立即复制保存；关闭后无法再次查看明文。', true)}
+    isView ? `全功能工作区 MCP 令牌：${record.name}` : '全功能工作区 MCP 令牌已签发',
+    `${notice('该令牌支持随时重复查看与重复复制；关闭弹窗后仍可在列表中直接复制或点击「查看配置」再次打开。')}
     ${detailRows([
       ['令牌名称', esc(record.name)],
       ['绑定成员', `${esc(record.userDisplayName)} (@${esc(record.username)})`],
       ['已授权范围数', `${count((record.scopes || []).length)} 项`],
     ])}
-    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
+    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
     <div class="clone-block"><div class="mcp-pre-head"><h3>MCP 客户端配置（Cursor / Antigravity / Claude Desktop 通用）</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${esc(configSnippet)}</pre></div>`,
   );
 }
@@ -411,15 +424,16 @@ export function showDeleteMcpToken(row) {
   );
 }
 
-export function showMcpTokenCreated(result) {
-  const record = result.tokenRecord;
-  const endpoint = result.mcpUrl || `${globalThis.location?.origin || ''}/mcp/procurement`;
+export function showMcpTokenCreated(result, { isView = false } = {}) {
+  const record = result.tokenRecord || result;
+  const plaintextToken = result.plaintextToken || record.plaintextToken || '';
+  const endpoint = result.mcpUrl || procurementMcpData().endpointUrl || `${globalThis.location?.origin || ''}/mcp/procurement`;
   const configSnippet = JSON.stringify(
     {
       mcpServers: {
         'gitpolar-procurement': {
           url: endpoint,
-          headers: { Authorization: `Bearer ${result.plaintextToken}` },
+          headers: { Authorization: `Bearer ${plaintextToken}` },
         },
       },
     },
@@ -429,14 +443,14 @@ export function showMcpTokenCreated(result) {
   openDialog(
     'mcp-created',
     record,
-    '采购 MCP 令牌已签发',
-    `${notice('明文令牌仅显示这一次，请妥善保存；关闭后无法再次查看。', true)}
+    isView ? `采购 MCP 令牌：${record.name}` : '采购 MCP 令牌已签发',
+    `${notice('该令牌支持随时重复查看与重复复制；关闭弹窗后仍可在列表中直接复制或点击「查看配置」再次打开。')}
     ${detailRows([
       ['令牌名称', esc(record.name)],
       ['绑定账号', `${esc(record.userDisplayName)} (@${esc(record.username)})`],
       ['授权范围', esc((record.scopes || []).join(', '))],
     ])}
-    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
+    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
     <div class="clone-block"><div class="mcp-pre-head"><h3>MCP 客户端配置示例</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${esc(configSnippet)}</pre></div>`,
   );
 }
@@ -514,12 +528,18 @@ function appSyncTokenRow(row) {
   const toggle = row.enabled
     ? rowAction('app-sync-token-toggle', row.id, '停用', `停用研发同步令牌 ${row.name}`, true)
     : rowAction('app-sync-token-toggle', row.id, '启用', `启用研发同步令牌 ${row.name}`);
+  const tokenLine = row.plaintextToken
+    ? `<div class="code-line mcp-inline-token"><code>${esc(row.plaintextToken)}</code><button class="icon-button" type="button" data-action="copy" aria-label="复制研发同步令牌 ${esc(row.name)}">${icon('copy')}</button></div>`
+    : `<small class="metadata"><code>${esc(row.tokenPrefix)}</code> · 旧版未存明文</small>`;
+  const viewOrRegen = row.plaintextToken
+    ? rowAction('app-sync-token-view', row.id, '查看配置', `查看研发同步令牌 ${row.name} 的明文与客户端配置`)
+    : rowAction('app-sync-token-regenerate', row.id, '重置明文', `重新生成研发同步令牌 ${row.name} 的可重复查看明文`);
   return `<tr>
-    ${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata"><code>${esc(row.tokenPrefix)}</code>${row.expiresAt ? ` · 到期 ${time(row.expiresAt)}` : ' · 长期有效'}</small></div></div>`, 'lead-cell')}
+    ${cell('令牌', `<div class="item-name"><div><strong>${esc(row.name)}</strong><small class="metadata">${row.expiresAt ? `到期 ${time(row.expiresAt)}` : '长期有效'}</small>${tokenLine}</div></div>`, 'lead-cell')}
     ${cell('绑定开发者', `<div><strong>${esc(row.userDisplayName)}</strong> <small class="metadata">@${esc(row.username)}</small></div>`)}
     ${cell('授权范围', scopeBadges)}
     ${cell('状态 / 最近使用', `${status}<small class="metadata">${row.lastUsedAt ? `${time(row.lastUsedAt)}${row.lastUsedIp ? ` · ${esc(row.lastUsedIp)}` : ''}` : '未使用'}</small>`)}
-    ${cell('操作', `${toggle} ${rowAction('app-sync-token-delete', row.id, '吊销', `吊销研发同步令牌 ${row.name}`, true)}`, 'action-cell')}
+    ${cell('操作', `${viewOrRegen} ${toggle} ${rowAction('app-sync-token-delete', row.id, '吊销', `吊销研发同步令牌 ${row.name}`, true)}`, 'action-cell')}
   </tr>`;
 }
 
@@ -775,15 +795,16 @@ export function showDeleteAppSyncToken(row) {
   );
 }
 
-export function showAppSyncTokenCreated(result) {
-  const record = result.tokenRecord;
-  const endpoint = result.mcpUrl || `${globalThis.location?.origin || ''}/mcp/dev-sync`;
+export function showAppSyncTokenCreated(result, { isView = false } = {}) {
+  const record = result.tokenRecord || result;
+  const plaintextToken = result.plaintextToken || record.plaintextToken || '';
+  const endpoint = result.mcpUrl || state.data?.mcp?.endpointUrl || `${globalThis.location?.origin || ''}/mcp/dev-sync`;
   const configSnippet = JSON.stringify(
     {
       mcpServers: {
         'gitpolar-dev-sync': {
           url: endpoint,
-          headers: { Authorization: `Bearer ${result.plaintextToken}` },
+          headers: { Authorization: `Bearer ${plaintextToken}` },
         },
       },
     },
@@ -793,21 +814,42 @@ export function showAppSyncTokenCreated(result) {
   openDialog(
     'app-sync-token-created',
     record,
-    '研发同步 MCP 令牌已签发',
-    `${notice('明文令牌仅显示这一次，请发给对应开发者填入其 AI 客户端（Codex / Claude Code / Cursor / Antigravity）的 MCP 配置中。', true)}
+    isView ? `研发同步 MCP 令牌：${record.name}` : '研发同步 MCP 令牌已签发',
+    `${notice('该令牌支持随时重复查看与重复复制；可随时复制发给对应开发者填入其 AI 客户端（Codex / Claude Code / Cursor / Antigravity）的 MCP 配置中。')}
     ${detailRows([
       ['令牌名称', esc(record.name)],
       ['绑定开发者', `${esc(record.userDisplayName)} (@${esc(record.username)})`],
       ['授权范围', esc((record.scopes || []).join(', '))],
     ])}
-    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(result.plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
+    <div class="clone-block"><h3>Bearer 令牌</h3><div class="code-line"><code>${esc(plaintextToken)}</code><button class="icon-button" type="button" data-dialog="copy" aria-label="复制令牌">${icon('copy')}</button></div></div>
     <div class="clone-block"><div class="mcp-pre-head"><h3>AI 客户端 MCP 配置（Codex / Claude Code / Cursor / Antigravity 通用）</h3><button class="button small" type="button" data-dialog="copy-pre">${icon('copy')}复制配置</button></div><pre class="mcp-code-pre">${esc(configSnippet)}</pre></div>`,
+  );
+}
+
+function showRegenerateMcpTokenDialog(kind, row, typeLabel) {
+  openDialog(
+    kind,
+    row,
+    `重新生成${typeLabel}「${row.name}」的明文密钥？`,
+    notice('确认后将保留当前令牌的名称、绑定成员与授权范围，生成并保存可随时重复查看与复制的新明文令牌；旧令牌密钥将立即失效。', true),
+    '确认重新生成',
+    { danger: true, focus: '#dialog-cancel' },
   );
 }
 
 export function handleIntegrationPageAction(action, id, button) {
   const findRow = (rows) => (rows || []).find((row) => String(row.id) === String(id));
   switch (action) {
+    case 'user-mcp-view': {
+      const row = findRow(workspaceMcpData().tokens);
+      if (row) showUserMcpTokenCreated({ tokenRecord: row, plaintextToken: row.plaintextToken }, { isView: true });
+      return true;
+    }
+    case 'user-mcp-regenerate': {
+      const row = findRow(workspaceMcpData().tokens);
+      if (row) showRegenerateMcpTokenDialog('user-mcp-regenerate', row, '全功能 MCP 令牌');
+      return true;
+    }
     case 'user-mcp-edit': {
       const row = findRow(workspaceMcpData().tokens);
       if (row) showEditUserMcpToken(row);
@@ -821,6 +863,16 @@ export function handleIntegrationPageAction(action, id, button) {
     case 'user-mcp-delete': {
       const row = findRow(workspaceMcpData().tokens);
       if (row) showDeleteUserMcpToken(row);
+      return true;
+    }
+    case 'mcp-view': {
+      const row = findRow(procurementMcpData().tokens);
+      if (row) showMcpTokenCreated({ tokenRecord: row, plaintextToken: row.plaintextToken }, { isView: true });
+      return true;
+    }
+    case 'mcp-regenerate': {
+      const row = findRow(procurementMcpData().tokens);
+      if (row) showRegenerateMcpTokenDialog('mcp-regenerate', row, '采购 MCP 令牌');
       return true;
     }
     case 'mcp-edit': {
@@ -867,6 +919,16 @@ export function handleIntegrationPageAction(action, id, button) {
       if (feat) showDeleteAppSyncFeature(feat);
       return true;
     }
+    case 'app-sync-token-view': {
+      const row = findRow(state.data?.mcp?.tokens);
+      if (row) showAppSyncTokenCreated({ tokenRecord: row, plaintextToken: row.plaintextToken }, { isView: true });
+      return true;
+    }
+    case 'app-sync-token-regenerate': {
+      const row = findRow(state.data?.mcp?.tokens);
+      if (row) showRegenerateMcpTokenDialog('app-sync-token-regenerate', row, '研发同步 MCP 令牌');
+      return true;
+    }
     case 'app-sync-token-toggle': {
       const row = findRow(state.data?.mcp?.tokens);
       if (row) showToggleAppSyncToken(row);
@@ -883,10 +945,11 @@ export function handleIntegrationPageAction(action, id, button) {
 }
 
 export function handleIntegrationDialogResult(kind, result) {
-  if (!result?.plaintextToken) return;
-  if (kind === 'user-mcp-create') showUserMcpTokenCreated(result);
-  else if (kind === 'mcp-create') showMcpTokenCreated(result);
-  else if (kind === 'app-sync-token-create') showAppSyncTokenCreated(result);
+  const plaintext = result?.plaintextToken || result?.tokenRecord?.plaintextToken;
+  if (!plaintext) return;
+  if (kind === 'user-mcp-create' || kind === 'user-mcp-regenerate') showUserMcpTokenCreated(result);
+  else if (kind === 'mcp-create' || kind === 'mcp-regenerate') showMcpTokenCreated(result);
+  else if (kind === 'app-sync-token-create' || kind === 'app-sync-token-regenerate') showAppSyncTokenCreated(result);
 }
 
 export function buildIntegrationDialogRequest(kind, record, values) {
@@ -914,6 +977,12 @@ export function buildIntegrationDialogRequest(kind, record, values) {
           body: { name: String(values.get('name') || '').trim(), scopes: values.getAll('scopes') },
         },
         success: '已更新全功能 MCP 令牌权限。',
+      };
+    case 'user-mcp-regenerate':
+      return {
+        path: `/api/admin/user-mcp-tokens/${encodeURIComponent(record.id)}`,
+        options: { method: 'PATCH', body: { regenerateToken: true } },
+        success: '已重新生成可重复查看的全功能 MCP 令牌。',
       };
     case 'user-mcp-toggle':
       return {
@@ -956,6 +1025,12 @@ export function buildIntegrationDialogRequest(kind, record, values) {
           },
         },
         success: '已更新采购 MCP 令牌权限。',
+      };
+    case 'mcp-regenerate':
+      return {
+        path: `/api/admin/procurement-mcp-tokens/${encodeURIComponent(record.id)}`,
+        options: { method: 'PATCH', body: { regenerateToken: true } },
+        success: '已重新生成可重复查看的采购 MCP 令牌。',
       };
     case 'mcp-toggle':
       return {
@@ -1052,6 +1127,12 @@ export function buildIntegrationDialogRequest(kind, record, values) {
         success: '已签发研发同步 MCP 令牌。',
       };
     }
+    case 'app-sync-token-regenerate':
+      return {
+        path: `/api/admin/app-sync/tokens/${encodeURIComponent(record.id)}`,
+        options: { method: 'PATCH', body: { regenerateToken: true } },
+        success: '已重新生成可重复查看的研发同步 MCP 令牌。',
+      };
     case 'app-sync-token-toggle':
       return {
         path: `/api/admin/app-sync/tokens/${encodeURIComponent(record.id)}`,

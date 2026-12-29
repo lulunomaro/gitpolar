@@ -524,8 +524,14 @@ async function handleMcpTokensAdmin(req, res, pathname, actor) {
       fail(405, '不支持此请求方法。');
     }
     if (req.method === 'PATCH') {
-      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
-      return json(res, { tokenRecord: adminUpdateUserMcpToken(id, value) });
+      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays', 'regenerateToken']);
+      const tokenRecord = adminUpdateUserMcpToken(id, value);
+      return json(res, {
+        tokenRecord,
+        ...(value.regenerateToken
+          ? { plaintextToken: tokenRecord.plaintextToken, mcpUrl: new URL(USER_MCP_ENDPOINT_PATH, requestOrigin()).href }
+          : {}),
+      });
     }
     if (req.method === 'DELETE') return json(res, adminDeleteUserMcpToken(id));
     fail(405, '不支持此请求方法。');
@@ -544,8 +550,14 @@ async function handleMcpTokensAdmin(req, res, pathname, actor) {
       fail(405, '不支持此请求方法。');
     }
     if (req.method === 'PATCH') {
-      const value = await values(req, ['name', 'scopes', 'teamIds', 'enabled', 'expiresAt', 'expiresInDays']);
-      return json(res, { tokenRecord: updateProcurementMcpToken(id, value) });
+      const value = await values(req, ['name', 'scopes', 'teamIds', 'enabled', 'expiresAt', 'expiresInDays', 'regenerateToken']);
+      const tokenRecord = updateProcurementMcpToken(id, value);
+      return json(res, {
+        tokenRecord,
+        ...(value.regenerateToken
+          ? { plaintextToken: tokenRecord.plaintextToken, mcpUrl: new URL(MCP_ENDPOINT_PATH, requestOrigin()).href }
+          : {}),
+      });
     }
     if (req.method === 'DELETE') return json(res, deleteProcurementMcpToken(id));
     fail(405, '不支持此请求方法。');
@@ -600,8 +612,14 @@ async function handleAppSyncAdmin(req, res, pathname, actor, refresh) {
   const tokenMatch = pathname.match(/^\/api\/admin\/app-sync\/tokens\/([a-f0-9]{12,64})$/);
   if (tokenMatch) {
     if (req.method === 'PATCH') {
-      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays']);
-      return json(res, { tokenRecord: updateAppSyncMcpToken(tokenMatch[1], value) });
+      const value = await values(req, ['name', 'scopes', 'enabled', 'expiresAt', 'expiresInDays', 'regenerateToken']);
+      const tokenRecord = updateAppSyncMcpToken(tokenMatch[1], value);
+      return json(res, {
+        tokenRecord,
+        ...(value.regenerateToken
+          ? { plaintextToken: tokenRecord.plaintextToken, mcpUrl: new URL(APP_SYNC_MCP_ENDPOINT_PATH, requestOrigin()).href }
+          : {}),
+      });
     }
     if (req.method === 'DELETE') return json(res, deleteAppSyncMcpToken(tokenMatch[1]));
     fail(405, '不支持此请求方法。');

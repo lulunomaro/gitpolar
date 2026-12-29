@@ -378,13 +378,15 @@ test('procurement MCP enforces strict credential isolation, scope intersection, 
   assert.equal(revoked.status, 200);
   assert.equal((await s.mcp(adminMcpToken, 'ping')).status, 401);
 
-  // 10. Audit log contains tool calls and NEVER leaks plaintext tokens
+  // 10. Active tokens remain repeatedly viewable in admin list, while revoked tokens and audit log NEVER leak plaintext tokens
   const adminList = await s.req('/api/admin/procurement-mcp-tokens', { cookie: s.adminCookie });
   assert.equal(adminList.status, 200);
   assert.ok(adminList.value.recentAudit.length >= 5);
-  assert.equal(JSON.stringify(adminList.value).includes(readOnlyToken), false);
-  assert.equal(JSON.stringify(adminList.value).includes(agencyScopedToken), false);
-  assert.equal(JSON.stringify(adminList.value).includes(adminMcpToken), false);
+  assert.equal(adminList.value.tokens.some(t => t.plaintextToken === readOnlyToken), true);
+  assert.equal(adminList.value.tokens.some(t => t.plaintextToken === agencyScopedToken), true);
+  assert.equal(JSON.stringify(adminList.value).includes(adminMcpToken), false, 'revoked token must be completely purged');
+  assert.equal(JSON.stringify(adminList.value.recentAudit).includes(readOnlyToken), false, 'audit log must not store full plaintext');
+  assert.equal(JSON.stringify(adminList.value.recentAudit).includes(agencyScopedToken), false, 'audit log must not store full plaintext');
 });
 
 test('procurement MCP sanitizes context, enforces write team allowlist, and rate-limits invalid auth', { timeout: 60000 }, async t => {
@@ -400,7 +402,29 @@ test('procurement MCP sanitizes context, enforces write team allowlist, and rate
     },
   });
   assert.equal(createRes.status, 201);
-  const token = createRes.value.plaintextToken;
+  let token = createRes.value.plaintextToken;
+  const tokenId = createRes.value.tokenRecord.id;
+  assert.equal(createRes.value.tokenRecord.plaintextToken, token);
+
+  // Admin GET /api/admin/procurement-mcp-tokens repeatedly returns saved plaintextToken
+  const listRes1 = await s.req('/api/admin/procurement-mcp-tokens', { cookie: s.adminCookie });
+  assert.equal(listRes1.status, 200);
+  assert.equal(listRes1.value.tokens.find(t => t.id === tokenId)?.plaintextToken, token);
+
+  // Admin PATCH regenerateToken rotates and persists fresh plaintextToken
+  const regenRes = await s.req(`/api/admin/procurement-mcp-tokens/${tokenId}`, {
+    method: 'PATCH',
+    cookie: s.adminCookie,
+    body: { regenerateToken: true },
+  });
+  assert.equal(regenRes.status, 200);
+  assert.ok(regenRes.value.plaintextToken.startsWith('gpp_mcp_'));
+  assert.notEqual(regenRes.value.plaintextToken, token);
+  assert.equal((await s.mcp(token, 'ping')).status, 401);
+  token = regenRes.value.plaintextToken;
+  assert.equal((await s.mcp(token, 'ping')).status, 200);
+  const listRes2 = await s.req('/api/admin/procurement-mcp-tokens', { cookie: s.adminCookie });
+  assert.equal(listRes2.value.tokens.find(t => t.id === tokenId)?.plaintextToken, token);
 
   const ctxRes = await s.mcp(token, 'tools/call', { name: 'procurement_get_context', arguments: {} });
   assert.equal(ctxRes.value.result.isError, undefined);

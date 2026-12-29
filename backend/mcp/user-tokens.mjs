@@ -3,7 +3,7 @@
  * @brief      个人工作区 MCP（/mcp）令牌与审计表建表、自助令牌 CRUD、管理员令牌管理与实时账号身份解析。
  */
 
-import { db, getAccountAccess, getUser, now } from '../store.mjs';
+import { db, ensureColumn, getAccountAccess, getUser, now } from '../store.mjs';
 import { authProvider, personalWorkspacesEnabled } from '../config.mjs';
 import { requestOrigin } from '../request-origin.mjs';
 import { authenticate, body, fail, json, requireOrigin } from '../auth.mjs';
@@ -53,6 +53,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE,
     token_prefix TEXT NOT NULL,
+    plaintext_token TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     scopes TEXT NOT NULL,
@@ -79,6 +80,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS user_mcp_audit_user_time ON user_mcp_audit(user_id, id DESC);
   CREATE INDEX IF NOT EXISTS user_mcp_audit_time ON user_mcp_audit(created_at DESC);
 `);
+ensureColumn('user_mcp_tokens', 'plaintext_token', "TEXT NOT NULL DEFAULT ''");
 
 export function resolveLiveMcpUser(userId) {
   const agency = getAgencyAccount(userId);
@@ -138,6 +140,7 @@ function formatTokenRow(row) {
   return {
     id: row.id,
     tokenPrefix: row.token_prefix,
+    plaintextToken: row.plaintext_token || '',
     name: row.name,
     userId: row.user_id,
     scopes: parseMcpJsonArray(row.scopes),
@@ -184,10 +187,10 @@ export function createUserMcpToken(user, { name, scopes, expiresAt, expiresInDay
   const at = now();
   db.prepare(`
     INSERT INTO user_mcp_tokens(
-      id, hash, token_prefix, name, user_id, scopes, enabled, expires_at, created_at, updated_at
-    ) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      id, hash, token_prefix, plaintext_token, name, user_id, scopes, enabled, expires_at, created_at, updated_at
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
   `).run(
-    id, tokenHash, tokenPrefix, cleanName, user.id,
+    id, tokenHash, tokenPrefix, plaintextToken, cleanName, user.id,
     JSON.stringify(normalizedScopes), normalizedExpiry, at, at,
   );
   const row = db.prepare('SELECT * FROM user_mcp_tokens WHERE id=?').get(id);
@@ -215,11 +218,23 @@ export function updateUserMcpToken(user, tokenId, patch = {}) {
   if (patch.expiresAt !== undefined || patch.expiresInDays !== undefined) {
     nextExpiry = normalizeMcpExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
   }
+  if (patch.regenerateToken !== undefined && typeof patch.regenerateToken !== 'boolean') {
+    fail(400, '重置令牌参数须为布尔值。');
+  }
+  let nextHash = existing.hash;
+  let nextPrefix = existing.token_prefix;
+  let nextPlaintext = existing.plaintext_token || '';
+  if (patch.regenerateToken) {
+    const fresh = issueMcpTokenMaterial(USER_MCP_TOKEN_PREFIX);
+    nextHash = fresh.tokenHash;
+    nextPrefix = fresh.tokenPrefix;
+    nextPlaintext = fresh.plaintextToken;
+  }
   db.prepare(`
     UPDATE user_mcp_tokens
-    SET name=?, scopes=?, enabled=?, expires_at=?, updated_at=?
+    SET hash=?, token_prefix=?, plaintext_token=?, name=?, scopes=?, enabled=?, expires_at=?, updated_at=?
     WHERE id=? AND user_id=?
-  `).run(nextName, nextScopes, nextEnabled, nextExpiry, now(), cleanId, user.id);
+  `).run(nextHash, nextPrefix, nextPlaintext, nextName, nextScopes, nextEnabled, nextExpiry, now(), cleanId, user.id);
   return formatTokenRow(db.prepare('SELECT * FROM user_mcp_tokens WHERE id=?').get(cleanId));
 }
 
@@ -387,7 +402,12 @@ export async function userMcpSelfApi(req, res, pathname) {
   const itemMatch = /^\/api\/me\/mcp-tokens\/([a-f0-9]{12,64})$/.exec(pathname);
   if (itemMatch) {
     if (req.method === 'PATCH') {
-      return json(res, { tokenRecord: updateUserMcpToken(user, itemMatch[1], await body(req)) });
+      const payload = await body(req);
+      const tokenRecord = updateUserMcpToken(user, itemMatch[1], payload);
+      return json(res, {
+        tokenRecord,
+        ...(payload?.regenerateToken ? { plaintextToken: tokenRecord.plaintextToken } : {}),
+      });
     }
     if (req.method === 'DELETE') {
       return json(res, deleteUserMcpToken(user, itemMatch[1]));

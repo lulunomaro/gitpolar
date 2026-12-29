@@ -227,7 +227,16 @@ test('personal user MCP enforces physical site/admin isolation, real-time role i
   const memberToken = memberMint.value.plaintextToken;
   const memberTokenId = memberMint.value.tokenRecord.id;
   assert.ok(memberToken.startsWith('gpu_mcp_'));
+  assert.equal(memberMint.value.tokenRecord.plaintextToken, memberToken, 'minted tokenRecord must persist plaintextToken');
   assert.ok(!memberMint.value.tokenRecord.scopes.includes('serial:write'), 'Default minted token must NOT include serial:write');
+
+  // Repeatable viewing & copying: subsequent GET /api/me/mcp-tokens calls always return the user's own full plaintextToken
+  const memberList1 = await s.req('/api/me/mcp-tokens', { cookie: s.memberCookie });
+  const memberList2 = await s.req('/api/me/mcp-tokens', { cookie: s.memberCookie });
+  assert.equal(memberList1.status, 200);
+  assert.equal(memberList2.status, 200);
+  assert.equal(memberList1.value.tokens.find(t => t.id === memberTokenId)?.plaintextToken, memberToken);
+  assert.equal(memberList2.value.tokens.find(t => t.id === memberTokenId)?.plaintextToken, memberToken);
 
   const leaderMint = await s.req('/api/me/mcp-tokens', {
     method: 'POST',
@@ -236,6 +245,9 @@ test('personal user MCP enforces physical site/admin isolation, real-time role i
   });
   assert.equal(leaderMint.status, 201);
   const leaderToken = leaderMint.value.plaintextToken;
+  // Member's GET /api/me/mcp-tokens must NEVER include leader's token
+  const memberCheckIsolation = await s.req('/api/me/mcp-tokens', { cookie: s.memberCookie });
+  assert.ok(!memberCheckIsolation.value.tokens.some(t => t.plaintextToken === leaderToken));
 
   const adminMint = await s.req('/api/me/mcp-tokens', {
     method: 'POST',
@@ -798,8 +810,35 @@ test('personal user MCP enforces physical site/admin isolation, real-time role i
   const delegatedId = adminMintedForMember.value.tokenRecord.id;
   assert.ok(delegatedPlain.startsWith('gpu_mcp_'));
 
+  // Admin & bound member can both repeatedly view the full plaintextToken on subsequent GETs
+  const adminRefetch = await s.req('/api/admin/mcp-tokens', { cookie: s.adminCookie });
+  assert.equal(
+    adminRefetch.value.workspaceMcp.tokens.find(t => t.id === delegatedId)?.plaintextToken,
+    delegatedPlain,
+  );
+  const memberRefetchDelegated = await s.req('/api/me/mcp-tokens', { cookie: s.memberCookie });
+  assert.equal(
+    memberRefetchDelegated.value.tokens.find(t => t.id === delegatedId)?.plaintextToken,
+    delegatedPlain,
+  );
+
   const delegatedPing = await s.mcp(delegatedPlain, 'ping');
   assert.equal(delegatedPing.status, 200);
+
+  // Regenerating plaintextToken rotates secret, invalidates old secret, and persists new plaintextToken for repeatable viewing
+  const regeneratedRes = await s.req(`/api/me/mcp-tokens/${delegatedId}`, {
+    method: 'PATCH',
+    cookie: s.memberCookie,
+    body: { regenerateToken: true },
+  });
+  assert.equal(regeneratedRes.status, 200);
+  const rotatedPlain = regeneratedRes.value.plaintextToken;
+  assert.ok(rotatedPlain && rotatedPlain.startsWith('gpu_mcp_') && rotatedPlain !== delegatedPlain);
+  assert.equal(regeneratedRes.value.tokenRecord.plaintextToken, rotatedPlain);
+  assert.equal((await s.mcp(delegatedPlain, 'ping')).status, 401, 'old rotated token must immediately return 401');
+  assert.equal((await s.mcp(rotatedPlain, 'ping')).status, 200, 'new rotated token must work immediately');
+  const memberAfterRotate = await s.req('/api/me/mcp-tokens', { cookie: s.memberCookie });
+  assert.equal(memberAfterRotate.value.tokens.find(t => t.id === delegatedId)?.plaintextToken, rotatedPlain);
 
   const adminDisableDelegated = await s.req(`/api/admin/user-mcp-tokens/${delegatedId}`, {
     method: 'PATCH',
@@ -807,7 +846,7 @@ test('personal user MCP enforces physical site/admin isolation, real-time role i
     body: { enabled: false },
   });
   assert.equal(adminDisableDelegated.status, 200);
-  assert.equal((await s.mcp(delegatedPlain, 'ping')).status, 401);
+  assert.equal((await s.mcp(rotatedPlain, 'ping')).status, 401);
 
   const adminDeleteDelegated = await s.req(`/api/admin/user-mcp-tokens/${delegatedId}`, {
     method: 'DELETE',

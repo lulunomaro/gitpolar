@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { db, getAccountAccess, now } from './store.mjs';
+import { db, ensureColumn, getAccountAccess, now } from './store.mjs';
 import { authProvider, personalWorkspacesEnabled, root } from './config.mjs';
 import { fail } from './auth.mjs';
 import { getAgencyAccount } from './agency.mjs';
@@ -66,6 +66,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE,
     token_prefix TEXT NOT NULL,
+    plaintext_token TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     scopes TEXT NOT NULL,
@@ -92,6 +93,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS app_sync_mcp_audit_time ON app_sync_mcp_audit(created_at DESC);
 `);
+ensureColumn('app_sync_mcp_tokens', 'plaintext_token', "TEXT NOT NULL DEFAULT ''");
 
 let lastBacklogMtimeMs = -1;
 let lastBacklogPath = '';
@@ -591,6 +593,7 @@ function formatTokenRow(row) {
   return {
     id: row.id,
     tokenPrefix: row.tokenPrefix,
+    plaintextToken: row.plaintextToken || '',
     name: row.name,
     userId: row.userId,
     username: row.username || '',
@@ -609,7 +612,7 @@ function formatTokenRow(row) {
 
 function selectTokenRow(id) {
   return db.prepare(`
-    SELECT t.id, t.token_prefix AS tokenPrefix, t.name, t.user_id AS userId,
+    SELECT t.id, t.hash, t.token_prefix AS tokenPrefix, t.plaintext_token AS plaintextToken, t.name, t.user_id AS userId,
       u.username, COALESCE(NULLIF(u.display_name,''), u.username) AS userDisplayName,
       t.scopes, t.enabled, t.expires_at AS expiresAt,
       t.created_by AS createdBy, t.created_at AS createdAt, t.updated_at AS updatedAt,
@@ -622,7 +625,7 @@ function selectTokenRow(id) {
 
 export function listAppSyncMcpTokens() {
   return db.prepare(`
-    SELECT t.id, t.token_prefix AS tokenPrefix, t.name, t.user_id AS userId,
+    SELECT t.id, t.token_prefix AS tokenPrefix, t.plaintext_token AS plaintextToken, t.name, t.user_id AS userId,
       u.username, COALESCE(NULLIF(u.display_name,''), u.username) AS userDisplayName,
       t.scopes, t.enabled, t.expires_at AS expiresAt,
       t.created_by AS createdBy, t.created_at AS createdAt, t.updated_at AS updatedAt,
@@ -676,10 +679,10 @@ export function createAppSyncMcpToken({ userId, name, scopes, expiresAt, expires
   const at = now();
   db.prepare(`
     INSERT INTO app_sync_mcp_tokens(
-      id, hash, token_prefix, name, user_id, scopes, enabled, expires_at, created_by, created_at, updated_at
-    ) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      id, hash, token_prefix, plaintext_token, name, user_id, scopes, enabled, expires_at, created_by, created_at, updated_at
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
   `).run(
-    id, tokenHash, tokenPrefix, cleanName, user.id,
+    id, tokenHash, tokenPrefix, plaintextToken, cleanName, user.id,
     JSON.stringify(normalizedScopes), normalizedExpiry, createdBy ?? null, at, at,
   );
   return {
@@ -703,11 +706,23 @@ export function updateAppSyncMcpToken(id, patch = {}) {
   if (patch.expiresAt !== undefined || patch.expiresInDays !== undefined) {
     nextExpiry = normalizeMcpExpiry({ expiresAt: patch.expiresAt, expiresInDays: patch.expiresInDays });
   }
+  if (patch.regenerateToken !== undefined && typeof patch.regenerateToken !== 'boolean') {
+    fail(400, '重置令牌参数须为布尔值。');
+  }
+  let nextHash = existing.hash;
+  let nextPrefix = existing.tokenPrefix;
+  let nextPlaintext = existing.plaintextToken || '';
+  if (patch.regenerateToken) {
+    const fresh = issueMcpTokenMaterial(APP_SYNC_MCP_TOKEN_PREFIX);
+    nextHash = fresh.tokenHash;
+    nextPrefix = fresh.tokenPrefix;
+    nextPlaintext = fresh.plaintextToken;
+  }
   db.prepare(`
     UPDATE app_sync_mcp_tokens
-    SET name=?, scopes=?, enabled=?, expires_at=?, updated_at=?
+    SET hash=?, token_prefix=?, plaintext_token=?, name=?, scopes=?, enabled=?, expires_at=?, updated_at=?
     WHERE id=?
-  `).run(nextName, nextScopes, nextEnabled, nextExpiry, now(), id);
+  `).run(nextHash, nextPrefix, nextPlaintext, nextName, nextScopes, nextEnabled, nextExpiry, now(), id);
   return formatTokenRow(selectTokenRow(id));
 }
 

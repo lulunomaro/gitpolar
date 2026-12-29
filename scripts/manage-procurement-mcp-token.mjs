@@ -10,6 +10,7 @@ function usage() {
   console.error('  node scripts/manage-procurement-mcp-token.mjs create --user <userId|username> --name <name> [--scopes procurement:read,...] [--teams mechanical,...] [--expires-days 90]');
   console.error('  node scripts/manage-procurement-mcp-token.mjs disable <tokenId>');
   console.error('  node scripts/manage-procurement-mcp-token.mjs enable <tokenId>');
+  console.error('  node scripts/manage-procurement-mcp-token.mjs regenerate <tokenId>');
   console.error('  node scripts/manage-procurement-mcp-token.mjs revoke <tokenId>');
   console.error('  node scripts/manage-procurement-mcp-token.mjs audit [--limit 20]');
   console.error('可用 scopes：' + MCP_SCOPES.map(s => s.id).join(', '));
@@ -53,6 +54,9 @@ try {
     console.log(JSON.stringify({ endpointPath: MCP_ENDPOINT_PATH, ...created }, null, 2));
   } else if (command === 'disable' || command === 'enable') {
     console.log(JSON.stringify(updateProcurementMcpToken(rest[0], { enabled: command === 'enable' }), null, 2));
+  } else if (command === 'regenerate') {
+    const tokenRecord = updateProcurementMcpToken(rest[0], { regenerateToken: true });
+    console.log(JSON.stringify({ endpointPath: MCP_ENDPOINT_PATH, tokenRecord, plaintextToken: tokenRecord.plaintextToken }, null, 2));
   } else if (command === 'revoke') {
     console.log(JSON.stringify(deleteProcurementMcpToken(rest[0]), null, 2));
   } else if (command === 'audit') {

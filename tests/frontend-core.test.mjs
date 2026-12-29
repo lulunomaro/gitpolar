@@ -37,6 +37,8 @@ import {
   notifyAndroidLogout,
 } from '../ui/core/android-bridge.js';
 import { createModalController, cloneData } from '../ui/core/modal.js';
+import { createGithubCache } from '../ui/github/cache.js';
+import { renderSettingsPage, handleSettingsAction } from '../ui/github/settings.js';
 import { staticAssets } from '../backend/http/static-manifest.mjs';
 
 const ROOT_DIR = fileURLToPath(new URL('../', import.meta.url));
@@ -1234,4 +1236,159 @@ test('static-manifest & source audit: all 7 /ui/core/*.js registered with zero i
     // Edge 159 compatibility: zero structuredClone
     assert.equal(/\bstructuredClone\b/.test(source), false, `${urlPath} must not reference structuredClone`);
   }
+
+  for (const extraRel of [
+    'ui/github/cache.js',
+    'ui/github/settings.js',
+    'ui/github-app.js',
+    'admin/modules/view-integrations.js',
+  ]) {
+    const src = await readFile(join(ROOT_DIR, ...extraRel.split('/')), 'utf8');
+    assert.equal(/\sstyle\s*=/i.test(src), false, `${extraRel} must not contain inline style=`);
+    assert.equal(/\bstructuredClone\b/.test(src), false, `${extraRel} must not reference structuredClone`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 9. Repeatable MCP Token View & Copy in Settings UI (/#/settings/mcp)
+// ---------------------------------------------------------------------------
+test('settings.js: MCP tokens remain repeatedly viewable, prefill client config after refresh, and copy repeatedly', async () => {
+  const savedPlainA = 'gpu_mcp_repeatable_alpha_token_1234567890';
+  const savedPlainB = 'gpu_mcp_repeatable_beta_token_0987654321';
+  const cache = createGithubCache({ location: { origin: 'http://10.24.4.208:4317', hash: '#/settings/mcp' } });
+  const toasts = [];
+  let rerenders = 0;
+  const patchedCalls = [];
+
+  const ctx = {
+    onServer: true,
+    hash: '#/settings/mcp',
+    session: { user: { id: 7, username: 'cambridge', name: '胡剑桥' } },
+    escape: esc,
+    icon: (name) => `<svg data-i="${name}"></svg>`,
+    relativeTime: (iso) => iso,
+    notify: (msg) => toasts.push(msg),
+    rerender: () => {
+      rerenders += 1;
+    },
+    async api(path, opts) {
+      patchedCalls.push([path, opts]);
+      return {
+        plaintextToken: 'gpu_mcp_regenerated_legacy_token_999',
+        tokenRecord: { id: 'deadbeef00003333', plaintextToken: 'gpu_mcp_regenerated_legacy_token_999' },
+      };
+    },
+  };
+
+  // Simulate post-refresh state: lastCreatedMcpToken is null, tokens loaded from GET /api/me/mcp-tokens
+  cache.set('mcpToken', '7', {
+    data: {
+      endpointUrl: 'http://10.24.4.208:4317/mcp',
+      tokenPrefix: 'gpu_mcp_',
+      scopes: [
+        { id: 'tasks:read', group: '任务与协作', label: '任务只读', defaultOn: true, description: 'desc' },
+        { id: 'serial:write', group: '硬件串口', label: '串口发送', defaultOn: false, optionalHighRisk: true, description: 'tx' },
+      ],
+      tokens: [
+        {
+          id: 'deadbeef00001111',
+          tokenPrefix: 'gpu_mcp_repeat…',
+          plaintextToken: savedPlainA,
+          name: '主力电脑 Antigravity',
+          scopes: ['tasks:read'],
+          enabled: true,
+          expired: false,
+          expiresAt: null,
+          createdAt: '2026-12-28T00:00:00.000Z',
+        },
+        {
+          id: 'deadbeef00002222',
+          tokenPrefix: 'gpu_mcp_repeat…',
+          plaintextToken: savedPlainB,
+          name: '工位 NUC Claude',
+          scopes: ['tasks:read'],
+          enabled: true,
+          expired: false,
+          expiresAt: null,
+          createdAt: '2026-12-28T00:01:00.000Z',
+        },
+        {
+          id: 'deadbeef00003333',
+          tokenPrefix: 'gpu_mcp_legacy…',
+          plaintextToken: '',
+          name: '旧版未存明文令牌',
+          scopes: ['tasks:read'],
+          enabled: true,
+          expired: false,
+          expiresAt: null,
+          createdAt: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+      recentAudit: [],
+    },
+  });
+
+  const env = {
+    window: {
+      isSecureContext: true,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    },
+    location: { origin: 'http://10.24.4.208:4317', hash: '#/settings/mcp' },
+    navigator: {
+      clipboard: {
+        written: [],
+        async writeText(text) {
+          this.written.push(text);
+        },
+      },
+    },
+    document: {
+      snippetBox: { textContent: '' },
+      pickerBox: { value: '' },
+      querySelector(sel) {
+        if (sel === '#gh-mcp-snippet') return this.snippetBox;
+        if (sel === '#gh-mcp-snippet-token') return this.pickerBox;
+        return null;
+      },
+    },
+  };
+
+  const html = renderSettingsPage(ctx, cache, 'mcp', env);
+  assert.equal(html.includes('仅显示一次'), false, 'must not show one-time warning');
+  assert.equal(html.includes('无法再次查看明文'), false, 'must not claim plaintext cannot be viewed again');
+  assert.equal(html.includes(savedPlainA), true, 'saved token A must be directly viewable in rendered HTML');
+  assert.equal(html.includes(savedPlainB), true, 'saved token B must be directly viewable in rendered HTML');
+  assert.equal(html.includes(`Bearer ${savedPlainA}`), true, 'client config snippet must auto-prefill active saved token');
+  assert.equal(html.includes('gh-mcp-snippet-token'), true, 'token selector shown when multiple viewable tokens exist');
+  assert.equal(html.includes('重新生成明文'), true, 'legacy token without plaintext offers one-click regenerate');
+
+  // Repeatedly copy token B and its Codex TOML config
+  cache.mcpConfigTab = 'codex';
+  const btnCopyToken = { dataset: { tokenId: 'deadbeef00002222' }, innerHTML: '复制令牌' };
+  await handleSettingsAction('mcp-copy-row-token', btnCopyToken, ctx, cache, env);
+  assert.equal(env.navigator.clipboard.written.at(-1), savedPlainB);
+
+  const btnCopyCfg = { dataset: { tokenId: 'deadbeef00002222' }, innerHTML: '复制配置' };
+  await handleSettingsAction('mcp-copy-row-config', btnCopyCfg, ctx, cache, env);
+  assert.match(env.navigator.clipboard.written.at(-1), /\[mcp_servers\.gitpolar\]/);
+  assert.equal(env.navigator.clipboard.written.at(-1).includes(`Bearer ${savedPlainB}`), true);
+  assert.equal(env.document.snippetBox.textContent.includes(`Bearer ${savedPlainB}`), true);
+
+  // Toggle hide/reveal on token A
+  await handleSettingsAction('mcp-toggle-reveal', { dataset: { tokenId: 'deadbeef00001111' } }, ctx, cache, env);
+  const maskedHtml = renderSettingsPage(ctx, cache, 'mcp', env);
+  assert.equal(maskedHtml.includes('type="password"'), true);
+  await handleSettingsAction('mcp-toggle-reveal', { dataset: { tokenId: 'deadbeef00001111' } }, ctx, cache, env);
+  const unmaskedHtml = renderSettingsPage(ctx, cache, 'mcp', env);
+  assert.equal(unmaskedHtml.includes('type="password"'), false);
+
+  // Regenerate legacy token without plaintext
+  await handleSettingsAction('mcp-regenerate-token', { dataset: { tokenId: 'deadbeef00003333' } }, ctx, cache, env);
+  assert.equal(patchedCalls.length, 1);
+  assert.equal(patchedCalls[0][0], 'me/mcp-tokens/deadbeef00003333');
+  assert.deepEqual(patchedCalls[0][1], { method: 'PATCH', body: { regenerateToken: true } });
+  assert.equal(cache.lastCreatedMcpToken, 'gpu_mcp_regenerated_legacy_token_999');
+  assert.ok(rerenders >= 3);
+  assert.ok(toasts.length >= 3);
 });

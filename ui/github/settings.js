@@ -179,7 +179,17 @@ function mcpSettingsPanel(c, cache, refs) {
   const scopes = Array.isArray(data.scopes) ? data.scopes : [];
   const tokens = Array.isArray(data.tokens) ? data.tokens : [];
   const audits = Array.isArray(data.recentAudit) ? data.recentAudit : [];
-  const sampleToken = cache.lastCreatedMcpToken || 'gpu_mcp_粘贴你生成的个人令牌';
+  const viewableTokens = tokens.filter((t) => Boolean(t.plaintextToken));
+  const activeSnippetTokenRow =
+    viewableTokens.find((t) => String(t.id) === String(cache.selectedMcpTokenId)) ||
+    viewableTokens.find((t) => t.plaintextToken === cache.lastCreatedMcpToken) ||
+    viewableTokens.find((t) => t.enabled && !t.expired) ||
+    viewableTokens[0] ||
+    null;
+  const sampleToken =
+    activeSnippetTokenRow?.plaintextToken ||
+    cache.lastCreatedMcpToken ||
+    'gpu_mcp_请先在下方生成个人令牌';
   const snippet = buildMcpClientSnippet(cache.mcpConfigTab, endpointUrl, sampleToken);
   const canSerialWrite = scopes.some((s) => s.id === 'serial:write');
 
@@ -196,10 +206,17 @@ function mcpSettingsPanel(c, cache, refs) {
   }
 
   const mintedCard = cache.lastCreatedMcpToken
-    ? `<section class="gh-box gh-token-card gh-token-minted"><div><strong>${c.icon('check-circle')}新个人 MCP 令牌已生成（仅显示一次）</strong><p class="gh-aa-rule-desc">请立即复制令牌或下方已自动填入令牌的客户端配置；离开或刷新后将无法再次查看明文。</p></div><div class="gh-token-copy-row"><input class="form-input mono" id="gh-new-mcp-token-value" readonly value="${c.escape(cache.lastCreatedMcpToken)}" aria-label="新个人 MCP 令牌"><button type="button" class="button primary" data-gh-action="copy-mcp-token">${c.icon('copy')}复制令牌</button></div></section>`
+    ? `<section class="gh-box gh-token-card gh-token-minted"><div><strong>${c.icon('check-circle')}新个人 MCP 令牌已生成（可随时重复查看与复制）</strong><p class="gh-aa-rule-desc">已自动填入下方 AI 客户端接入配置；离开或刷新页面后，仍可在下方「我的个人 MCP 令牌」列表中随时查看明文、复制令牌或一键复制配置。</p></div><div class="gh-token-copy-row"><input class="form-input mono" id="gh-new-mcp-token-value" readonly value="${c.escape(cache.lastCreatedMcpToken)}" aria-label="新个人 MCP 令牌"><button type="button" class="button primary" data-gh-action="copy-mcp-token">${c.icon('copy')}复制令牌</button></div></section>`
     : '';
 
-  const configGuideCard = `<section class="gh-box gh-mcp-guide-card"><header class="gh-aa-group-head"><div><h2>${c.icon('copilot')}一键接入 AI 客户端</h2><p>MCP 端点地址：<code class="mono">${c.escape(endpointUrl)}</code>（仅接受 <code class="mono">gpu_mcp_</code> 个人隔离令牌）</p></div><div class="gh-aa-group-actions"><button type="button" class="button small" data-gh-action="copy-mcp-endpoint" data-endpoint="${c.escape(endpointUrl)}">${c.icon('copy')}复制端点 URL</button><button type="button" class="button small" data-gh-action="mcp-refresh">${c.icon('sync')}刷新</button></div></header><div class="gh-mcp-guide-body"><div class="gh-mcp-tabs" role="tablist" aria-label="AI 客户端配置格式"><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'json' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="json">Cursor / Antigravity / Claude Desktop (JSON)</button><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'claude' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="claude">Claude Code CLI</button><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'codex' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="codex">OpenAI Codex (TOML)</button></div><pre class="gh-mcp-pre mono" id="gh-mcp-snippet">${c.escape(snippet)}</pre><div class="gh-mcp-snippet-actions"><button type="button" class="button" data-gh-action="copy-mcp-snippet">${c.icon('copy')}复制当前客户端配置</button>${!c.session?.user?.agency && !c.session?.user?.personalOnly ? `<a class="button" href="/serial/">${c.icon('graph')}打开 standrobot串口 桥接</a>` : ''}</div></div></section>`;
+  const tokenPickerHtml =
+    viewableTokens.length > 1
+      ? `<label class="gh-mcp-token-picker" for="gh-mcp-snippet-token"><span>当前配置填入令牌：</span><select class="form-input gh-mcp-token-select" id="gh-mcp-snippet-token">${viewableTokens.map((t) => `<option value="${c.escape(t.id)}" ${activeSnippetTokenRow && String(t.id) === String(activeSnippetTokenRow.id) ? 'selected' : ''}>${c.escape(t.name)}${t.expired ? '（已过期）' : !t.enabled ? '（已暂停）' : ''}</option>`).join('')}</select></label>`
+      : activeSnippetTokenRow
+        ? `<p class="gh-aa-rule-desc">当前配置已自动填入令牌：<strong>${c.escape(activeSnippetTokenRow.name)}</strong></p>`
+        : '';
+
+  const configGuideCard = `<section class="gh-box gh-mcp-guide-card"><header class="gh-aa-group-head"><div><h2>${c.icon('copilot')}一键接入 AI 客户端</h2><p>MCP 端点地址：<code class="mono">${c.escape(endpointUrl)}</code>（仅接受 <code class="mono">gpu_mcp_</code> 个人隔离令牌）</p></div><div class="gh-aa-group-actions"><button type="button" class="button small" data-gh-action="copy-mcp-endpoint" data-endpoint="${c.escape(endpointUrl)}">${c.icon('copy')}复制端点 URL</button><button type="button" class="button small" data-gh-action="mcp-refresh">${c.icon('sync')}刷新</button></div></header><div class="gh-mcp-guide-body">${tokenPickerHtml}<div class="gh-mcp-tabs" role="tablist" aria-label="AI 客户端配置格式"><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'json' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="json">Cursor / Antigravity / Claude Desktop (JSON)</button><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'claude' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="claude">Claude Code CLI</button><button type="button" class="gh-mcp-tab ${cache.mcpConfigTab === 'codex' ? 'is-active' : ''}" data-gh-action="mcp-tab" data-tab="codex">OpenAI Codex (TOML)</button></div><pre class="gh-mcp-pre mono" id="gh-mcp-snippet">${c.escape(snippet)}</pre><div class="gh-mcp-snippet-actions"><button type="button" class="button" data-gh-action="copy-mcp-snippet">${c.icon('copy')}复制当前客户端配置</button>${!c.session?.user?.agency && !c.session?.user?.personalOnly ? `<a class="button" href="/serial/">${c.icon('graph')}打开 standrobot串口 桥接</a>` : ''}</div></div></section>`;
 
   const createFormCard =
     result.loading && !scopes.length
@@ -212,9 +229,10 @@ function mcpSettingsPanel(c, cache, refs) {
     result.loading && !tokens.length
       ? ''
       : tokens.length
-        ? `<section class="gh-box gh-aa-group gh-mcp-tokens-box"><header class="gh-aa-group-head"><div><h2>${c.icon('lock')}我的个人 MCP 令牌<span class="count">${tokens.length}</span></h2><p>随时可暂停、切换串口发送权限或立即撤销；撤销后 AI 客户端立即无法继续调用。</p></div></header><div class="gh-aa-rule-list">${tokens
+        ? `<section class="gh-box gh-aa-group gh-mcp-tokens-box"><header class="gh-aa-group-head"><div><h2>${c.icon('lock')}我的个人 MCP 令牌<span class="count">${tokens.length}</span></h2><p>所有个人 MCP 令牌均支持随时查看明文、重复复制令牌或对应客户端接入配置；也可随时暂停、切换串口发送权限或立即撤销。</p></div></header><div class="gh-aa-rule-list">${tokens
             .map((t) => {
               const hasSerialTx = Array.isArray(t.scopes) && t.scopes.includes('serial:write');
+              const isHidden = Boolean(cache.hiddenMcpTokenIds?.has?.(String(t.id)));
               const statusBadge = t.expired
                 ? '<span class="gh-aa-badge is-pending">已过期</span>'
                 : t.enabled
@@ -223,7 +241,10 @@ function mcpSettingsPanel(c, cache, refs) {
               const serialBadge = hasSerialTx
                 ? '<span class="gh-aa-badge is-pending">已允许串口发送</span>'
                 : '<span class="gh-aa-badge is-scope">串口只读</span>';
-              return `<div class="gh-aa-rule ${t.enabled && !t.expired ? 'is-enabled' : ''}"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>${c.escape(t.name)}</h3><code class="mono">${c.escape(t.tokenPrefix)}</code>${statusBadge}${canSerialWrite ? serialBadge : ''}</div><p class="gh-aa-rule-desc">已授权 ${Array.isArray(t.scopes) ? t.scopes.length : 0} 项范围 · 创建于 ${c.escape(c.relativeTime ? c.relativeTime(t.createdAt) : t.createdAt)}${t.expiresAt ? ` · 到期 ${c.escape(t.expiresAt.slice(0, 10))}` : ' · 长期有效'}${t.lastUsedAt ? ` · 最近调用 ${c.escape(c.relativeTime ? c.relativeTime(t.lastUsedAt) : t.lastUsedAt)}` : ' · 尚未调用'}</p></div><div class="gh-aa-actions">${canSerialWrite && !t.expired ? `<button type="button" class="button small" data-gh-action="mcp-toggle-serial-tx" data-token-id="${c.escape(t.id)}" data-scopes='${c.escape(JSON.stringify(t.scopes || []))}' data-has-tx="${hasSerialTx ? '1' : '0'}">${hasSerialTx ? '关闭串口发送' : '开启串口发送'}</button>` : ''}${!t.expired ? `<button type="button" class="button small" data-gh-action="mcp-toggle-token" data-token-id="${c.escape(t.id)}" data-enabled="${t.enabled ? '1' : '0'}">${t.enabled ? '暂停' : '启用'}</button>` : ''}<button type="button" class="button small" data-gh-action="mcp-revoke-token" data-token-id="${c.escape(t.id)}">撤销</button></div></div>`;
+              const tokenValueBar = t.plaintextToken
+                ? `<div class="gh-token-copy-row gh-mcp-saved-token-row"><input class="form-input mono gh-mcp-saved-token-input" type="${isHidden ? 'password' : 'text'}" readonly value="${c.escape(t.plaintextToken)}" aria-label="个人 MCP 令牌 ${c.escape(t.name)}"><button type="button" class="button small" data-gh-action="mcp-copy-row-token" data-token-id="${c.escape(t.id)}">${c.icon('copy')}复制令牌</button><button type="button" class="button small" data-gh-action="mcp-copy-row-config" data-token-id="${c.escape(t.id)}">${c.icon('code')}复制配置</button><button type="button" class="button small" data-gh-action="mcp-toggle-reveal" data-token-id="${c.escape(t.id)}" aria-pressed="${isHidden ? 'false' : 'true'}">${c.icon('eye')}${isHidden ? '显示明文' : '隐藏明文'}</button></div>`
+                : `<div class="gh-mcp-legacy-token-note"><span>旧版一次性令牌未保存完整明文；点击右侧即可重新生成可随时查看与重复复制的新明文令牌（保留当前名称与权限范围，旧密钥将失效）。</span><button type="button" class="button small" data-gh-action="mcp-regenerate-token" data-token-id="${c.escape(t.id)}">${c.icon('sync')}重新生成明文</button></div>`;
+              return `<div class="gh-aa-rule ${t.enabled && !t.expired ? 'is-enabled' : ''}"><div class="gh-aa-rule-main"><div class="gh-aa-rule-head"><h3>${c.escape(t.name)}</h3><code class="mono">${c.escape(t.tokenPrefix)}</code>${statusBadge}${canSerialWrite ? serialBadge : ''}</div><p class="gh-aa-rule-desc">已授权 ${Array.isArray(t.scopes) ? t.scopes.length : 0} 项范围 · 创建于 ${c.escape(c.relativeTime ? c.relativeTime(t.createdAt) : t.createdAt)}${t.expiresAt ? ` · 到期 ${c.escape(t.expiresAt.slice(0, 10))}` : ' · 长期有效'}${t.lastUsedAt ? ` · 最近调用 ${c.escape(c.relativeTime ? c.relativeTime(t.lastUsedAt) : t.lastUsedAt)}` : ' · 尚未调用'}</p>${tokenValueBar}</div><div class="gh-aa-actions">${canSerialWrite && !t.expired ? `<button type="button" class="button small" data-gh-action="mcp-toggle-serial-tx" data-token-id="${c.escape(t.id)}" data-scopes='${c.escape(JSON.stringify(t.scopes || []))}' data-has-tx="${hasSerialTx ? '1' : '0'}">${hasSerialTx ? '关闭串口发送' : '开启串口发送'}</button>` : ''}${!t.expired ? `<button type="button" class="button small" data-gh-action="mcp-toggle-token" data-token-id="${c.escape(t.id)}" data-enabled="${t.enabled ? '1' : '0'}">${t.enabled ? '暂停' : '启用'}</button>` : ''}<button type="button" class="button small" data-gh-action="mcp-revoke-token" data-token-id="${c.escape(t.id)}">撤销</button></div></div>`;
             })
             .join('')}</div></section>`
         : panel(empty(c, '尚未生成个人 MCP 令牌', '在上方勾选所需权限并点击「生成个人 MCP 令牌」，即可连接你的 AI 编程或对话客户端。', 'copilot'));
@@ -528,6 +549,57 @@ export async function handleSettingsAction(action, b, c, cache, env = {}) {
     if (val) await copyTokenText(val, b, c, '个人 MCP 令牌已复制到剪贴板。', refs);
     return true;
   }
+  if (action === 'mcp-copy-row-token') {
+    const tokenId = String(b.dataset.tokenId || '');
+    const mcpData = cache.get('mcpToken', String(c.session?.user?.id || 'me'))?.data;
+    const row = (mcpData?.tokens || []).find((t) => String(t.id) === tokenId);
+    const val = row?.plaintextToken || b.closest?.('.gh-mcp-saved-token-row')?.querySelector?.('input')?.value || '';
+    if (val) {
+      cache.selectedMcpTokenId = tokenId;
+      await copyTokenText(val, b, c, `个人 MCP 令牌「${row?.name || 'MCP'}」已复制到剪贴板。`, refs);
+    }
+    return true;
+  }
+  if (action === 'mcp-copy-row-config') {
+    const tokenId = String(b.dataset.tokenId || '');
+    const mcpData = cache.get('mcpToken', String(c.session?.user?.id || 'me'))?.data;
+    const row = (mcpData?.tokens || []).find((t) => String(t.id) === tokenId);
+    const val = row?.plaintextToken || b.closest?.('.gh-mcp-saved-token-row')?.querySelector?.('input')?.value || '';
+    if (val) {
+      cache.selectedMcpTokenId = tokenId;
+      const endpointUrl = mcpData?.endpointUrl || `${loc?.origin || ''}/mcp`;
+      const snippet = buildMcpClientSnippet(cache.mcpConfigTab, endpointUrl, val);
+      const snippetEl = doc?.querySelector?.('#gh-mcp-snippet');
+      if (snippetEl) snippetEl.textContent = snippet;
+      const pickerEl = doc?.querySelector?.('#gh-mcp-snippet-token');
+      if (pickerEl) pickerEl.value = tokenId;
+      await copyTokenText(snippet, b, c, `已复制令牌「${row?.name || 'MCP'}」对应的客户端 MCP 配置。`, refs);
+    }
+    return true;
+  }
+  if (action === 'mcp-toggle-reveal') {
+    const tokenId = String(b.dataset.tokenId || '');
+    if (tokenId && cache.hiddenMcpTokenIds) {
+      if (cache.hiddenMcpTokenIds.has(tokenId)) cache.hiddenMcpTokenIds.delete(tokenId);
+      else cache.hiddenMcpTokenIds.add(tokenId);
+      c.rerender();
+    }
+    return true;
+  }
+  if (action === 'mcp-regenerate-token') {
+    const tokenId = String(b.dataset.tokenId || '');
+    const data = await c.api('me/mcp-tokens/' + encodeURIComponent(tokenId), {
+      method: 'PATCH',
+      body: { regenerateToken: true },
+    });
+    cache.lastCreatedMcpToken = data.plaintextToken || data.tokenRecord?.plaintextToken || null;
+    cache.selectedMcpTokenId = tokenId;
+    cache.hiddenMcpTokenIds?.delete?.(tokenId);
+    cache.clear('mcpToken');
+    c.rerender();
+    c.notify('已重新生成个人 MCP 令牌明文，现在可随时重复查看与复制。');
+    return true;
+  }
   if (action === 'copy-mcp-endpoint') {
     const val = b.dataset.endpoint || `${loc?.origin || ''}/mcp`;
     await copyTokenText(val, b, c, 'MCP 端点地址已复制到剪贴板。', refs);
@@ -632,10 +704,12 @@ export async function handleSettingsSubmit(form, c, cache) {
           ...(expiresInDays ? { expiresInDays: Number(expiresInDays) } : {}),
         },
       });
-      cache.lastCreatedMcpToken = data.plaintextToken || null;
+      cache.lastCreatedMcpToken = data.plaintextToken || data.tokenRecord?.plaintextToken || null;
+      cache.selectedMcpTokenId = String(data.tokenRecord?.id || '');
+      cache.hiddenMcpTokenIds?.delete?.(cache.selectedMcpTokenId);
       cache.clear('mcpToken');
       c.rerender();
-      c.notify('个人 MCP 令牌已生成，请立即复制令牌或客户端配置。');
+      c.notify('个人 MCP 令牌已生成，后续可随时在列表中查看与重复复制。');
     } catch (err) {
       c.notify(err.message);
     } finally {

@@ -474,9 +474,24 @@ test('admin-only app-sync dashboard & cross-developer /mcp/dev-sync multi-AI wor
   assert.equal(done1.result.structuredContent.feature.status, 'synced');
   assert.equal(done1.result.structuredContent.feature.syncedAppVersion, '1.0.7');
 
-  // Admin refreshes /api/admin/app-sync -> sees 1 synced ('exam-entry-window') and initialPending remaining pending
+  // Admin refreshes /api/admin/app-sync -> sees 1 synced ('exam-entry-window'), initialPending remaining pending, and repeatable plaintextToken on MCP tokens
   const afterAdmin = await call('admin', '/api/admin/app-sync');
   assert.equal(afterAdmin.value.summary.syncedCount, 1);
   assert.equal(afterAdmin.value.summary.pendingCount, initialPending);
   assert.ok(afterAdmin.value.mcp.recentAudit.length >= 5);
+  assert.equal(
+    afterAdmin.value.mcp.tokens.find((t) => t.id === t1Res.value.tokenRecord.id)?.plaintextToken,
+    tokenDev1,
+  );
+  const regenDevSync = await call('admin', `/api/admin/app-sync/tokens/${tReadRes.value.tokenRecord.id}`, {
+    method: 'PATCH',
+    data: { regenerateToken: true },
+  });
+  assert.ok(regenDevSync.value.plaintextToken.startsWith('gpd_mcp_'));
+  assert.notEqual(regenDevSync.value.plaintextToken, tokenReadOnly);
+  const afterRegenAdmin = await call('admin', '/api/admin/app-sync');
+  assert.equal(
+    afterRegenAdmin.value.mcp.tokens.find((t) => t.id === tReadRes.value.tokenRecord.id)?.plaintextToken,
+    regenDevSync.value.plaintextToken,
+  );
 });

@@ -135,6 +135,11 @@ export function createGithubApp(env = {}) {
       cache.current.rerender();
       return;
     }
+    if (target.id === 'gh-mcp-snippet-token' && cache.current) {
+      cache.selectedMcpTokenId = target.value;
+      cache.current.rerender();
+      return;
+    }
     if (target.id === 'gh-avatar-upload' && cache.current) {
       await handleAvatarUpload(target, cache.current, env);
     }

@@ -51,8 +51,10 @@ export function createGithubCache(env = {}) {
   let currentContext = null;
   let lastCreatedToken = null;
   let lastCreatedMcpToken = null;
+  let selectedMcpTokenId = '';
   let mcpConfigTab = 'json';
   let feed = 'all';
+  const hiddenMcpTokenIds = new Set();
 
   const bucket = (name) => {
     if (!buckets.has(name)) buckets.set(name, new Map());
@@ -77,6 +79,15 @@ export function createGithubCache(env = {}) {
     },
     set lastCreatedMcpToken(value) {
       lastCreatedMcpToken = value;
+    },
+    get selectedMcpTokenId() {
+      return selectedMcpTokenId;
+    },
+    set selectedMcpTokenId(value) {
+      selectedMcpTokenId = String(value || '');
+    },
+    get hiddenMcpTokenIds() {
+      return hiddenMcpTokenIds;
     },
     get mcpConfigTab() {
       return mcpConfigTab;

@@ -12,6 +12,7 @@ function usage() {
   console.error('  node scripts/manage-app-sync-mcp-token.mjs create --user <userId|username> --name <name> [--scopes dev-sync:read,dev-sync:write] [--expires-days 180]');
   console.error('  node scripts/manage-app-sync-mcp-token.mjs disable <tokenId>');
   console.error('  node scripts/manage-app-sync-mcp-token.mjs enable <tokenId>');
+  console.error('  node scripts/manage-app-sync-mcp-token.mjs regenerate <tokenId>');
   console.error('  node scripts/manage-app-sync-mcp-token.mjs revoke <tokenId>');
   console.error('  node scripts/manage-app-sync-mcp-token.mjs audit [--limit 20]');
   console.error('可用 scopes：' + APP_SYNC_MCP_SCOPES.map(s => s.id).join(', '));
@@ -57,6 +58,9 @@ try {
     console.log(JSON.stringify({ endpointPath: APP_SYNC_MCP_ENDPOINT_PATH, ...created }, null, 2));
   } else if (command === 'disable' || command === 'enable') {
     console.log(JSON.stringify(updateAppSyncMcpToken(rest[0], { enabled: command === 'enable' }), null, 2));
+  } else if (command === 'regenerate') {
+    const tokenRecord = updateAppSyncMcpToken(rest[0], { regenerateToken: true });
+    console.log(JSON.stringify({ endpointPath: APP_SYNC_MCP_ENDPOINT_PATH, tokenRecord, plaintextToken: tokenRecord.plaintextToken }, null, 2));
   } else if (command === 'revoke') {
     console.log(JSON.stringify(deleteAppSyncMcpToken(rest[0]), null, 2));
   } else if (command === 'audit') {

@@ -36,13 +36,15 @@
       "status": "pending_app",
       "priority": "medium",
       "summary": "网页端已上线全员个人工作区 AI / MCP 接入（/#/settings/mcp 自助签发 gpu_mcp_ 令牌访问 POST /mcp，管理后台统一整合为 /admin/#mcp-tokens）以及 standrobot串口（/serial/）与个人 MCP 的实时双向串口桥接（/api/serial/bridge/*）。Android 客户端当前尚未同步原生适配：1) 原生控制中心（ControlCenterSheet.kt）设置入口副标题与快捷导航尚未体现 AI / MCP 接入；2) Android WebView 不支持桌面端 Web Serial API（navigator.serial），手机端尚未通过 Android 原生 UsbManager（USB-OTG 串口驱动）对接 /api/serial/bridge/sync 实现手机直连下位机供 AI 远程读写串口与姿态遥测。",
-      "webVersionNote": "Web 已上线（/mcp 全功能个人端点 + /api/me/mcp-tokens + /api/serial/bridge/* 实时桥接）",
+      "webVersionNote": "Web 已上线（/mcp 全功能个人端点 + /api/me/mcp-tokens 可重复查看/复制明文令牌 + /api/serial/bridge/* 实时桥接）",
       "targetAppVersion": "1.0.8",
-      "apiContract": "1. 个人 MCP 自助接口：GET /api/me/mcp-tokens 返回 { endpointPath:'/mcp', endpointUrl, scopes, tokens, recentAudit }；POST /api/me/mcp-tokens { name, scopes, expiresInDays } 签发 gpu_mcp_ 令牌；PATCH/DELETE /api/me/mcp-tokens/:id 启停/改权/撤销；\n2. 串口实时桥接接口：POST /api/serial/bridge/sync 接收 { sessionId, label, connected, allowTx, parserMode, deviceInfo, settings, stats, clearHistory, lines:[{ id, dir, ts, text, hex }], partialRx, telemetry, completedCommandIds } 并返回 { ok:true, session, pendingCommands:[{ id, mode:'ascii'|'hex', payload, newlineMode, appendNewline }] }；POST /api/serial/bridge/disconnect { sessionId } 主动下线会话。",
+      "apiContract": "1. 个人 MCP 自助接口：GET /api/me/mcp-tokens 返回 { endpointUrl, tokenPrefix:'gpu_mcp_', scopes, tokens:[{ id, tokenPrefix, plaintextToken, name, userId, scopes, enabled, expired, expiresAt, createdAt, updatedAt, lastUsedAt, lastUsedIp }], recentAudit }（内网自用场景下 tokens[].plaintextToken 持久化保存并支持重复查看与重复复制）；POST /api/me/mcp-tokens { name, scopes, expiresInDays } 签发 gpu_mcp_ 令牌；PATCH /api/me/mcp-tokens/:id 支持启停、改名、改 scopes 及 { regenerateToken:true } 一键重置明文密钥；DELETE /api/me/mcp-tokens/:id 撤销；\n2. 串口实时桥接接口：POST /api/serial/bridge/sync 接收 { sessionId, label, connected, allowTx, parserMode, deviceInfo, settings, stats, clearHistory, lines:[{ id, dir, ts, text, hex }], partialRx, telemetry, completedCommandIds } 并返回 { ok:true, session, pendingCommands:[{ id, mode:'ascii'|'hex', payload, newlineMode, appendNewline }] }；POST /api/serial/bridge/disconnect { sessionId } 主动下线会话。",
       "webFiles": [
         "backend/user-mcp.mjs",
+        "backend/mcp/user-tokens.mjs",
         "backend/serial-bridge.mjs",
         "ui/github-app.js",
+        "ui/github/settings.js",
         "serial/app.js",
         "serial/index.html"
       ],
@@ -54,7 +56,7 @@
       ],
       "addedBy": "cambridge-linker",
       "createdAt": "2026-12-21T13:38:00.000Z",
-      "updatedAt": "2026-12-21T13:38:00.000Z"
+      "updatedAt": "2026-12-28T02:18:00.000Z"
     }
   ]
 }
